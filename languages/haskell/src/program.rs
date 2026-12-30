@@ -934,6 +934,7 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         include_str!("../lib/Data/ByteString/CString.hs"),
     ),
     ("Foreign", include_str!("../lib/Foreign.hs")),
+    ("Foreign.C", include_str!("../lib/Foreign/C.hs")),
     (
         "Foreign.C.ConstPtr",
         include_str!("../lib/Foreign/C/ConstPtr.hs"),

@@ -92,6 +92,15 @@ pub(crate) fn wild_field_key(rb: &CstNode, f: &str) -> Key {
     (start, end, format!("{kind}.{f}"))
 }
 
+fn implicit_name(n: &CstNode) -> R<String> {
+    let id = n.child_rule("VarId").ok_or("bad implicit parameter name")?;
+    Ok(format!("?{}", text(id)))
+}
+
+pub(crate) fn implicit_binding_symbol(n: &CstNode) -> String {
+    format!("_implicit_{}", n.span.start.offset)
+}
+
 pub fn key(n: &CstNode) -> Key {
     (n.span.start.offset, n.span.end.offset, n.kind.clone())
 }
@@ -1828,6 +1837,14 @@ impl TyConv<'_, '_> {
 
     /// A context written as a type application: `C a` or `(C a, D b)`.
     fn context_app(&mut self, ta: &CstNode) -> R<Vec<Pred>> {
+        if let Some(c) = ta.child_rule("ImplicitConstraint") {
+            self.inf.require_implicit_params()?;
+            let name = c
+                .child_rule("ImplicitName")
+                .ok_or("bad implicit constraint")?;
+            let ty = self.atoms_type(&c.child_rules("TypeAtom"))?;
+            return Ok(vec![Pred::new(&implicit_name(name)?, ty)]);
+        }
         if let Some(p) = self.operator_constraint(ta)? {
             return Ok(vec![p]);
         }
@@ -2490,6 +2507,18 @@ impl Infer<'_> {
     /// with an instance. `false` if that has to wait for the variables. A constraint that is
     /// over the limits is done, too.
     fn solve_one(&mut self, w: &Wanted, p: &Pred, flex: &[u32]) -> R<bool> {
+        if p.class.starts_with('?') {
+            let given = self
+                .givens_of(w.scope)
+                .find(|g| g.pred.class == p.class)
+                .cloned();
+            let Some(given) = given else {
+                return Err(format!("unbound implicit parameter {}", p.class));
+            };
+            self.unify(&p.args[0], &given.pred.args[0])?;
+            self.evidence[w.id].ev = Some(Ev::Dict(given.dict));
+            return Ok(true);
+        }
         if p.class == EQUAL {
             return self.solve_equality(w, p);
         }
@@ -3084,7 +3113,7 @@ impl Infer<'_> {
             let blk = l.child_rule("Block").ok_or("bad let")?;
             let body = l.child_rule("Expr").ok_or("bad let")?;
             let decls = blk.child_rules("LetDecl");
-            return self.local_bindings(&decls, |s| {
+            return self.scoped_bindings(&decls, |s| {
                 s.hint = hint;
                 s.expr(body)
             });
@@ -3305,6 +3334,21 @@ impl Infer<'_> {
     }
 
     fn simple_atom(&mut self, se: &CstNode) -> R<Ty> {
+        if let Some(name) = se.child_rule("ImplicitName") {
+            self.require_implicit_params()?;
+            let param = implicit_name(name)?;
+            let ty = self.fresh();
+            let id = self.want(name, Pred::new(&param, ty.clone()));
+            self.occ_raw.push((
+                key(name),
+                param,
+                String::new(),
+                Resolved::Local,
+                vec![id],
+                ty.clone(),
+            ));
+            return Ok(ty);
+        }
         if se.child_rule("LazyPat").is_some() {
             return Err(format!(
                 "unexpected lazy pattern in expression: '{}'",
@@ -3757,6 +3801,47 @@ impl Infer<'_> {
     }
 
     /// The statements of a `do` without a monad: `let` and the last expression.
+    fn require_implicit_params(&self) -> R<()> {
+        if self.extensions.is_on("ImplicitParams") {
+            Ok(())
+        } else {
+            Err("implicit parameters require ImplicitParams".into())
+        }
+    }
+
+    fn scoped_bindings<T>(
+        &mut self,
+        decls: &[&CstNode],
+        body: impl FnOnce(&mut Self) -> R<T>,
+    ) -> R<T> {
+        if !decls
+            .iter()
+            .any(|decl| decl.child_rule("ImplicitBind").is_some())
+        {
+            return self.local_bindings(decls, body);
+        }
+        self.require_implicit_params()?;
+        let givens = decls
+            .iter()
+            .map(|decl| {
+                let bind = decl
+                    .child_rule("ImplicitBind")
+                    .ok_or("cannot mix implicit parameter and ordinary bindings")?;
+                let id = bind
+                    .child_rule("ImplicitName")
+                    .ok_or("bad implicit binding")?;
+                let rhs = bind.child_rule("Expr").ok_or("bad implicit binding")?;
+                let ty = self.expr(rhs)?;
+                Ok(Given {
+                    pred: Pred::new(&implicit_name(id)?, ty),
+                    dict: Dict::Param(implicit_binding_symbol(bind)),
+                    last: false,
+                })
+            })
+            .collect::<R<Vec<_>>>()?;
+        self.with_givens(&givens, body)
+    }
+
     fn let_stmts(&mut self, stmts: &[&CstNode]) -> R<Ty> {
         let (s, rest) = stmts.split_first().ok_or("empty do block")?;
         if let Some(e) = s.child_rule("Expr") {
@@ -3767,7 +3852,7 @@ impl Infer<'_> {
             return Err("the last statement of a do block must be an expression".to_owned());
         }
         let decls = blk.child_rules("LetDecl");
-        self.local_bindings(&decls, |st| st.let_stmts(rest))
+        self.scoped_bindings(&decls, |st| st.let_stmts(rest))
     }
 
     fn do_stmts(&mut self, stmts: &[&CstNode], m: &Ty) -> R<Ty> {
@@ -3780,7 +3865,7 @@ impl Infer<'_> {
                 return Err("the last statement of a do block must be an expression".to_owned());
             }
             let m = m.clone();
-            return self.local_bindings(&decls, |st| st.do_stmts(rest, &m));
+            return self.scoped_bindings(&decls, |st| st.do_stmts(rest, &m));
         }
         if let Some(pb) = s.child_rule("PatBindStmt") {
             let es = pb.child_rules("Expr");
@@ -6673,6 +6758,7 @@ impl<'p> Infer<'p> {
                 ("Ix", "GHC.Ix"),
                 ("Read", READ_INTERNAL),
                 ("Generic", GENERICS),
+                ("Generic1", GENERICS),
                 ("Data", "Data.Data"),
             ] {
                 if derives(decls, class) && self.prog.ifaces.contains_key(module) {
@@ -7768,6 +7854,7 @@ impl<'p> Infer<'p> {
         if class == format!("Prelude.{}", base_of(&raw))
             || class == "GHC.Ix.Ix"
             || class == format!("{GENERICS}.Generic")
+            || class == format!("{GENERICS}.Generic1")
             || class == "Data.Data.Data"
             || class == TYPEABLE
         {

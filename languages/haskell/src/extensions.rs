@@ -142,7 +142,7 @@ pub const EXTENSIONS: &[ExtensionInfo] = &[
     ext("GHCForeignImportPrim", RejectUse),
     ext("GeneralizedNewtypeDeriving", Syntax),
     ext("HexFloatLiterals", Syntax),
-    ext("ImplicitParams", RejectUse),
+    ext("ImplicitParams", Syntax),
     ext("ImplicitPrelude", Syntax),
     ext("ImportQualifiedPost", Syntax),
     implying("ImpredicativeTypes", RejectUse, &[("RankNTypes", true)]),
@@ -730,8 +730,10 @@ fn prepare(
     };
     let extensions = apply(&settings(&text), false)?;
     check_uses(&text, &extensions)?;
-    let text = if extensions.is_on("MagicHash") {
-        crate::magic_hash::mark(&text)
+    let magic_hash = extensions.is_on("MagicHash");
+    let implicit_params = extensions.is_on("ImplicitParams");
+    let text = if magic_hash || implicit_params {
+        crate::magic_hash::mark_tokens(&text, magic_hash, implicit_params)
     } else {
         text
     };
@@ -742,6 +744,15 @@ fn prepare(
 #[must_use]
 pub fn pragmas_enable_cpp(source: &str) -> bool {
     apply(&header_settings(source), true).is_ok_and(|s| s.is_on("CPP"))
+}
+
+/// Marks implicit-parameter tokens for stand-alone CST tools using source pragmas.
+pub(crate) fn mark_standalone_implicit(text: String) -> String {
+    if apply(&header_settings(&text), true).is_ok_and(|s| s.is_on("ImplicitParams")) {
+        crate::magic_hash::mark_tokens(&text, false, true)
+    } else {
+        text
+    }
 }
 
 /// The extensions that are on and whose syntax is an error, as a hint for a syntax error.
