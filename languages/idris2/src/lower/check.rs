@@ -75,6 +75,26 @@ pub(super) struct BranchRefinement {
     pub extra_bindings: BTreeMap<String, Ty>,
 }
 
+/// A resolved runtime value argument for a parent implementation's value context (ADR 0449).
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum ValueArg {
+    /// Pass the enclosing implementation's value context parameter directly.
+    Direct(usize),
+    /// Apply a single visible `%hint` function (with its dictionaries) to one direct parameter.
+    HintCall {
+        sym: String,
+        dicts: Vec<Dict>,
+        arg: usize,
+    },
+}
+
+/// A resolved parent dictionary together with its value context arguments (ADR 0449).
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct SuperDict {
+    pub dict: Dict,
+    pub value_args: Vec<ValueArg>,
+}
+
 /// What the lowering does at a node, keyed by the node's start offset.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Decision {
@@ -90,6 +110,8 @@ pub(super) enum Decision {
     Sequence,
     /// A function with constraints: the dictionaries it takes first.
     Dicts(Vec<Dict>),
+    /// Parent dictionaries of an implementation, with resolved value contexts (ADR 0449).
+    Supers(Vec<SuperDict>),
     /// A record update of the record type `record`.
     Update { record: String },
     /// A list literal of another type than `List`: the symbols and tags of its `Nil` and `::`.
@@ -337,6 +359,7 @@ enum Pending {
         pos: (usize, usize),
         constraints: Vec<Constraint>,
         using_names: Vec<String>,
+        value_contexts: Vec<(usize, Ty)>,
     },
 }
 
@@ -1196,6 +1219,16 @@ impl LowerCtx {
             .cloned()
             .zip(inst.head.clone())
             .collect();
+        let impl_vcs = t.impl_value_contexts.get(&sym).cloned().unwrap_or_default();
+        let vc_env_types: Vec<(usize, Ty)> = impl_vcs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, vc)| {
+                let ty = normalize_ty(&t, &vc.ty.subst_vars(&binds));
+                (!matches!(ty, Ty::Undetermined | Ty::Meta(_)) && ty != Ty::Con("Type".to_owned()))
+                    .then_some((i, ty))
+            })
+            .collect();
         // The parent dictionaries.
         let mut tc = Tc::new(
             t.clone(),
@@ -1215,8 +1248,15 @@ impl LowerCtx {
                 })
                 .collect(),
             using_names: h.using_names.clone(),
+            value_contexts: vc_env_types,
         });
         self.tc_finish(&mut tc, decisions)?;
+        let mut method_env = Env::new();
+        for vc in &impl_vcs {
+            if let Some(name) = &vc.name {
+                method_env.insert(name.clone(), Local::Mono(vc.ty.subst_vars(&binds)));
+            }
+        }
         for (m, clauses) in impl_defs(h.body, &self.fixities) {
             let Some((_, mty)) = info.iface.methods.iter().find(|(n, _)| *n == m) else {
                 return Err(format!(
@@ -1231,7 +1271,7 @@ impl LowerCtx {
             );
             let ty = mty.subst_vars(&binds);
             for c in &clauses {
-                self.tc_clause(&mut tc, c, Some(ty.clone()), None, &Env::new())?;
+                self.tc_clause(&mut tc, c, Some(ty.clone()), None, &method_env)?;
             }
             self.tc_finish(&mut tc, decisions)?;
         }
@@ -1616,6 +1656,7 @@ impl LowerCtx {
                     pos,
                     constraints,
                     using_names,
+                    value_contexts,
                 } => {
                     let mut ds = Vec::new();
                     let mut ok = true;
@@ -1640,10 +1681,36 @@ impl LowerCtx {
                                 }
                             }
                         };
-                        ds.push(d);
+                        let value_args = match self.resolve_super_value_args(
+                            tc,
+                            &interfaces,
+                            &d,
+                            c,
+                            &value_contexts,
+                            pos,
+                        ) {
+                            Ok(args) => args,
+                            Err(e) => {
+                                if super::is_stdlib_module(&self.module_path) {
+                                    ok = false;
+                                    break;
+                                }
+                                return Err(e);
+                            }
+                        };
+                        ds.push(SuperDict {
+                            dict: d,
+                            value_args,
+                        });
                     }
                     if ok {
-                        decisions.insert(key, Decision::Dicts(ds));
+                        let has_vc = ds.iter().any(|s| !s.value_args.is_empty());
+                        let decision = if has_vc {
+                            Decision::Supers(ds)
+                        } else {
+                            Decision::Dicts(ds.into_iter().map(|s| s.dict).collect())
+                        };
+                        decisions.insert(key, decision);
                     }
                 }
                 Pending::Field { .. }
@@ -1855,6 +1922,108 @@ impl LowerCtx {
                 format!("{line}:{col}: no implementation named `{n}`")
             }
         })
+    }
+
+    /// Resolve non-interface value contexts required by a parent implementation (ADR 0449).
+    /// Direct runtime value matches take priority over `%hint` lookup (I2); `%hint` lookup
+    /// requires a unique visible function with exactly one explicit runtime argument (I1, I3, I4).
+    fn resolve_super_value_args(
+        &self,
+        tc: &Tc,
+        interfaces: &BTreeMap<String, mimoid_lang_common::types::Interface>,
+        dict: &Dict,
+        constraint: &Constraint,
+        vc_env: &[(usize, Ty)],
+        pos: (usize, usize),
+    ) -> Result<Vec<ValueArg>, String> {
+        let Dict::Instance { symbol, .. } = dict else {
+            return Ok(Vec::new());
+        };
+        let Some(vcs) = tc.t.impl_value_contexts.get(symbol) else {
+            return Ok(Vec::new());
+        };
+        let Some(parent_inst) = tc.t.instances.iter().find(|i| i.symbol == *symbol) else {
+            return Ok(Vec::new());
+        };
+        let mut parent_binds = BTreeMap::new();
+        for (pat, arg) in parent_inst.head.iter().zip(&constraint.args) {
+            let p_norm = normalize_ty(&tc.t, pat);
+            let a_norm = normalize_ty(&tc.t, &tc.s.apply(arg));
+            match_type_pattern(&p_norm, &a_norm, &mut parent_binds);
+        }
+        let mut out = Vec::with_capacity(vcs.len());
+        for vc in vcs {
+            let need = normalize_ty(&tc.t, &tc.s.apply(&vc.ty.subst_vars(&parent_binds)));
+            // (a) Direct runtime value match first (ADR 0449 I2).
+            let direct_hits: Vec<usize> = vc_env
+                .iter()
+                .filter_map(|(idx, vty)| {
+                    let vn = normalize_ty(&tc.t, vty);
+                    (vn == need || same_shape_ignoring_qual(&tc.t, &vn, &need)).then_some(*idx)
+                })
+                .collect();
+            if let [idx] = direct_hits.as_slice() {
+                out.push(ValueArg::Direct(*idx));
+                continue;
+            }
+            if direct_hits.len() > 1 {
+                return Err(format!(
+                    "{}:{}: ambiguous value context `{need}` for parent `{}`",
+                    pos.0, pos.1, constraint.iface
+                ));
+            }
+            // (b) Single visible `%hint` function with exactly one explicit runtime argument.
+            let mut candidates = Vec::new();
+            for hsym in &tc.t.hints {
+                let Some(fty) = tc.t.fn_types.get(hsym) else {
+                    continue;
+                };
+                let mut trial = tc.clone();
+                let (inst_ty, constraints) = trial.instantiate(fty);
+                let Some((arg_ty, ret_ty)) = single_runtime_arg_fn(&inst_ty) else {
+                    continue;
+                };
+                let ret_norm = normalize_ty(&trial.t, &trial.s.apply(&ret_ty));
+                if unify(&mut trial.s, &ret_norm, &need).is_err() {
+                    continue;
+                }
+                let arg_norm = normalize_ty(&trial.t, &trial.s.apply(&arg_ty));
+                for (idx, vty) in vc_env {
+                    let mut vtrial = trial.clone();
+                    let vn = normalize_ty(&vtrial.t, vty);
+                    if unify(&mut vtrial.s, &arg_norm, &vn).is_err() {
+                        continue;
+                    }
+                    let dicts: Result<Vec<Dict>, String> = constraints
+                        .iter()
+                        .map(|hc| self.tc_resolve(&vtrial, interfaces, hc, None, pos, hsym, &[]))
+                        .collect();
+                    if let Ok(dicts) = dicts {
+                        candidates.push(ValueArg::HintCall {
+                            sym: hsym.clone(),
+                            dicts,
+                            arg: *idx,
+                        });
+                    }
+                }
+            }
+            match candidates.as_slice() {
+                [only] => out.push(only.clone()),
+                [] => {
+                    return Err(format!(
+                        "{}:{}: cannot determine value context `{need}` for parent `{}`",
+                        pos.0, pos.1, constraint.iface
+                    ));
+                }
+                _ => {
+                    return Err(format!(
+                        "{}:{}: ambiguous `%hint` candidates for value context `{need}` of parent `{}`",
+                        pos.0, pos.1, constraint.iface
+                    ));
+                }
+            }
+        }
+        Ok(out)
     }
 
     fn postfix_fn_candidates(&self, t: &Tables, field: &str) -> Vec<(String, FnType)> {
@@ -5458,6 +5627,48 @@ fn has_unevaluated_type(ty: &Ty) -> bool {
             matches!(f.spine().0, Ty::Var(_)) || has_unevaluated_type(f) || has_unevaluated_type(a)
         }
         Ty::Pi { dom, cod, .. } => has_unevaluated_type(dom) || has_unevaluated_type(cod),
+        _ => false,
+    }
+}
+
+/// Extract `(arg_ty, ret_ty)` iff `ty` has exactly one explicit runtime (non-zero, non-implicit)
+/// parameter (ADR 0449).
+fn single_runtime_arg_fn(ty: &Ty) -> Option<(Ty, Ty)> {
+    let mut cur = ty;
+    let mut runtime_arg = None;
+    while let Ty::Pi {
+        implicit,
+        quantity,
+        dom,
+        cod,
+        ..
+    } = cur
+    {
+        if !implicit && *quantity != Quantity::Zero {
+            if runtime_arg.is_some() {
+                return None;
+            }
+            runtime_arg = Some((**dom).clone());
+        }
+        cur = cod;
+    }
+    runtime_arg.map(|a| (a, cur.clone()))
+}
+
+fn match_type_pattern(pat: &Ty, ty: &Ty, binds: &mut BTreeMap<String, Ty>) -> bool {
+    match (pat, ty) {
+        (Ty::Var(v), _) => match binds.get(v) {
+            Some(prev) => prev == ty,
+            None => {
+                binds.insert(v.clone(), ty.clone());
+                true
+            }
+        },
+        (Ty::Con(a), Ty::Con(b)) => a == b,
+        (Ty::Lit(a), Ty::Lit(b)) => a == b,
+        (Ty::App(pf, pa), Ty::App(tf, ta)) => {
+            match_type_pattern(pf, tf, binds) && match_type_pattern(pa, ta, binds)
+        }
         _ => false,
     }
 }

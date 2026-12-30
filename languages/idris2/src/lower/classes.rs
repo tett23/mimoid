@@ -1,7 +1,7 @@
 //! Lowering of `record`s, `interface`s and implementations, and of the expressions whose
 //! meaning the type checker decided (ADR 0057).
 
-use super::check::{Decision, Prim};
+use super::check::{Decision, Prim, SuperDict, ValueArg};
 use super::number;
 use super::tables::{
     DataCtorInfo, DataInfo, IfaceInfo, Tables, has_record_body, iface_items, impl_defs,
@@ -1033,28 +1033,41 @@ impl LowerCtx {
             };
             let k = explicit_arity(&info.iface.methods[i].1);
             let mty = info.iface.methods[i].1.clone();
-            self.lower_method_fn(&sym, &clauses, k, vec!["_dict0".to_owned()], &mty)?;
+            self.lower_method_fn(
+                &sym,
+                &clauses,
+                k,
+                vec!["_dict0".to_owned()],
+                &[],
+                &BTreeMap::new(),
+                &mty,
+            )?;
         }
         Ok(())
     }
 
     /// A function `sym(dicts..., args...)` from method clauses; `k` is the method's
     /// number of explicit arguments, used when the clauses take fewer.
+    #[allow(clippy::too_many_arguments)]
     fn lower_method_fn(
         &mut self,
         sym: &str,
         clauses: &[&CstNode],
         k: usize,
         dicts: Vec<String>,
+        vc_params: &[String],
+        vc_env: &BTreeMap<String, Binding>,
         mty: &Ty,
     ) -> Result<(), String> {
-        let method_env = super::erased_implicit_env(mty);
+        let mut method_env = super::erased_implicit_env(mty);
+        method_env.extend(vc_env.clone());
         let n = clauses
             .first()
             .and_then(|c| extract_clause_lhs(c, &self.fixities))
             .map_or(0, |l| l.explicit_arity());
         let prev = std::mem::replace(&mut self.dict_params, dicts.clone());
         let mut scope: BTreeSet<String> = dicts.iter().cloned().collect();
+        scope.extend(vc_params.iter().cloned());
         let pvars: Vec<String> = (0..n)
             .map(|i| self.fresh.fresh(&format!("_{}_m{i}", clean_sym(sym))))
             .collect();
@@ -1076,6 +1089,7 @@ impl LowerCtx {
         };
         self.dict_params = prev;
         let mut full = dicts;
+        full.extend(vc_params.iter().cloned());
         full.extend(params);
         self.funcs.push(simple_fn(sym.to_owned(), true, full, body));
         Ok(())
@@ -1169,15 +1183,39 @@ impl LowerCtx {
         let dicts: Vec<String> = (0..inst.context.len())
             .map(|i| format!("_dict{i}"))
             .collect();
-        let prev = std::mem::replace(&mut self.dict_params, dicts.clone());
-        let mut fields = Vec::new();
-        if let Some(Decision::Dicts(ds)) = self.decision(idecl) {
-            for d in &ds {
-                fields.push(self.lower_dict_expr(d));
+        let impl_vcs = t.impl_value_contexts.get(&sym).cloned().unwrap_or_default();
+        let vc_params: Vec<String> = (0..impl_vcs.len()).map(|i| format!("_vc{i}")).collect();
+        let mut vc_env: BTreeMap<String, Binding> = BTreeMap::new();
+        for (vc, param) in impl_vcs.iter().zip(&vc_params) {
+            if let Some(name) = &vc.name {
+                vc_env.insert(
+                    name.clone(),
+                    Binding::Val {
+                        var: param.clone(),
+                        is_float: matches!(vc.ty, Ty::Con(ref c) if c == "Double"),
+                    },
+                );
             }
         }
+        let mut full_params = dicts.clone();
+        full_params.extend(vc_params.iter().cloned());
+        let prev = std::mem::replace(&mut self.dict_params, dicts.clone());
+        let mut fields = Vec::new();
+        match self.decision(idecl) {
+            Some(Decision::Dicts(ds)) => {
+                for d in &ds {
+                    fields.push(self.lower_dict_expr(d));
+                }
+            }
+            Some(Decision::Supers(sds)) => {
+                for sd in &sds {
+                    fields.push(self.lower_super_dict(sd, &vc_params));
+                }
+            }
+            _ => {}
+        }
         let defs = impl_defs(h.body, &self.fixities);
-        let self_dict = app(sym.clone(), dicts.iter().map(var).collect());
+        let self_dict = app(sym.clone(), full_params.iter().map(var).collect());
         for (i, (m, mty)) in info.iface.methods.iter().enumerate() {
             let k = explicit_arity(mty);
             let msym = format!("{sym}__{}", symbol_part(m));
@@ -1186,14 +1224,23 @@ impl LowerCtx {
                     let n = extract_clause_lhs(clauses[0], &self.fixities)
                         .map_or(0, |l| l.explicit_arity());
                     if n == 0 && (k == 0 || clauses.len() > 1) {
-                        let scope: BTreeSet<String> = dicts.iter().cloned().collect();
-                        let method_env = super::erased_implicit_env(mty);
+                        let scope: BTreeSet<String> = full_params.iter().cloned().collect();
+                        let mut method_env = super::erased_implicit_env(mty);
+                        method_env.extend(vc_env.clone());
                         let v = self.lower_clause_list(clauses, &[], &[], &method_env, &scope)?;
                         fields.push(v);
                     } else {
-                        self.lower_method_fn(&msym, clauses, k, dicts.clone(), mty)?;
+                        self.lower_method_fn(
+                            &msym,
+                            clauses,
+                            k,
+                            dicts.clone(),
+                            &vc_params,
+                            &vc_env,
+                            mty,
+                        )?;
                         self.dict_params = dicts.clone();
-                        fields.push(closure(msym, dicts.iter().map(var).collect()));
+                        fields.push(closure(msym, full_params.iter().map(var).collect()));
                     }
                 }
                 None => match info.defaults.get(i).cloned().flatten() {
@@ -1204,11 +1251,11 @@ impl LowerCtx {
                             .collect();
                         let mut call = vec![self_dict.clone()];
                         call.extend(args.iter().map(var));
-                        let mut params = dicts.clone();
+                        let mut params = full_params.clone();
                         params.extend(args);
                         self.funcs
                             .push(simple_fn(msym.clone(), true, params, app(dsym, call)));
-                        fields.push(closure(msym, dicts.iter().map(var).collect()));
+                        fields.push(closure(msym, full_params.iter().map(var).collect()));
                     }
                     _ => {
                         self.dict_params = prev;
@@ -1224,10 +1271,37 @@ impl LowerCtx {
         self.funcs.push(simple_fn(
             sym,
             true,
-            dicts,
+            full_params,
             make_con(info.tag, info.ctor_sym.clone(), fields),
         ));
         Ok(())
+    }
+
+    fn lower_super_dict(&mut self, sd: &SuperDict, vc_params: &[String]) -> FrontendExpr {
+        if sd.value_args.is_empty() {
+            return self.lower_dict_expr(&sd.dict);
+        }
+        match &sd.dict {
+            Dict::Instance { symbol, args } => {
+                let mut call_args: Vec<FrontendExpr> =
+                    args.iter().map(|a| self.lower_dict_expr(a)).collect();
+                for va in &sd.value_args {
+                    match va {
+                        ValueArg::Direct(idx) => {
+                            call_args.push(var(vc_params.get(*idx).cloned().unwrap_or_default()));
+                        }
+                        ValueArg::HintCall { sym, dicts, arg } => {
+                            let mut hargs: Vec<FrontendExpr> =
+                                dicts.iter().map(|d| self.lower_dict_expr(d)).collect();
+                            hargs.push(var(vc_params.get(*arg).cloned().unwrap_or_default()));
+                            call_args.push(app(sym.clone(), hargs));
+                        }
+                    }
+                }
+                app(symbol.clone(), call_args)
+            }
+            _ => self.lower_dict_expr(&sd.dict),
+        }
     }
 
     pub(super) fn lower_run_elab_decl(&mut self, red: &CstNode) {
