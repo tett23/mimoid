@@ -11,6 +11,7 @@ use mimoid_ir::options::DEFAULT_HOST_IMPORT_MODULE;
 use mimoid_ir::{AbiManifest, CompileOptions, RtHostEffects, TargetTriple};
 use mimoid_wasm::wasm::emit_wasm_with_options;
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -344,8 +345,11 @@ fn adr0382_i1_a1_a2_reads_only_in_preopened_directory() {
     fs::write(root.join("..dotfile"), "dots-ok").unwrap();
     fs::write(root.join("a..b.txt"), "mid-dots-ok").unwrap();
     fs::write(other.join("utf8.txt"), "wrong-dir").unwrap();
-    symlink(&outside, root.join("link_out.txt")).unwrap();
-    symlink(root.join("utf8.txt"), root.join("link_in.txt")).unwrap();
+    #[cfg(unix)]
+    {
+        symlink(&outside, root.join("link_out.txt")).unwrap();
+        symlink(root.join("utf8.txt"), root.join("link_in.txt")).unwrap();
+    }
 
     let dir_arg = format!("{}::.", root.display());
     let other_arg = format!("{}::other", other.display());
@@ -435,6 +439,7 @@ fn adr0382_i1_a1_a2_reads_only_in_preopened_directory() {
     }
 
     // Symlink final components (both outside and inside preopen) are not followed.
+    #[cfg(unix)]
     for sym in ["link_out.txt", "link_in.txt"] {
         let wasm_sym = open_and_read_program(str_lit(sym), 0);
         let out = run_wasi(&wasm_sym, tmp.path(), &["--dir", &dir_arg], None, sym);
