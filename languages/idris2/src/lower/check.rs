@@ -670,16 +670,17 @@ impl Tc {
 
     fn unify_pos(&mut self, at: (usize, usize), expected: &Ty, actual: &Ty) -> Result<(), String> {
         self.link_conses();
-        let e_norm = normalize_ty(&self.t, &self.s.apply(expected));
-        let a_norm = normalize_ty(&self.t, &self.s.apply(actual));
+        let mut norm = NormState::new();
+        let e_norm = normalize_ty_with(&self.t, &self.s.apply(expected), &mut norm);
+        let a_norm = normalize_ty_with(&self.t, &self.s.apply(actual), &mut norm);
         self.note_unknown(&e_norm, &a_norm);
         if unify(&mut self.s, &e_norm, &a_norm).is_ok() {
             self.link_conses();
             return Ok(());
         }
-        let e = normalize_ty(&self.t, &self.s.apply(&e_norm));
-        let a = normalize_ty(&self.t, &self.s.apply(&a_norm));
-        if same_shape_ignoring_qual(&e, &a) || e.to_string() == a.to_string() {
+        let e = normalize_ty_with(&self.t, &self.s.apply(&e_norm), &mut norm);
+        let a = normalize_ty_with(&self.t, &self.s.apply(&a_norm), &mut norm);
+        if same_shape_ignoring_qual(&self.t, &e, &a) || e.to_string() == a.to_string() {
             return Ok(());
         }
         if is_eq_compatible(&e, &a) {
@@ -820,7 +821,8 @@ impl Tc {
     /// Split a function type for one explicit argument: `(dom, cod)`. A dependent binder
     /// is replaced by `Undetermined` in the codomain.
     fn split_arrow(&mut self, ty: &Ty) -> (Ty, Ty) {
-        let ty = self.skip_implicits(ty.clone());
+        let ty = normalize_ty(&self.t, &self.s.apply(ty));
+        let ty = self.skip_implicits(ty);
         match ty {
             Ty::Pi { name, dom, cod, .. } => {
                 let cod = match name {
@@ -1130,7 +1132,10 @@ impl LowerCtx {
                 }
                 let sym = qualified_symbol(ns, &head);
                 let fty = t.fn_types.get(&sym).cloned();
-                let is_type_def = t.type_defs.contains_key(&(ns.clone(), head.clone()));
+                let is_type_def = t.type_defs.contains_key(&(ns.clone(), head.clone()))
+                    || t.type_list_defs
+                        .get(&(ns.clone(), head.clone()))
+                        .is_some_and(|d| d.body_ty.is_some());
                 if !is_type_def {
                     let givens = fty
                         .as_ref()
@@ -2575,16 +2580,21 @@ impl LowerCtx {
         op: &str,
         expected: &Ty,
     ) -> (Ty, Ty) {
+        let norm_expected = normalize_ty(&tc.t, &tc.s.apply(expected));
+        self.choose_ctor_named(tc, op_node, op, &norm_expected);
         if let Some((sym, _)) = self.resolve_pat_ctor(op_node, op).ok().flatten()
             && let Some(cty) = tc.t.ctor_types.get(&sym).cloned()
         {
             let cty = tc.instantiate(&cty).0;
             let (d1, c1) = tc.split_arrow(&cty);
             let (d2, res) = tc.split_arrow(&c1);
-            if unify(&mut tc.s, expected, &res).is_err() {
+            if unify(&mut tc.s, &norm_expected, &res).is_err() {
                 tc.gadt_refined = true;
             }
-            return (d1, d2);
+            return (
+                normalize_ty(&tc.t, &tc.s.apply(&d1)),
+                normalize_ty(&tc.t, &tc.s.apply(&d2)),
+            );
         }
         match op {
             "::" => {
@@ -2767,8 +2777,12 @@ impl LowerCtx {
     /// same name.
     fn choose_ctor(&mut self, tc: &Tc, nm: &CstNode, expected: &Ty) {
         let raw = clean_idr_name(nm);
+        self.choose_ctor_named(tc, nm, &raw, expected);
+    }
+
+    fn choose_ctor_named(&mut self, tc: &Tc, nm: &CstNode, raw: &str, expected: &Ty) {
         let ty = normalize_ty(&tc.t, &tc.s.apply(expected));
-        let (Ty::Con(name), None) = (ty.spine().0, split_qualified(&raw)) else {
+        let (Ty::Con(name), None) = (ty.spine().0, split_qualified(raw)) else {
             return;
         };
         let Some(chosen) = tc.t.data_defs.get(name).and_then(|d| {
@@ -2777,7 +2791,7 @@ impl LowerCtx {
         }) else {
             return;
         };
-        if !matches!(self.resolve_pat_ctor(nm, &raw), Ok(Some((sym, _))) if sym == chosen.0) {
+        if !matches!(self.resolve_pat_ctor(nm, raw), Ok(Some((sym, _))) if sym == chosen.0) {
             self.typed_ctors
                 .borrow_mut()
                 .insert(nm.span.start.offset, chosen);
@@ -3191,7 +3205,7 @@ impl LowerCtx {
     /// of the type, as in Idris 2.
     fn decide_list_lits(&mut self, tc: &mut Tc) {
         for (key, ty) in std::mem::take(&mut tc.list_lits) {
-            let mut head = tc.s.apply(&ty);
+            let mut head = normalize_ty(&tc.t, &tc.s.apply(&ty));
             while let Ty::App(f, _) = head {
                 head = *f;
             }
@@ -3211,6 +3225,75 @@ impl LowerCtx {
             };
             tc.decided.push((key, decision));
         }
+    }
+
+    /// Checks each cell against the index of the expected container at that position
+    /// (root ADR 0116, root ADR 0457).
+    fn tc_indexed_list(
+        &mut self,
+        tc: &mut Tc,
+        syntax: &CstNode,
+        list: &CstNode,
+        expected: &Ty,
+        env: &Env,
+    ) -> Result<bool, String> {
+        let expected = normalize_ty(&tc.t, &tc.s.apply(expected));
+        let (Ty::Con(head), indices) = expected.spine() else {
+            return Ok(false);
+        };
+        if !indices
+            .iter()
+            .any(|index| matches!(index.head_con(), Some("::" | "Nil")))
+        {
+            return Ok(false);
+        }
+        let Some((owner, _)) = head.rsplit_once('.') else {
+            return Ok(false);
+        };
+        let Some(data) = tc.t.data_defs.get(head) else {
+            return Ok(false);
+        };
+        let constructor = |name, arity| {
+            let ctor = data
+                .ctors
+                .iter()
+                .find(|ctor| ctor.name == name && ctor.arg_tys.len() == arity)?;
+            let signature = tc.t.ctor_types.get(&ctor.sym)?;
+            signature
+                .constraints
+                .is_empty()
+                .then(|| ((ctor.sym.clone(), ctor.tag), signature.clone()))
+        };
+        let (Some((nil, nil_ty)), Some((cons, cons_ty))) =
+            (constructor("Nil", 0), constructor("::", 2))
+        else {
+            return Ok(false);
+        };
+        let owner_mod = ModulePath::from_dotted(owner);
+        for (name, (symbol, _)) in [("Nil", &nil), ("::", &cons)] {
+            if !matches!(
+                self.module_ctor(&owner_mod, name),
+                Some((sym, _, _)) if sym == *symbol
+            ) {
+                return Ok(false);
+            }
+        }
+
+        let mut tail = expected;
+        for entry in list.child_rules("Expr") {
+            let (signature, _) = tc.instantiate(&cons_ty);
+            let (item, remaining_and_result) = tc.split_arrow(&signature);
+            let (remaining, result) = tc.split_arrow(&remaining_and_result);
+            tc.unify_at(entry, &tail, &result)?;
+            let item = normalize_ty(&tc.t, &tc.s.apply(&item));
+            self.tc_check(tc, entry, &item, env)?;
+            tail = remaining;
+        }
+        let (signature, _) = tc.instantiate(&nil_ty);
+        tc.unify_at(list, &tail, &signature)?;
+        tc.decided
+            .push((key(syntax), Decision::ListOf { nil, cons }));
+        Ok(true)
     }
 
     /// Instantiate a constructor type; `Nil`/`Cons` get a defaulting container.
@@ -3241,6 +3324,14 @@ impl LowerCtx {
         env: &Env,
     ) -> Result<(), String> {
         tc.want(node, expected);
+        if let Some(sre) = core(node).child_rule("SimplerExpr")
+            && let Some(list) = sre.child_rule("ListExpr")
+            && super::plain_list(sre).is_some()
+            && self.tc_indexed_list(tc, sre, list, expected, env)?
+        {
+            tc.exprs.push((extent(node), expected.clone()));
+            return Ok(());
+        }
         let actual = self.tc_infer(tc, node, env)?;
         tc.check_ty_at(node, expected, &actual)
     }
@@ -5013,21 +5104,163 @@ fn choose_record(tc: &Tc, arg: &Ty, fields: &[String], has_postfix: bool) -> Opt
     }
 }
 
-fn normalize_ty(t: &Tables, ty: &Ty) -> Ty {
-    normalize_ty_depth(t, ty, 0)
+const MAX_NORMALIZE_STEPS: usize = 64;
+
+struct NormState {
+    budget: usize,
+    active: BTreeSet<String>,
 }
 
-fn normalize_ty_depth(t: &Tables, ty: &Ty, depth: usize) -> Ty {
-    if depth > 8 {
+impl NormState {
+    fn new() -> Self {
+        Self {
+            budget: MAX_NORMALIZE_STEPS,
+            active: BTreeSet::new(),
+        }
+    }
+}
+
+fn fresh_binder_name(base: &str, avoid: &BTreeSet<String>) -> String {
+    (0usize..)
+        .map(|i| format!("{base}${i}"))
+        .find(|cand| !avoid.contains(cand))
+        .unwrap_or_else(|| format!("{base}$fresh"))
+}
+
+fn collect_binders(ty: &Ty, out: &mut BTreeSet<String>) {
+    match ty {
+        Ty::App(f, a) => {
+            collect_binders(f, out);
+            collect_binders(a, out);
+        }
+        Ty::Pi { name, dom, cod, .. } => {
+            if let Some(n) = name {
+                out.insert(n.clone());
+            }
+            collect_binders(dom, out);
+            collect_binders(cod, out);
+        }
+        _ => {}
+    }
+}
+
+/// Capture-avoiding parallel variable substitution for alias expansion (ADR 0457 I1).
+fn subst_vars_avoiding_capture(ty: &Ty, map: &BTreeMap<String, Ty>) -> Ty {
+    if map.is_empty() {
+        return ty.clone();
+    }
+    match ty {
+        Ty::Var(v) => map.get(v).cloned().unwrap_or_else(|| ty.clone()),
+        Ty::App(f, a) => Ty::app(
+            subst_vars_avoiding_capture(f, map),
+            subst_vars_avoiding_capture(a, map),
+        ),
+        Ty::Pi {
+            name,
+            implicit,
+            quantity,
+            dom,
+            cod,
+        } => {
+            let dom = subst_vars_avoiding_capture(dom, map);
+            let (new_name, new_cod) = match name {
+                None => (None, subst_vars_avoiding_capture(cod, map)),
+                Some(n) => {
+                    let mut inner = map.clone();
+                    inner.remove(n);
+                    let mut rhs_free = Vec::new();
+                    for rhs in inner.values() {
+                        rhs.free_vars(&mut rhs_free);
+                    }
+                    if rhs_free.contains(n) {
+                        let mut avoid: BTreeSet<String> = rhs_free.into_iter().collect();
+                        let mut cod_free = Vec::new();
+                        cod.free_vars(&mut cod_free);
+                        avoid.extend(cod_free);
+                        avoid.extend(inner.keys().cloned());
+                        collect_binders(cod, &mut avoid);
+                        let fresh = fresh_binder_name(n, &avoid);
+                        inner.insert(n.clone(), Ty::Var(fresh.clone()));
+                        (Some(fresh), subst_vars_avoiding_capture(cod, &inner))
+                    } else {
+                        (Some(n.clone()), subst_vars_avoiding_capture(cod, &inner))
+                    }
+                }
+            };
+            Ty::Pi {
+                name: new_name,
+                implicit: *implicit,
+                quantity: *quantity,
+                dom: Box::new(dom),
+                cod: Box::new(new_cod),
+            }
+        }
+        other => other.clone(),
+    }
+}
+
+pub(super) fn normalize_ty(t: &Tables, ty: &Ty) -> Ty {
+    let mut state = NormState::new();
+    normalize_ty_with(t, ty, &mut state)
+}
+
+fn normalize_ty_with(t: &Tables, ty: &Ty, state: &mut NormState) -> Ty {
+    if state.budget == 0 {
         return ty.clone();
     }
     let (head, args) = ty.spine();
     let norm_args: Vec<Ty> = args
         .iter()
-        .map(|a| normalize_ty_depth(t, a, depth + 1))
+        .map(|a| normalize_ty_with(t, a, state))
         .collect();
-    if let Ty::Con(name) = &head {
+    if let Ty::Con(name) = head {
         let short = name.rsplit('.').next().unwrap_or(name.as_str());
+        if let Some(def) = t.lookup_type_def_by_canonical(name)
+            && let Some(body) = &def.body_ty
+        {
+            if norm_args.len() >= def.params.len() {
+                if state.active.contains(name) || state.budget == 0 {
+                    return Ty::apps(Ty::Con(name.clone()), norm_args);
+                }
+                state.budget -= 1;
+                state.active.insert(name.clone());
+                let (bound_args, residual) = norm_args.split_at(def.params.len());
+                let map: BTreeMap<String, Ty> = def
+                    .params
+                    .iter()
+                    .cloned()
+                    .zip(bound_args.iter().cloned())
+                    .collect();
+                let substituted = subst_vars_avoiding_capture(body, &map);
+                let applied = Ty::apps(substituted, residual.to_vec());
+                let result = normalize_ty_with(t, &applied, state);
+                state.active.remove(name);
+                return result;
+            }
+            return Ty::apps(Ty::Con(name.clone()), norm_args);
+        }
+        if norm_args.is_empty()
+            && let Some(def) = t.lookup_type_list_def_by_canonical(name)
+            && let Some(body) = &def.body_ty
+        {
+            if state.active.contains(name) || state.budget == 0 {
+                return Ty::Con(name.clone());
+            }
+            state.budget -= 1;
+            state.active.insert(name.clone());
+            let result = normalize_ty_with(t, body, state);
+            state.active.remove(name);
+            return result;
+        }
+        if name == super::tables::PRELUDE_ID && !norm_args.is_empty() {
+            let arg0 = &norm_args[0];
+            if state.budget > 0 && !arg0.has_metas() && !arg0.has_undetermined() {
+                state.budget -= 1;
+                let applied = Ty::apps(arg0.clone(), norm_args[1..].to_vec());
+                return normalize_ty_with(t, &applied, state);
+            }
+            return Ty::apps(Ty::Con(name.clone()), norm_args);
+        }
         if short == "Not" && norm_args.len() == 1 {
             return Ty::arrow(norm_args[0].clone(), Ty::con("Void"));
         }
@@ -5040,25 +5273,9 @@ fn normalize_ty_depth(t: &Tables, ty: &Ty, depth: usize) -> Ty {
                 Ty::app(Ty::con("IORes"), norm_args[0].clone()),
             );
         }
-        let def_opt = t
-            .type_defs
-            .iter()
-            .find(|((_, n), d)| {
-                (n == short || n == name.as_str())
-                    && d.body_ty.is_some()
-                    && d.params.len() == norm_args.len()
-            })
-            .map(|(_, d)| d);
-        if let Some(def) = def_opt
-            && let Some(body) = &def.body_ty
-        {
-            let map: BTreeMap<String, Ty> = def.params.iter().cloned().zip(norm_args).collect();
-            let expanded = body.subst_vars(&map);
-            return normalize_ty_depth(t, &expanded, depth + 1);
-        }
     }
     match ty {
-        Ty::App(_, _) => Ty::apps(normalize_ty_depth(t, head, depth + 1), norm_args),
+        Ty::App(_, _) => Ty::apps(normalize_ty_with(t, head, state), norm_args),
         Ty::Pi {
             implicit,
             quantity,
@@ -5069,22 +5286,31 @@ fn normalize_ty_depth(t: &Tables, ty: &Ty, depth: usize) -> Ty {
             implicit: *implicit,
             quantity: *quantity,
             name: name.clone(),
-            dom: Box::new(normalize_ty_depth(t, dom, depth + 1)),
-            cod: Box::new(normalize_ty_depth(t, cod, depth + 1)),
+            dom: Box::new(normalize_ty_with(t, dom, state)),
+            cod: Box::new(normalize_ty_with(t, cod, state)),
         },
         _ => ty.clone(),
     }
 }
 
-fn same_shape_ignoring_qual(a: &Ty, b: &Ty) -> bool {
+fn is_canonical_sensitive(t: &Tables, name: &str) -> bool {
+    name == super::tables::PRELUDE_ID
+        || t.lookup_type_def_by_canonical(name).is_some()
+        || t.lookup_type_list_def_by_canonical(name).is_some()
+}
+
+fn same_shape_ignoring_qual(t: &Tables, a: &Ty, b: &Ty) -> bool {
     match (a, b) {
         (Ty::Con(x), Ty::Con(y)) => {
+            if is_canonical_sensitive(t, x) || is_canonical_sensitive(t, y) {
+                return x == y;
+            }
             let sx = x.rsplit('.').next().unwrap_or(x);
             let sy = y.rsplit('.').next().unwrap_or(y);
             sx == sy
         }
         (Ty::App(f1, a1), Ty::App(f2, a2)) => {
-            same_shape_ignoring_qual(f1, f2) && same_shape_ignoring_qual(a1, a2)
+            same_shape_ignoring_qual(t, f1, f2) && same_shape_ignoring_qual(t, a1, a2)
         }
         (
             Ty::Pi {
@@ -5099,7 +5325,7 @@ fn same_shape_ignoring_qual(a: &Ty, b: &Ty) -> bool {
                 cod: c2,
                 ..
             },
-        ) => i1 == i2 && same_shape_ignoring_qual(d1, d2) && same_shape_ignoring_qual(c1, c2),
+        ) => i1 == i2 && same_shape_ignoring_qual(t, d1, d2) && same_shape_ignoring_qual(t, c1, c2),
         (Ty::Var(x), Ty::Var(y)) => x == y,
         (Ty::Meta(x), Ty::Meta(y)) => x == y,
         (Ty::Undetermined, _) | (_, Ty::Undetermined) => true,
@@ -5219,7 +5445,7 @@ fn is_stdlib_overloaded_pair(e: &Ty, a: &Ty) -> bool {
 }
 
 fn is_type_op(name: &str) -> bool {
-    !matches!(name, "=" | "===" | "~=~")
+    !matches!(name, "=" | "===" | "~=~" | "::")
         && name
             .chars()
             .any(|c| !c.is_ascii_alphanumeric() && c != '.' && c != '_' && c != '-')
@@ -5242,5 +5468,169 @@ fn has_var(ty: &Ty) -> bool {
         Ty::App(f, a) => has_var(f) || has_var(a),
         Ty::Pi { dom, cod, .. } => has_var(dom) || has_var(cod),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod adr0457_unit_tests {
+    use super::*;
+    use crate::lower::tables::{PRELUDE_ID, TypeDef};
+
+    #[test]
+    fn capture_avoiding_subst_renames_shadowing_binder() {
+        // `(x : Type) -> a -> x` with `a := Var("x")` must rename binder `x` so argument `x` stays free.
+        let body = Ty::Pi {
+            name: Some("x".to_owned()),
+            implicit: false,
+            quantity: Quantity::Many,
+            dom: Box::new(Ty::con("Type")),
+            cod: Box::new(Ty::arrow(Ty::var("a"), Ty::var("x"))),
+        };
+        let map = BTreeMap::from([("a".to_owned(), Ty::var("x"))]);
+        let res = subst_vars_avoiding_capture(&body, &map);
+        match res {
+            Ty::Pi {
+                name: Some(binder),
+                cod,
+                ..
+            } => {
+                assert_ne!(binder, "x", "binder must be alpha-renamed to avoid capture");
+                match *cod {
+                    Ty::Pi { dom, cod, .. } => {
+                        assert_eq!(*dom, Ty::var("x"), "free arg variable must stay `x`");
+                        assert_eq!(
+                            *cod,
+                            Ty::var(&binder),
+                            "bound occurrence must follow rename"
+                        );
+                    }
+                    other => panic!("unexpected inner codomain: {other}"),
+                }
+            }
+            other => panic!("unexpected result: {other}"),
+        }
+    }
+
+    #[test]
+    fn normalize_keeps_under_applied_and_applies_residual_args_in_order() {
+        let mut t = Tables::default();
+        t.type_defs.insert(
+            (ModulePath::from_dotted("Main"), "PairAlias".to_owned()),
+            TypeDef {
+                params: vec!["a".to_owned(), "b".to_owned()],
+                body: None,
+                body_ty: Some(Ty::apps(Ty::con("Pair"), vec![Ty::var("b"), Ty::var("a")])),
+                ns: ModulePath::from_dotted("Main"),
+            },
+        );
+        t.type_defs.insert(
+            (ModulePath::from_dotted("Main"), "PointFree".to_owned()),
+            TypeDef {
+                params: vec![],
+                body: None,
+                body_ty: Some(Ty::con("Either")),
+                ns: ModulePath::from_dotted("Main"),
+            },
+        );
+        // Under-applied alias is preserved unexpanded.
+        let under = Ty::app(Ty::con("Main.PairAlias"), Ty::con("Bool"));
+        assert_eq!(normalize_ty(&t, &under), under);
+        // Point-free alias preserves residual argument order.
+        let over = Ty::apps(
+            Ty::con("Main.PointFree"),
+            vec![Ty::con("Bool"), Ty::con("Nat")],
+        );
+        assert_eq!(
+            normalize_ty(&t, &over),
+            Ty::apps(Ty::con("Either"), vec![Ty::con("Bool"), Ty::con("Nat")])
+        );
+        // Bound args + residual args in order.
+        let mixed = Ty::apps(
+            Ty::con("Main.PairAlias"),
+            vec![Ty::con("Bool"), Ty::con("Nat"), Ty::con("String")],
+        );
+        assert_eq!(
+            normalize_ty(&t, &mixed),
+            Ty::apps(
+                Ty::con("Pair"),
+                vec![Ty::con("Nat"), Ty::con("Bool"), Ty::con("String")]
+            )
+        );
+    }
+
+    #[test]
+    fn normalize_stops_on_cycle_and_budget_exhaustion() {
+        let mut t = Tables::default();
+        t.type_defs.insert(
+            (ModulePath::from_dotted("Main"), "A".to_owned()),
+            TypeDef {
+                params: vec![],
+                body: None,
+                body_ty: Some(Ty::con("Main.B")),
+                ns: ModulePath::from_dotted("Main"),
+            },
+        );
+        t.type_defs.insert(
+            (ModulePath::from_dotted("Main"), "B".to_owned()),
+            TypeDef {
+                params: vec![],
+                body: None,
+                body_ty: Some(Ty::con("Main.A")),
+                ns: ModulePath::from_dotted("Main"),
+            },
+        );
+        assert_eq!(normalize_ty(&t, &Ty::con("Main.A")), Ty::con("Main.A"));
+
+        let mut chain = Tables::default();
+        let depth = MAX_NORMALIZE_STEPS + 5;
+        for i in 0..depth {
+            let next = if i + 1 == depth {
+                "Bool".to_owned()
+            } else {
+                format!("Main.C{}", i + 1)
+            };
+            chain.type_defs.insert(
+                (ModulePath::from_dotted("Main"), format!("C{i}")),
+                TypeDef {
+                    params: vec![],
+                    body: None,
+                    body_ty: Some(Ty::con(&next)),
+                    ns: ModulePath::from_dotted("Main"),
+                },
+            );
+        }
+        let res = normalize_ty(&chain, &Ty::con("Main.C0"));
+        assert_eq!(res, Ty::con(&format!("Main.C{MAX_NORMALIZE_STEPS}")));
+    }
+
+    #[test]
+    fn normalize_reduces_only_determined_prelude_id_and_allows_nested_user_id() {
+        let mut t = Tables::default();
+        t.type_defs.insert(
+            (ModulePath::from_dotted("Main"), "Id".to_owned()),
+            TypeDef {
+                params: vec!["x".to_owned()],
+                body: None,
+                body_ty: Some(Ty::var("x")),
+                ns: ModulePath::from_dotted("Main"),
+            },
+        );
+        // Nested alias application `Id (Id Bool)` reduces to `Bool`.
+        let nested = Ty::app(
+            Ty::con("Main.Id"),
+            Ty::app(Ty::con("Main.Id"), Ty::con("Bool")),
+        );
+        assert_eq!(normalize_ty(&t, &nested), Ty::con("Bool"));
+        // Determined `Prelude.id Bool` reduces to `Bool`.
+        assert_eq!(
+            normalize_ty(&t, &Ty::app(Ty::con(PRELUDE_ID), Ty::con("Bool"))),
+            Ty::con("Bool")
+        );
+        // Undetermined meta `Prelude.id ?0` stays unreduced.
+        let meta_id = Ty::app(Ty::con(PRELUDE_ID), Ty::Meta(0));
+        assert_eq!(normalize_ty(&t, &meta_id), meta_id);
+        // Unresolved `Unknown.id Bool` stays unreduced.
+        let unknown_id = Ty::app(Ty::con("Unknown.id"), Ty::con("Bool"));
+        assert_eq!(normalize_ty(&t, &unknown_id), unknown_id);
     }
 }
