@@ -6,7 +6,7 @@
 //! here; the program stops instead.
 
 use super::choose::{Case, Relation};
-use super::exceptions::message;
+use super::exceptions::{self, message};
 use super::integer::{is_exact, is_unsigned_64};
 use super::iterate::{
     KIND_ARRAY, KIND_EMPTY, KIND_LIST, KIND_SEQUENCE, KIND_SET, KIND_STRING, KIND_UNKNOWN,
@@ -14,8 +14,8 @@ use super::iterate::{
 };
 use super::operators::undetermined;
 use super::{
-    LowerCtx, TAG_CONS, TAG_ERROR, TAG_NIL, TAG_NONE, TAG_OK, TAG_SOME, TAG_TUPLE2, TAG_TUPLE4,
-    TAG_VALUE_NONE, TAG_VALUE_SOME, TypedExpr, error_at,
+    LowerCtx, TAG_CONS, TAG_ERROR, TAG_NIL, TAG_NONE, TAG_OK, TAG_SOME, TAG_TUPLE2, TAG_TUPLE3,
+    TAG_TUPLE4, TAG_VALUE_NONE, TAG_VALUE_SOME, TypedExpr, error_at,
 };
 use crate::typeck::{
     ARRAY, BIGINT, BOOL, CHAR, FLOAT, FLOAT32, INT, LIST, OPTION, REF, RESULT, SEQ, STRING, UNIT,
@@ -852,6 +852,278 @@ impl LowerCtx {
                 p1(P::ExactIsSmall, var("s")),
                 if_else(is_zero, str_lit(""), var("s")),
                 var("s"),
+            );
+            ctx.define(name, &["s"], body);
+        })
+    }
+
+    fn is_null_str(x: &str) -> FrontendExpr {
+        if_else(
+            p1(P::ExactIsSmall, var(x)),
+            p2(P::Eq, var(x), int(0)),
+            bool_lit(false),
+        )
+    }
+
+    fn lower_ascii_byte(b: &str) -> FrontendExpr {
+        let is_upper = if_else(
+            p2(P::Ge, var(b), int(65)),
+            p2(P::Le, var(b), int(90)),
+            bool_lit(false),
+        );
+        if_else(is_upper, p2(P::Add, var(b), int(32)), var(b))
+    }
+
+    fn string_equals_ordinal(&mut self) -> String {
+        self.runtime("string_equals_ordinal", |ctx, name| {
+            let body = if_else(
+                Self::is_null_str("a"),
+                Self::is_null_str("b"),
+                if_else(
+                    Self::is_null_str("b"),
+                    bool_lit(false),
+                    p2(P::StrEq, var("a"), var("b")),
+                ),
+            );
+            ctx.define(name, &["a", "b"], body);
+        })
+    }
+
+    fn string_equals_ignore_case(&mut self) -> String {
+        self.runtime("string_equals_ignore_case", |ctx, name| {
+            let loop_name = format!("{name}__loop");
+            let cmp_bytes = let_in(
+                "ca",
+                p2(P::StrByteAt, var("a"), var("i")),
+                let_in(
+                    "cb",
+                    p2(P::StrByteAt, var("b"), var("i")),
+                    if_else(
+                        p2(
+                            P::Eq,
+                            Self::lower_ascii_byte("ca"),
+                            Self::lower_ascii_byte("cb"),
+                        ),
+                        app(
+                            &loop_name,
+                            vec![var("a"), var("b"), p2(P::Add, var("i"), int(1)), var("n")],
+                        ),
+                        bool_lit(false),
+                    ),
+                ),
+            );
+            let loop_body = if_else(p2(P::Ge, var("i"), var("n")), bool_lit(true), cmp_bytes);
+            ctx.define(&loop_name, &["a", "b", "i", "n"], loop_body);
+            let non_null = let_in(
+                "n",
+                p1(P::StrLen, var("a")),
+                if_else(
+                    p2(P::Eq, var("n"), p1(P::StrLen, var("b"))),
+                    app(&loop_name, vec![var("a"), var("b"), int(0), var("n")]),
+                    bool_lit(false),
+                ),
+            );
+            let body = if_else(
+                Self::is_null_str("a"),
+                Self::is_null_str("b"),
+                if_else(Self::is_null_str("b"), bool_lit(false), non_null),
+            );
+            ctx.define(name, &["a", "b"], body);
+        })
+    }
+
+    fn string_equals_cmp(&mut self) -> String {
+        let ord = self.string_equals_ordinal();
+        let ci = self.string_equals_ignore_case();
+        self.runtime("string_equals_cmp", |ctx, name| {
+            let valid = if_else(
+                p2(P::Ge, var("cmp"), int(0)),
+                p2(P::Le, var("cmp"), int(5)),
+                bool_lit(false),
+            );
+            let ignore_case = if_else(
+                p2(P::Eq, var("cmp"), int(1)),
+                bool_lit(true),
+                if_else(
+                    p2(P::Eq, var("cmp"), int(3)),
+                    bool_lit(true),
+                    p2(P::Eq, var("cmp"), int(5)),
+                ),
+            );
+            let invalid = exceptions::raise(
+                exceptions::ARGUMENT,
+                str_lit("The value is not a valid StringComparison value."),
+            );
+            let body = if_else(
+                valid,
+                if_else(
+                    ignore_case,
+                    app(&ci, vec![var("a"), var("b")]),
+                    app(&ord, vec![var("a"), var("b")]),
+                ),
+                invalid,
+            );
+            ctx.define(name, &["a", "b", "cmp"], body);
+        })
+    }
+
+    /// `String.Equals(a, b)` or `String.Equals(a, b, comparison)`.
+    pub(super) fn string_equals(
+        &mut self,
+        node: &CstNode,
+        args: Vec<TypedExpr>,
+    ) -> Result<TypedExpr, String> {
+        let [arg] = args.as_slice() else {
+            return Err(error_at(node, "unsupported call of `String.Equals`"));
+        };
+        let parts = arg.ty.as_ref().and_then(tuple_items).unwrap_or_default();
+        let expr = match (&arg.expr, parts.len()) {
+            (
+                FrontendExpr::MakeCon {
+                    tag: TAG_TUPLE2,
+                    fields,
+                    ..
+                },
+                _,
+            ) if fields.len() == 2 => {
+                let ord = self.string_equals_ordinal();
+                app(ord, fields.clone())
+            }
+            (
+                FrontendExpr::MakeCon {
+                    tag: TAG_TUPLE3,
+                    fields,
+                    ..
+                },
+                _,
+            ) if fields.len() == 3 => {
+                let cmp = self.string_equals_cmp();
+                app(cmp, fields.clone())
+            }
+            (_, 2) => {
+                let ord = self.string_equals_ordinal();
+                let [a, b] = ["_eqa", "_eqb"].map(|n| self.fresh.fresh(n));
+                case_expr(
+                    arg.expr.clone(),
+                    vec![FrontendAlt {
+                        tag: TAG_TUPLE2,
+                        ctor_name: "_Tuple2".to_owned(),
+                        bindings: vec![a.clone(), b.clone()],
+                        body: app(ord, vec![var(a), var(b)]),
+                    }],
+                    None,
+                )
+            }
+            (_, 3) => {
+                let cmp = self.string_equals_cmp();
+                let [a, b, c] = ["_eqa", "_eqb", "_eqc"].map(|n| self.fresh.fresh(n));
+                case_expr(
+                    arg.expr.clone(),
+                    vec![FrontendAlt {
+                        tag: TAG_TUPLE3,
+                        ctor_name: "_Tuple3".to_owned(),
+                        bindings: vec![a.clone(), b.clone(), c.clone()],
+                        body: app(cmp, vec![var(a), var(b), var(c)]),
+                    }],
+                    None,
+                )
+            }
+            _ => return Err(error_at(node, "unsupported call of `String.Equals`")),
+        };
+        Ok(TypedExpr::scalar(expr).of_type(&Ty::con(BOOL)))
+    }
+
+    /// `s.Equals(other)` or `s.Equals(other, comparison)`.
+    pub(super) fn string_equals_instance(
+        &mut self,
+        node: &CstNode,
+        recv: TypedExpr,
+        arg: TypedExpr,
+    ) -> Result<TypedExpr, String> {
+        let rv = self.fresh.fresh("_eqthis");
+        let null_err = exceptions::raise(
+            exceptions::NULL_REFERENCE,
+            str_lit("Object reference not set to an instance of an object."),
+        );
+        let parts = arg.ty.as_ref().and_then(tuple_items).unwrap_or_default();
+        let body = match (&arg.expr, parts.len()) {
+            (
+                FrontendExpr::MakeCon {
+                    tag: TAG_TUPLE2,
+                    fields,
+                    ..
+                },
+                _,
+            ) if fields.len() == 2 => {
+                let cmp = self.string_equals_cmp();
+                app(cmp, vec![var(&rv), fields[0].clone(), fields[1].clone()])
+            }
+            (_, 2) => {
+                let cmp = self.string_equals_cmp();
+                let [b, c] = ["_eqb", "_eqc"].map(|n| self.fresh.fresh(n));
+                case_expr(
+                    arg.expr,
+                    vec![FrontendAlt {
+                        tag: TAG_TUPLE2,
+                        ctor_name: "_Tuple2".to_owned(),
+                        bindings: vec![b.clone(), c.clone()],
+                        body: app(cmp, vec![var(&rv), var(b), var(c)]),
+                    }],
+                    None,
+                )
+            }
+            (_, 0) => {
+                let ord = self.string_equals_ordinal();
+                app(ord, vec![var(&rv), arg.expr])
+            }
+            _ => return Err(error_at(node, "unsupported call of `String.Equals`")),
+        };
+        let checked = if_else(Self::is_null_str(&rv), null_err, body);
+        Ok(TypedExpr::scalar(let_in(rv, recv.expr, checked)).of_type(&Ty::con(BOOL)))
+    }
+
+    /// `s.ToLowerInvariant()` (`upper = false`) or `s.ToUpperInvariant()` (`upper = true`).
+    pub(super) fn string_change_case(&mut self, upper: bool) -> String {
+        let (name, lo, hi, delta) = if upper {
+            ("string_to_upper", 97, 122, -32)
+        } else {
+            ("string_to_lower", 65, 90, 32)
+        };
+        self.runtime(name, |ctx, name| {
+            let loop_name = format!("{name}__loop");
+            let is_letter = if_else(
+                p2(P::Ge, var("b"), int(lo)),
+                p2(P::Le, var("b"), int(hi)),
+                bool_lit(false),
+            );
+            let mapped = if_else(is_letter, p2(P::Add, var("b"), int(delta)), var("b"));
+            let next = app(
+                &loop_name,
+                vec![
+                    var("s"),
+                    p2(P::Add, var("i"), int(1)),
+                    var("n"),
+                    append(var("acc"), p1(P::CharToStr, var("b2"))),
+                ],
+            );
+            let step = let_in(
+                "b",
+                p2(P::StrByteAt, var("s"), var("i")),
+                let_in("b2", mapped, next),
+            );
+            let loop_body = if_else(p2(P::Ge, var("i"), var("n")), var("acc"), step);
+            ctx.define(&loop_name, &["s", "i", "n", "acc"], loop_body);
+            let null_err = exceptions::raise(
+                exceptions::NULL_REFERENCE,
+                str_lit("Object reference not set to an instance of an object."),
+            );
+            let body = if_else(
+                Self::is_null_str("s"),
+                null_err,
+                app(
+                    &loop_name,
+                    vec![var("s"), int(0), p1(P::StrLen, var("s")), str_lit("")],
+                ),
             );
             ctx.define(name, &["s"], body);
         })

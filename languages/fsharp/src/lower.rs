@@ -2,7 +2,7 @@
 
 use crate::number::{Number, Value};
 use crate::typeck::{
-    BIGINT, EXN, LAZY, LIST, STRING, argument_of, is_plain, is_string_join,
+    BIGINT, EXN, LAZY, LIST, STRING, argument_of, is_plain, is_string_equals, is_string_join,
     string_comparison_value, whole_type_test,
 };
 use mimoid::frontend_ir::{FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, PrimOp};
@@ -4163,9 +4163,17 @@ impl LowerCtx {
             && let Some(b) = env.get(&path[0])
         {
             let mut recv = self.eval_binding(b);
-            for member in &path[1..] {
+            if let Some(ac) = node.child_rule("AtomCore") {
+                recv = self.typed(place_of(ac), recv);
+            }
+            for member in &path[1..path.len() - 1] {
                 recv = self.resolve_dot_member(node, recv, member, scope)?;
             }
+            let last = path.last().unwrap();
+            if last == "Equals" && recv.is_string && args.len() == 1 {
+                return self.string_equals_instance(node, recv, args.into_iter().next().unwrap());
+            }
+            recv = self.resolve_dot_member(node, recv, last, scope)?;
             return Ok(TypedExpr::scalar(mimoid_lang_common::ir::call_closure(
                 recv.expr,
                 args.into_iter().map(|a| a.expr).collect(),
@@ -4213,6 +4221,9 @@ impl LowerCtx {
         }
         if !self.is_stdlib_unit && is_string_join(path) && self.resolve_name(path).is_none() {
             return self.string_join(node, args);
+        }
+        if !self.is_stdlib_unit && is_string_equals(path) && self.resolve_name(path).is_none() {
+            return self.string_equals(node, args);
         }
         if let Some(name) = self.exception_named(path) {
             return self.new_exception(node, name, args);
@@ -4586,9 +4597,29 @@ impl LowerCtx {
         }
 
         let mut cur = self.lower_atom_core(ac, env, scope)?;
-        for pf in pfs {
-            let e = self.apply_postfix(cur, pf, env, scope)?;
-            cur = self.typed(place_to(pf), e);
+        let mut i = 0;
+        while i < pfs.len() {
+            if let Some(dt) = pfs[i].child_rule("DotTarget")
+                && let Some(call) = pfs.get(i + 1)
+                && call.has_token("(")
+                && dot_target_name(dt) == "Equals"
+                && cur.is_string
+            {
+                let arg = if let Some(pb) = call.child_rule("ParenBody")
+                    && let Some(ba) = pb.child_rule("BlockAt")
+                {
+                    self.lower_block_at(ba, env, scope)?
+                } else {
+                    TypedExpr::scalar(unit())
+                };
+                let e = self.string_equals_instance(dt, cur, arg)?;
+                cur = self.typed(place_to(call), e);
+                i += 2;
+                continue;
+            }
+            let e = self.apply_postfix(cur, pfs[i], env, scope)?;
+            cur = self.typed(place_to(pfs[i]), e);
+            i += 1;
         }
         Ok(cur)
     }
@@ -4868,6 +4899,28 @@ impl LowerCtx {
                 return Err(error_at(node, "cannot determine the type for `Length`"));
             }
         }
+        if recv.is_string && matches!(prop, "ToLowerInvariant" | "ToUpperInvariant") {
+            let helper = self.string_change_case(prop == "ToUpperInvariant");
+            let rv = self.fresh.fresh("_this_v");
+            let u = self.fresh.fresh("_mp");
+            let mut cap_scope = scope.clone();
+            cap_scope.insert(rv.clone());
+            let clo = self.lift_closure(vec![u], app(helper, vec![var(&rv)]), &cap_scope);
+            return Ok(TypedExpr::scalar(let_in(rv, recv.expr, clo)));
+        }
+        if recv.is_string && prop == "Equals" {
+            let rv = self.fresh.fresh("_this_v");
+            let arg_v = self.fresh.fresh("_mp");
+            let body = self.string_equals_instance(
+                node,
+                TypedExpr::string(var(&rv)),
+                TypedExpr::scalar(var(&arg_v)),
+            )?;
+            let mut cap_scope = scope.clone();
+            cap_scope.insert(rv.clone());
+            let clo = self.lift_closure(vec![arg_v], body.expr, &cap_scope);
+            return Ok(TypedExpr::scalar(let_in(rv, recv.expr, clo)));
+        }
         let cands = self.records_with_field(prop);
         if !cands.is_empty() {
             let mut alts = Vec::with_capacity(cands.len());
@@ -5001,6 +5054,17 @@ impl LowerCtx {
                 return Ok(self.resolved_value(Resolved::Ctor { sym, tag, arity }));
             }
             // The functions like `string` have an operation for each type.
+            if matches!(id.as_str(), "float" | "double") {
+                let param = self.fresh.fresh("_a");
+                let message = format!(
+                    "{}:{}",
+                    self.file,
+                    error_at(ac, &operators::undetermined(id))
+                );
+                let stop = mimoid_lang_common::ir::unsupported(&mut self.fresh, &message);
+                let clo = self.lift_closure(vec![param], stop, &BTreeSet::new());
+                return Ok(TypedExpr::scalar(clo));
+            }
             return Err(if choose::is_chosen_by_argument(id) {
                 error_at(ac, &operators::undetermined(id))
             } else {

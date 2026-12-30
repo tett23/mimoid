@@ -78,6 +78,14 @@ pub(crate) fn is_string_join(path: &[String]) -> bool {
         .eq(["String", "Join"])
 }
 
+/// Whether `path` is `String.Equals` of .NET.
+pub(crate) fn is_string_equals(path: &[String]) -> bool {
+    path.strip_prefix(&["System".to_owned()])
+        .unwrap_or(path)
+        .iter()
+        .eq(["String", "Equals"])
+}
+
 pub(crate) const STRING_COMPARISON: &str = "StringComparison";
 
 /// The integer value of a `System.StringComparison` member.
