@@ -328,3 +328,114 @@ main = do
     assert_eq!(stdout, "interrupted:thread killed\n");
     assert!(elapsed < Duration::from_secs(3), "took {elapsed:?}");
 }
+
+#[test]
+fn adr0250_stage3_timeout_zero_negative_and_in_time() {
+    let src = r#"module Main where
+import Data.IORef
+import System.Timeout
+
+main :: IO ()
+main = do
+  ran <- newIORef False
+  r0 <- timeout 0 (writeIORef ran True >> return (1 :: Int))
+  wasRun <- readIORef ran
+  print r0
+  print wasRun
+  rNeg <- timeout (-1) (return (42 :: Int))
+  print rNeg
+  rOk <- timeout 500000 (return ("ok" :: String))
+  print rOk
+"#;
+    let (code, stdout, stderr, elapsed) = run_hs(src, Duration::from_secs(5));
+    assert_eq!(code, 0, "stderr: {stderr}");
+    assert_eq!(stdout, "Nothing\nFalse\nJust 42\nJust \"ok\"\n");
+    assert!(elapsed < Duration::from_secs(2), "took {elapsed:?}");
+}
+
+#[test]
+fn adr0250_stage3_timeout_interrupts_pure_spin_and_blocking_waits() {
+    let src = r#"{-# LANGUAGE BangPatterns #-}
+module Main where
+import Control.Concurrent
+import System.Timeout
+
+spin :: Int -> Int
+spin !n = spin (n + 1)
+
+main :: IO ()
+main = do
+  rSpin <- timeout 50000 (spin 0 `seq` return (1 :: Int))
+  print rSpin
+  rDelay <- timeout 50000 (threadDelay 10000000 >> return (2 :: Int))
+  print rDelay
+  empty <- newEmptyMVar
+  rMVar <- timeout 50000 (takeMVar (empty :: MVar Int))
+  print rMVar
+"#;
+    let (code, stdout, stderr, elapsed) = run_hs(src, Duration::from_secs(5));
+    assert_eq!(code, 0, "stderr: {stderr}");
+    assert_eq!(stdout, "Nothing\nNothing\nNothing\n");
+    assert!(elapsed < Duration::from_secs(3), "took {elapsed:?}");
+}
+
+#[test]
+fn adr0250_stage3_timeout_nested_and_rethrows_unrelated_and_async_hierarchy() {
+    let src = r#"module Main where
+import Control.Concurrent
+import Control.Exception
+import Data.IORef
+import System.Timeout
+
+main :: IO ()
+main = do
+  -- Inner timeout fires first: outer sees Just Nothing.
+  rInner <- timeout 300000 (timeout 40000 (threadDelay 10000000 >> return (1 :: Int)))
+  print rInner
+  -- Outer timeout fires first: inner does not swallow outer's Timeout.
+  rOuter <- timeout 40000 (timeout 300000 (threadDelay 10000000 >> return (1 :: Int)))
+  print rOuter
+  -- Unrelated exception propagates out of timeout.
+  rErr <- try (timeout 500000 (throwIO (userError "unrelated"))) :: IO (Either IOException (Maybe Int))
+  case rErr of
+    Left e -> print e
+    Right x -> print x
+  -- Timeout is a SomeAsyncException and displays as <<timeout>>.
+  seen <- newIORef ""
+  _ <- timeout 40000 (catch (threadDelay 10000000) (\e -> writeIORef seen (show (e :: SomeAsyncException)) >> throwIO e))
+  readIORef seen >>= putStrLn
+"#;
+    let (code, stdout, stderr, elapsed) = run_hs(src, Duration::from_secs(5));
+    assert_eq!(code, 0, "stderr: {stderr}");
+    assert_eq!(
+        stdout,
+        "Just Nothing\nNothing\nuser error (unrelated)\n<<timeout>>\n"
+    );
+    assert!(elapsed < Duration::from_secs(3), "took {elapsed:?}");
+}
+
+#[test]
+fn adr0250_stage3_timeout_unique_tokens_and_from_exception() {
+    let src = r#"module Main where
+import Control.Exception
+import Data.IORef
+import System.Timeout
+
+main :: IO ()
+main = do
+  r1 <- newIORef ()
+  r2 <- newIORef ()
+  let t1 = Timeout r1
+      t2 = Timeout r2
+  print (t1 == t1)
+  print (t1 == t2)
+  print (show t1)
+  let se = toException t1
+  print (case fromException se :: Maybe SomeAsyncException of Just _ -> True; Nothing -> False)
+  print (case fromException se :: Maybe Timeout of Just t -> t == t1; Nothing -> False)
+"#;
+    let (code, stdout, stderr, elapsed) = run_hs(src, Duration::from_secs(5));
+    assert_eq!(code, 0, "stderr: {stderr}");
+    assert_eq!(stdout, "True\nFalse\n\"<<timeout>>\"\nTrue\nTrue\n");
+    assert!(elapsed < Duration::from_secs(2), "took {elapsed:?}");
+}

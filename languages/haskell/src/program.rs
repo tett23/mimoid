@@ -1167,6 +1167,7 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         include_str!("../lib/System/IO/Unsafe.hs"),
     ),
     ("System.Process", include_str!("../lib/System/Process.hs")),
+    ("System.Timeout", include_str!("../lib/System/Timeout.hs")),
     ("Text.Printf", include_str!("../lib/Text/Printf.hs")),
     (
         "Text.ParserCombinators.ReadP",
