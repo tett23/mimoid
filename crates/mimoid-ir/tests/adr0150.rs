@@ -115,6 +115,7 @@ fn sample_effects_and_control_expr() -> FrontendExpr {
                             args: vec![FrontendExpr::Perform {
                                 eff: None,
                                 op: "ask".to_owned(),
+                                effect_key: None,
                                 args: vec![],
                             }],
                         }],
@@ -128,6 +129,7 @@ fn sample_effects_and_control_expr() -> FrontendExpr {
         }),
         handlers: vec![FrontendHandler {
             op: "ask".to_owned(),
+            effect_match: None,
             params: vec![],
             kind: HandlerKind::TailResumptive,
             body: FrontendExpr::Resume(Box::new(FrontendExpr::IntLit(0))),

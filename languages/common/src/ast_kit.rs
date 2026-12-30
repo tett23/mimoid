@@ -10,6 +10,26 @@ use crate::lazy_value::{force, force_keeping_errors};
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, FrontendFunc, PrimOp};
 use std::collections::{BTreeMap, BTreeSet};
 
+fn collect_effect_arg_free_vars(
+    arg: &mimoid::frontend_ir::EffectKeyArgExpr<FrontendExpr>,
+    bound: &BTreeSet<String>,
+    resolve: &dyn Fn(&str) -> Option<Vec<String>>,
+    out: &mut BTreeSet<String>,
+) {
+    use mimoid::frontend_ir::EffectKeyArgExpr;
+    match arg {
+        EffectKeyArgExpr::Type { args, .. } | EffectKeyArgExpr::Tuple(args) => {
+            for child in args {
+                collect_effect_arg_free_vars(child, bound, resolve, out);
+            }
+        }
+        EffectKeyArgExpr::FromValue { value, .. } | EffectKeyArgExpr::RuntimeWitness(value) => {
+            collect_free_vars_with(value, bound, resolve, out);
+        }
+        EffectKeyArgExpr::Literal(_) | EffectKeyArgExpr::EvidenceParam(_) => {}
+    }
+}
+
 /// Collect free variables of `expr` excluding names in `bound`.
 pub fn collect_free_vars(
     expr: &FrontendExpr,
@@ -70,6 +90,9 @@ pub fn collect_free_vars_with(
         | FrontendExpr::FloatLit(_)
         | FrontendExpr::UnitLit
         | FrontendExpr::Erased => {}
+        FrontendExpr::MakeEffectWitness { arg } => {
+            collect_effect_arg_free_vars(arg, bound, resolve, out);
+        }
         FrontendExpr::Let {
             name, value, body, ..
         }
@@ -110,10 +133,21 @@ pub fn collect_free_vars_with(
         | FrontendExpr::MakeCon { fields: args, .. }
         | FrontendExpr::App { args, .. }
         | FrontendExpr::BuiltinCall { args, .. }
-        | FrontendExpr::HostCall { args, .. }
-        | FrontendExpr::Perform { args, .. } => {
+        | FrontendExpr::HostCall { args, .. } => {
             for a in args {
                 collect_free_vars_with(a, bound, resolve, out);
+            }
+        }
+        FrontendExpr::Perform {
+            args, effect_key, ..
+        } => {
+            for arg in args {
+                collect_free_vars_with(arg, bound, resolve, out);
+            }
+            if let Some(key) = effect_key {
+                for arg in &key.args {
+                    collect_effect_arg_free_vars(arg, bound, resolve, out);
+                }
             }
         }
         FrontendExpr::Closure { captures, .. } => {
@@ -174,6 +208,11 @@ pub fn collect_free_vars_with(
         } => {
             collect_free_vars_with(body, bound, resolve, out);
             for h in handlers {
+                if let Some(mimoid::frontend_ir::EffectKeyMatchExpr::Exact(key)) = &h.effect_match {
+                    for arg in &key.args {
+                        collect_effect_arg_free_vars(arg, bound, resolve, out);
+                    }
+                }
                 let mut b2 = bound.clone();
                 for p in &h.params {
                     b2.insert(p.clone());
@@ -747,4 +786,43 @@ where
         lhs = combine(lhs, op, rhs);
     }
     lhs
+}
+
+#[cfg(test)]
+mod effect_key_tests {
+    use super::*;
+    use mimoid::frontend_ir::{
+        EffectKeyArgExpr, EffectKeyExpr, EffectKeyMatchExpr, FrontendHandler, HandlerKind,
+        LiteralKind,
+    };
+
+    #[test]
+    fn effect_key_value_refs_are_free_variables() {
+        let key = EffectKeyExpr {
+            effect: "Tagged".to_owned(),
+            args: vec![EffectKeyArgExpr::FromValue {
+                value: Box::new(FrontendExpr::Var("tag".to_owned())),
+                kind: LiteralKind::String,
+            }],
+        };
+        let expr = FrontendExpr::Handle {
+            body: Box::new(FrontendExpr::Perform {
+                eff: Some("Tagged".to_owned()),
+                op: "ask".to_owned(),
+                effect_key: Some(key.clone()),
+                args: Vec::new(),
+            }),
+            handlers: vec![FrontendHandler {
+                op: "ask".to_owned(),
+                effect_match: Some(EffectKeyMatchExpr::Exact(key)),
+                params: Vec::new(),
+                kind: HandlerKind::TailResumptive,
+                body: FrontendExpr::UnitLit,
+            }],
+            ret: None,
+        };
+        let mut free = BTreeSet::new();
+        collect_free_vars(&expr, &BTreeSet::new(), &mut free);
+        assert_eq!(free, BTreeSet::from(["tag".to_owned()]));
+    }
 }

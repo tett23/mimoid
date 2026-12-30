@@ -728,6 +728,7 @@ const fn abi_val_tag(vt: ValType) -> u8 {
         ValType::Simd128 => 7,
         ValType::Simd256 => 8,
         ValType::TaggedImm63 => 9,
+        ValType::EffectWitness => panic!("effect witnesses are internal to mcore-ir"),
     }
 }
 

@@ -658,6 +658,7 @@ fn memo_and_lazy_module() -> FrontendCoreModule {
                     value: Box::new(FrontendExpr::Perform {
                         eff: Some("Counter".to_owned()),
                         op: "tick".to_owned(),
+                        effect_key: None,
                         args: vec![FrontendExpr::Var("v".to_owned())],
                     }),
                     body: Box::new(FrontendExpr::Prim {

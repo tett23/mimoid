@@ -150,7 +150,8 @@ pub fn program_has_effects(program: &CoreProgram) -> bool {
                 | CoreExpr::BigIntLit { .. }
                 | CoreExpr::FloatLit(_)
                 | CoreExpr::UnitLit
-                | CoreExpr::Erased => {}
+                | CoreExpr::Erased
+                | CoreExpr::MakeEffectWitness { .. } => {}
             }
         }
     }
@@ -303,7 +304,8 @@ pub(super) fn is_scalar_non_closure_expr(expr: &CoreExpr) -> bool {
         | CoreExpr::BigIntLit { .. }
         | CoreExpr::FloatLit(_)
         | CoreExpr::UnitLit
-        | CoreExpr::Erased => true,
+        | CoreExpr::Erased
+        | CoreExpr::MakeEffectWitness { .. } => true,
         CoreExpr::Prim { op, .. } => !matches!(op, PrimOp::ArrayGet | PrimOp::RefGet),
         _ => false,
     }
@@ -1075,7 +1077,8 @@ fn intern_effect_ops_in_expr(expr: &CoreExpr, syms: &SymTable, op_syms: &mut Sym
                 | CoreExpr::BigIntLit { .. }
                 | CoreExpr::FloatLit(_)
                 | CoreExpr::UnitLit
-                | CoreExpr::Erased => {}
+                | CoreExpr::Erased
+                | CoreExpr::MakeEffectWitness { .. } => {}
             }
         }
     }
@@ -1657,7 +1660,11 @@ pub(super) fn uncaught_ops_in_expr(
                     scratch,
                 );
                 for h in handlers {
-                    if let Some(id) = op_syms.get(syms.resolve(h.op)) {
+                    if !matches!(
+                        h.effect_match,
+                        Some(crate::frontend_ir::EffectKeyMatchExpr::Exact(_))
+                    ) && let Some(id) = op_syms.get(syms.resolve(h.op))
+                    {
                         body_ops.remove(id.as_usize());
                     }
                     uncaught_ops_in_expr(
@@ -1785,7 +1792,7 @@ pub(super) fn collect_handle_reachability(
                     } else {
                         h.kind
                     };
-                    if eff_kind != HandlerKind::TailResumptive {
+                    if eff_kind != HandlerKind::TailResumptive || h.effect_match.is_some() {
                         op_kind_masks[op_id] |= OP_KIND_NON_TR_BIT;
                     }
                 }
@@ -3109,6 +3116,7 @@ pub(super) fn rewrite_tr_evidence(
                 .into_iter()
                 .map(|h| CoreHandler {
                     op: h.op,
+                    effect_match: h.effect_match.clone(),
                     params: h.params,
                     kind: h.kind,
                     body: rewrite_tr_evidence(
@@ -3206,7 +3214,12 @@ pub(super) fn rewrite_tr_evidence(
                 ret: rewritten_ret,
             }
         }
-        CoreExpr::Perform { eff, op, args } => {
+        CoreExpr::Perform {
+            eff,
+            op,
+            effect_key,
+            args,
+        } => {
             let new_args: Vec<CoreExpr> = args
                 .into_iter()
                 .map(|a| rewrite_tr_evidence(a, syms, ev_env, info, fresh, lifted, top_fns, stats))
@@ -3216,12 +3229,13 @@ pub(super) fn rewrite_tr_evidence(
                 && let Some(&slot_idx) = info.op_to_slot.get(syms.resolve(op))
             {
                 lower_tr_evidence_perform_slot(
-                    syms, eff, op, new_args, ev_vec_var, slot_idx, param_len, fresh,
+                    syms, eff, op, effect_key, new_args, ev_vec_var, slot_idx, param_len, fresh,
                 )
             } else {
                 CoreExpr::Perform {
                     eff,
                     op,
+                    effect_key,
                     args: new_args,
                 }
             }
@@ -3244,6 +3258,7 @@ pub(super) fn rewrite_tr_evidence(
                 return CoreExpr::Perform {
                     eff: None,
                     op: missing_sym,
+                    effect_key: None,
                     args: Vec::new(),
                 };
             }
@@ -3271,6 +3286,7 @@ pub(super) fn rewrite_tr_evidence(
                 return CoreExpr::Perform {
                     eff: None,
                     op: missing_sym,
+                    effect_key: None,
                     args: Vec::new(),
                 };
             }
@@ -3294,6 +3310,7 @@ pub(super) fn lower_tr_evidence_perform_slot(
     syms: &mut SymTable,
     eff: Option<SymId>,
     op: SymId,
+    effect_key: Option<crate::frontend_ir::EffectKeyExpr<CoreExpr>>,
     args: Vec<CoreExpr>,
     ev_vec_var: SymId,
     slot_idx: usize,
@@ -3301,7 +3318,12 @@ pub(super) fn lower_tr_evidence_perform_slot(
     fresh: &mut usize,
 ) -> CoreExpr {
     if args.len() < param_len {
-        return CoreExpr::Perform { eff, op, args };
+        return CoreExpr::Perform {
+            eff,
+            op,
+            effect_key,
+            args,
+        };
     }
     let mut bindings = Vec::with_capacity(slot_idx + 1);
     for _ in 0..slot_idx {
@@ -3318,6 +3340,7 @@ pub(super) fn lower_tr_evidence_perform_slot(
         syms,
         eff,
         op,
+        effect_key,
         args,
         CoreExpr::Var(clo_var),
         param_len,
@@ -3336,17 +3359,24 @@ pub(super) fn lower_tr_evidence_perform_slot(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn lower_tr_evidence_perform(
     syms: &mut SymTable,
     eff: Option<SymId>,
     op: SymId,
+    effect_key: Option<crate::frontend_ir::EffectKeyExpr<CoreExpr>>,
     args: Vec<CoreExpr>,
     ev_clo: CoreExpr,
     param_len: usize,
     fresh: &mut usize,
 ) -> CoreExpr {
     if args.len() < param_len {
-        return CoreExpr::Perform { eff, op, args };
+        return CoreExpr::Perform {
+            eff,
+            op,
+            effect_key,
+            args,
+        };
     }
     if param_len == 0 {
         if args.is_empty() {
@@ -3626,7 +3656,15 @@ pub(super) fn emit_bounce_handle_for_outer(
     };
     let mut remaining = uncaught_ops_in_expr_names(&body, syms, func_ops, closure_ops);
     for op in handled_ops {
-        remaining.remove(op);
+        if handlers.iter().any(|h| {
+            syms.resolve(h.op) == op
+                && !matches!(
+                    h.effect_match,
+                    Some(crate::frontend_ir::EffectKeyMatchExpr::Exact(_))
+                )
+        }) {
+            remaining.remove(op);
+        }
     }
     for h in handlers {
         remaining.extend(uncaught_ops_in_expr_names(
@@ -3699,7 +3737,16 @@ fn effects_leave_handle(
     let no_funcs = BTreeMap::new();
     let no_closures = BTreeSet::new();
     let mut left = uncaught_ops_in_expr_names(body, syms, &no_funcs, &no_closures);
-    left.retain(|op| !handled_ops.contains(op));
+    left.retain(|op| {
+        !handled_ops.contains(op)
+            || handlers.iter().all(|h| {
+                syms.resolve(h.op) != op
+                    || matches!(
+                        h.effect_match,
+                        Some(crate::frontend_ir::EffectKeyMatchExpr::Exact(_))
+                    )
+            })
+    });
     for h in handlers {
         left.extend(uncaught_ops_in_expr_names(
             &h.body,
@@ -3768,6 +3815,7 @@ pub(super) fn lower_handles_in_expr(
                 .into_iter()
                 .map(|h| CoreHandler {
                     op: h.op,
+                    effect_match: h.effect_match.clone(),
                     params: h.params,
                     kind: h.kind,
                     body: lower_handles_in_expr(
@@ -3816,7 +3864,12 @@ pub(super) fn lower_handles_in_expr(
                 .collect();
             let needs_bounce =
                 expr_calls_bounce_any(&body, syms, bounce_returning_funcs, fn_has_bounce_closures)
-                    || (in_bounce_fn && contains_uncaught_perform(&body, syms, &handled_ops));
+                    || (in_bounce_fn && contains_uncaught_perform(&body, syms, &handled_ops))
+                    || (handlers.iter().any(|h| h.effect_match.is_some())
+                        && contains_dynamic_effect_key(&body))
+                    || handlers
+                        .iter()
+                        .any(|h| h.effect_match.is_some() && !is_single_shot_tr_handler(h));
             if needs_bounce {
                 *used_bounce = true;
                 stats.general_cont_handlers += 1;
@@ -4142,6 +4195,7 @@ pub(super) fn inline_tail_resumptive(
                 .into_iter()
                 .map(|n| CoreHandler {
                     op: n.op,
+                    effect_match: n.effect_match.clone(),
                     params: n.params,
                     kind: n.kind,
                     body: inline_tail_resumptive(n.body, syms, handlers, fresh),
@@ -4159,11 +4213,33 @@ pub(super) fn inline_tail_resumptive(
         inline_tail_resumptive(c, syms, handlers, fresh)
     });
     match expr {
-        CoreExpr::Perform { eff, op, args } => {
-            if let Some(h) = handlers.iter().find(|h| h.op == op)
-                && let CoreExpr::Resume(val) = &h.body
-                && h.params.len() <= args.len()
-            {
+        CoreExpr::Perform {
+            eff,
+            op,
+            effect_key,
+            args,
+        } => {
+            let mut fallback = CoreExpr::Perform {
+                eff,
+                op,
+                effect_key: effect_key.clone(),
+                args: args.clone(),
+            };
+            for h in handlers.iter().rev().filter(|h| h.op == op) {
+                let CoreExpr::Resume(val) = &h.body else {
+                    continue;
+                };
+                if h.params.len() > args.len() {
+                    continue;
+                }
+                let condition = match (&effect_key, &h.effect_match) {
+                    (None, None) => CoreExpr::BoolLit(true),
+                    (Some(key), Some(matcher)) => match_key_expr(syms, &[], key, matcher),
+                    _ => continue,
+                };
+                if matches!(condition, CoreExpr::BoolLit(false)) {
+                    continue;
+                }
                 let mut out = (**val).clone();
                 let mut avoid = BTreeSet::new();
                 for a in &args {
@@ -4182,7 +4258,7 @@ pub(super) fn inline_tail_resumptive(
                     }
                 }
                 let mut bindings = Vec::with_capacity(args.len());
-                for (idx, a) in args.into_iter().enumerate() {
+                for (idx, a) in args.iter().cloned().enumerate() {
                     if let Some(&p) = renamed_params.get(idx) {
                         bindings.push((p, a));
                     } else {
@@ -4199,9 +4275,17 @@ pub(super) fn inline_tail_resumptive(
                         purity: Purity::TotalPure,
                     };
                 }
-                return out;
+                fallback = if matches!(condition, CoreExpr::BoolLit(true)) {
+                    out
+                } else {
+                    CoreExpr::If {
+                        cond: Box::new(condition),
+                        then_br: Box::new(out),
+                        else_br: Box::new(fallback),
+                    }
+                };
             }
-            CoreExpr::Perform { eff, op, args }
+            fallback
         }
         other => other,
     }
@@ -4519,6 +4603,7 @@ pub(super) fn rename_var_in_expr(
                     };
                     CoreHandler {
                         op: h.op,
+                        effect_match: h.effect_match.clone(),
                         params: h.params,
                         kind: h.kind,
                         body: nb,
@@ -4568,6 +4653,9 @@ pub(super) fn collect_handlers_and_ret_free_vars(
     for h in handlers {
         let mut hfv = BTreeSet::new();
         collect_free_vars(&h.body, &mut hfv);
+        if let Some(matcher) = &h.effect_match {
+            collect_match_free_vars(matcher, &mut hfv);
+        }
         for p in &h.params {
             hfv.remove(p);
         }
@@ -4721,6 +4809,7 @@ pub(super) fn prepare_for_branch_dist(
             call_args.extend(h.params.iter().copied().map(CoreExpr::Var));
             out_handlers.push(CoreHandler {
                 op: h.op,
+                effect_match: h.effect_match.clone(),
                 params: h.params.clone(),
                 kind: h.kind,
                 body: CoreExpr::App {
@@ -5187,7 +5276,12 @@ pub(super) fn lower_general_handle_split(
     let Some(h) = handlers.iter().find(|h| h.op == op) else {
         return CoreExpr::Let {
             name: k_param,
-            value: Box::new(CoreExpr::Perform { eff, op, args }),
+            value: Box::new(CoreExpr::Perform {
+                eff,
+                op,
+                effect_key: None,
+                args,
+            }),
             body: Box::new(lower_general_handle(
                 cont_body, syms, handlers, ret, fresh, lifted, top_fns,
             )),
@@ -5302,8 +5396,16 @@ pub(super) fn lift_first_nested_effect_subexpr(
         CoreExpr::HostCall { eff, op, args } => pull_from_vec(args, syms, probe, fresh, |a| {
             CoreExpr::HostCall { eff, op, args: a }
         }),
-        CoreExpr::Perform { eff, op, args } => pull_from_vec(args, syms, probe, fresh, |a| {
-            CoreExpr::Perform { eff, op, args: a }
+        CoreExpr::Perform {
+            eff,
+            op,
+            effect_key,
+            args,
+        } => pull_from_vec(args, syms, probe, fresh, |a| CoreExpr::Perform {
+            eff,
+            op,
+            effect_key,
+            args: a,
         }),
         CoreExpr::Prim { op, args } => {
             pull_from_vec(args, syms, probe, fresh, |a| CoreExpr::Prim { op, args: a })
@@ -5408,6 +5510,7 @@ pub(super) fn is_trivial_pure_for_let(expr: &CoreExpr) -> bool {
             | CoreExpr::BigIntLit { .. }
             | CoreExpr::UnitLit
             | CoreExpr::Erased
+            | CoreExpr::MakeEffectWitness { .. }
     )
 }
 
@@ -5436,7 +5539,12 @@ pub(super) fn split_first_perform(expr: &CoreExpr, hole_var: SymId) -> Option<Sp
                 },
             ))
         }
-        CoreExpr::Perform { eff, op, args } => {
+        CoreExpr::Perform {
+            eff,
+            op,
+            effect_key,
+            args,
+        } => {
             if let Some((idx, (ieff, iop, iargs, new_a))) = split_perform_in_vec(args, hole_var) {
                 let mut new_args = args.clone();
                 new_args[idx] = new_a;
@@ -5447,6 +5555,7 @@ pub(super) fn split_first_perform(expr: &CoreExpr, hole_var: SymId) -> Option<Sp
                     CoreExpr::Perform {
                         eff: *eff,
                         op: *op,
+                        effect_key: effect_key.clone(),
                         args: new_args,
                     },
                 ));
@@ -5720,8 +5829,13 @@ pub(super) fn ensure_eff_runtime_helpers(
         ctors,
         "__EffYield",
         TAG_EFF_YIELD,
-        &["op_id", "args", "cont"],
-        &[ValType::Scalar, ValType::Unknown, ValType::HeapPtr],
+        &["op_id", "key", "args", "cont"],
+        &[
+            ValType::Scalar,
+            ValType::Unknown,
+            ValType::Unknown,
+            ValType::HeapPtr,
+        ],
     );
 
     let eff_done = syms.intern("__EffDone");
@@ -5785,6 +5899,7 @@ pub(super) fn ensure_eff_runtime_helpers(
         let eff_k = syms.intern("__eff_k");
         let eff_val = syms.intern("__eff_val");
         let eff_op = syms.intern("__eff_op");
+        let eff_key = syms.intern("__eff_key");
         let eff_args = syms.intern("__eff_args");
         let eff_kin = syms.intern("__eff_kin");
         let bind_body = CoreExpr::Case {
@@ -5803,12 +5918,13 @@ pub(super) fn ensure_eff_runtime_helpers(
                 CoreAlt {
                     tag: TAG_EFF_YIELD,
                     ctor_name: eff_yield,
-                    bindings: vec![eff_op, eff_args, eff_kin],
+                    bindings: vec![eff_op, eff_key, eff_args, eff_kin],
                     body: CoreExpr::MakeCon {
                         tag: TAG_EFF_YIELD,
                         ctor_name: eff_yield,
                         fields: vec![
                             CoreExpr::Var(eff_op),
+                            CoreExpr::Var(eff_key),
                             CoreExpr::Var(eff_args),
                             CoreExpr::Closure {
                                 func: eff_compose,
@@ -6364,7 +6480,12 @@ pub(super) fn bounce_transform_expr(
                     .collect(),
             }
         }
-        CoreExpr::Perform { eff, op, args } => {
+        CoreExpr::Perform {
+            eff,
+            op,
+            effect_key,
+            args,
+        } => {
             if let Some(pos) = args.iter().position(|a| {
                 expr_needs_bounce(a, ctx.syms, ctx.bounce_funcs, ctx.has_bounce_closures)
             }) {
@@ -6380,6 +6501,7 @@ pub(super) fn bounce_transform_expr(
                     CoreExpr::Perform {
                         eff,
                         op,
+                        effect_key,
                         args: new_args,
                     },
                     ctx,
@@ -6388,7 +6510,12 @@ pub(super) fn bounce_transform_expr(
                 );
             }
             let Some(&op_id) = ctx.op_ids.get(ctx.syms.resolve(op)) else {
-                return CoreExpr::Perform { eff, op, args };
+                return CoreExpr::Perform {
+                    eff,
+                    op,
+                    effect_key,
+                    args,
+                };
             };
             let args_pack = match args.len() {
                 0 => CoreExpr::IntLit(0),
@@ -6404,6 +6531,10 @@ pub(super) fn bounce_transform_expr(
                 ctor_name: ctx.syms.intern("__EffYield"),
                 fields: vec![
                     CoreExpr::IntLit(op_id),
+                    effect_key
+                        .as_ref()
+                        .map(|key| key_expr(ctx.syms, &[], key))
+                        .unwrap_or(CoreExpr::IntLit(0)),
                     args_pack,
                     CoreExpr::Closure {
                         func: ctx.syms.intern("__eff_id"),
@@ -6650,6 +6781,7 @@ pub(super) fn bounce_transform_expr(
             let b_sym = ctx.syms.intern(&b_var);
             let dv = ctx.syms.intern_owned(format!("__eff_td_{id}"));
             let opv = ctx.syms.intern_owned(format!("__eff_top_{id}"));
+            let keyv = ctx.syms.intern_owned(format!("__eff_tkey_{id}"));
             let argv = ctx.syms.intern_owned(format!("__eff_targs_{id}"));
             let kinv_name = format!("__eff_tkin_{id}");
             let kinv = ctx.syms.intern(&kinv_name);
@@ -6675,12 +6807,13 @@ pub(super) fn bounce_transform_expr(
                     CoreAlt {
                         tag: TAG_EFF_YIELD,
                         ctor_name: ctx.syms.intern("__EffYield"),
-                        bindings: vec![opv, argv, kinv],
+                        bindings: vec![opv, keyv, argv, kinv],
                         body: CoreExpr::MakeCon {
                             tag: TAG_EFF_YIELD,
                             ctor_name: ctx.syms.intern("__EffYield"),
                             fields: vec![
                                 CoreExpr::Var(opv),
+                                CoreExpr::Var(keyv),
                                 CoreExpr::Var(argv),
                                 CoreExpr::Closure {
                                     func: cont_sym,
@@ -6972,6 +7105,7 @@ pub(super) fn lower_handle_on_bounce(
     let bounce_var = syms.intern(&bounce_var_name);
     let done_var = syms.intern_owned(format!("__eff_hd_{id}"));
     let op_var = syms.intern_owned(format!("__eff_hop_{id}"));
+    let key_var = syms.intern_owned(format!("__eff_hkey_{id}"));
     let args_var = syms.intern_owned(format!("__eff_hargs_{id}"));
     let k_var = syms.intern_owned(format!("__eff_hk_{id}"));
     let eff_done = syms.intern("__EffDone");
@@ -7040,6 +7174,7 @@ pub(super) fn lower_handle_on_bounce(
             ctor_name: eff_yield,
             fields: vec![
                 CoreExpr::Var(op_var),
+                CoreExpr::Var(key_var),
                 CoreExpr::Var(args_var),
                 CoreExpr::Closure {
                     func: rehandle_fn_sym,
@@ -7109,13 +7244,27 @@ pub(super) fn lower_handle_on_bounce(
             },
         };
 
+        let key_condition = if let Some(matcher) = &h.effect_match {
+            match_runtime_key(syms, key_var, matcher)
+        } else {
+            CoreExpr::Prim {
+                op: PrimOp::Eq,
+                args: vec![CoreExpr::Var(key_var), CoreExpr::IntLit(0)],
+            }
+        };
+        let unmatched = yield_branch;
+        let matched_key = CoreExpr::If {
+            cond: Box::new(key_condition),
+            then_br: Box::new(unpacked_arm),
+            else_br: Box::new(unmatched.clone()),
+        };
         yield_branch = CoreExpr::If {
             cond: Box::new(CoreExpr::Prim {
                 op: PrimOp::Eq,
                 args: vec![CoreExpr::Var(op_var), CoreExpr::IntLit(target_op_id)],
             }),
-            then_br: Box::new(unpacked_arm),
-            else_br: Box::new(yield_branch),
+            then_br: Box::new(matched_key),
+            else_br: Box::new(unmatched),
         };
     }
 
@@ -7131,7 +7280,7 @@ pub(super) fn lower_handle_on_bounce(
             CoreAlt {
                 tag: TAG_EFF_YIELD,
                 ctor_name: eff_yield,
-                bindings: vec![op_var, args_var, k_var],
+                bindings: vec![op_var, key_var, args_var, k_var],
                 body: yield_branch,
             },
         ],
@@ -7750,6 +7899,7 @@ fn mark_effect_calls(
                     inner.insert(syms.resolve(h.op).to_owned());
                     CoreHandler {
                         op: h.op,
+                        effect_match: h.effect_match.clone(),
                         params: h.params,
                         kind: h.kind,
                         body: mark_effect_calls(
@@ -7808,6 +7958,7 @@ fn mark_effect_calls(
                 return CoreExpr::Perform {
                     eff: None,
                     op: missing_sym,
+                    effect_key: None,
                     args: Vec::new(),
                 };
             }

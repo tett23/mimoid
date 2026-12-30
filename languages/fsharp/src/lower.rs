@@ -396,7 +396,8 @@ fn collect_expr_refs(e: &FrontendExpr, out: &mut Vec<String>) {
             | FrontendExpr::BigIntLit { .. }
             | FrontendExpr::FloatLit(_)
             | FrontendExpr::UnitLit
-            | FrontendExpr::Erased => {}
+            | FrontendExpr::MakeEffectWitness { .. } => {}
+            FrontendExpr::Erased => {}
             FrontendExpr::Let { value, body, .. } | FrontendExpr::LetThunk { value, body, .. } => {
                 stack.push(value);
                 stack.push(body);

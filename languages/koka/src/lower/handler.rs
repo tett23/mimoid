@@ -260,6 +260,7 @@ pub(super) fn with_markers(body: FrontendExpr) -> FrontendExpr {
             );
             let clause = FrontendHandler {
                 op: MARKER_LABEL.to_owned(),
+                effect_match: None,
                 params: Vec::new(),
                 kind: HandlerKind::TailResumptive,
                 body: resume_expr(next),
@@ -383,6 +384,7 @@ impl LowerCtx {
             let v = self.fresh.fresh(&format!("_{}", clean_sym(name)));
             handlers.push(FrontendHandler {
                 op: self.op_label(name),
+                effect_match: None,
                 params: Vec::new(),
                 kind: HandlerKind::TailResumptive,
                 body: resume_expr(var(&v)),
@@ -434,6 +436,7 @@ impl LowerCtx {
             };
             handlers.push(FrontendHandler {
                 op: self.op_label(&clause.name),
+                effect_match: None,
                 params,
                 kind,
                 body,

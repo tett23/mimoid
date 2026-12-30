@@ -793,12 +793,14 @@ pub fn finish_program(
                 vec![
                     FrontendHandler {
                         op: format!("{sym}{VAL_GET_OP_SUFFIX}"),
+                        effect_match: None,
                         params: Vec::new(),
                         kind: HandlerKind::TailResumptive,
                         body: resume_expr(prim(PrimOp::RefGet, vec![var(&cell_name)])),
                     },
                     FrontendHandler {
                         op: format!("{sym}{VAL_SET_OP_SUFFIX}"),
+                        effect_match: None,
                         params: vec!["_sv".to_owned()],
                         kind: HandlerKind::TailResumptive,
                         body: resume_expr(prim(
@@ -819,6 +821,7 @@ pub fn finish_program(
             let cell_name = format!("_sval{k}");
             let mut handlers = vec![FrontendHandler {
                 op: format!("{sym}{VAL_GET_OP_SUFFIX}"),
+                effect_match: None,
                 params: Vec::new(),
                 kind: HandlerKind::TailResumptive,
                 body: resume_expr(prim(PrimOp::RefGet, vec![var(&cell_name)])),
@@ -826,6 +829,7 @@ pub fn finish_program(
             if *kind == TopValKind::Var {
                 handlers.push(FrontendHandler {
                     op: format!("{sym}{VAL_SET_OP_SUFFIX}"),
+                    effect_match: None,
                     params: vec!["_sv".to_owned()],
                     kind: HandlerKind::TailResumptive,
                     body: resume_expr(prim(PrimOp::RefSet, vec![var(&cell_name), var("_sv")])),
@@ -1040,6 +1044,7 @@ fn collect_expr_refs(e: &FrontendExpr, out: &mut BTreeSet<String>) {
         | FrontendExpr::HostOpaqueLit { .. }
         | FrontendExpr::BigIntLit { .. }
         | FrontendExpr::Erased
+        | FrontendExpr::MakeEffectWitness { .. }
         | FrontendExpr::UnitLit => {}
     }
 }

@@ -110,6 +110,7 @@ fn collect_primops(expr: &FrontendExpr, out: &mut Vec<PrimOp>) {
         | FrontendExpr::BigIntLit { .. }
         | FrontendExpr::FloatLit(_)
         | FrontendExpr::UnitLit
+        | FrontendExpr::MakeEffectWitness { .. }
         | FrontendExpr::Erased => {}
     }
 }

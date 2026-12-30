@@ -472,11 +472,13 @@ fn full_poc_module(with_main_expr: Option<FrontendExpr>) -> FrontendCoreModule {
                         FrontendExpr::Perform {
                             eff: Some("State".to_owned()),
                             op: "Ask".to_owned(),
+                            effect_key: None,
                             args: Vec::new(),
                         },
                         FrontendExpr::Perform {
                             eff: Some("State".to_owned()),
                             op: "Yield".to_owned(),
+                            effect_key: None,
                             args: vec![FrontendExpr::Var("x".to_owned())],
                         },
                     ],
@@ -484,12 +486,14 @@ fn full_poc_module(with_main_expr: Option<FrontendExpr>) -> FrontendCoreModule {
                 handlers: vec![
                     FrontendHandler {
                         op: "Ask".to_owned(),
+                        effect_match: None,
                         params: Vec::new(),
                         kind: HandlerKind::TailResumptive,
                         body: FrontendExpr::Resume(Box::new(FrontendExpr::IntLit(10))),
                     },
                     FrontendHandler {
                         op: "Yield".to_owned(),
+                        effect_match: None,
                         params: vec!["v".to_owned()],
                         kind: HandlerKind::TailResumptive,
                         body: FrontendExpr::Resume(Box::new(FrontendExpr::Prim {
@@ -514,6 +518,7 @@ fn full_poc_module(with_main_expr: Option<FrontendExpr>) -> FrontendCoreModule {
                         FrontendExpr::Perform {
                             eff: Some("State".to_owned()),
                             op: "Ask".to_owned(),
+                            effect_key: None,
                             args: Vec::new(),
                         },
                         FrontendExpr::IntLit(5),
@@ -521,6 +526,7 @@ fn full_poc_module(with_main_expr: Option<FrontendExpr>) -> FrontendCoreModule {
                 }),
                 handlers: vec![FrontendHandler {
                     op: "Ask".to_owned(),
+                    effect_match: None,
                     params: Vec::new(),
                     kind: HandlerKind::GeneralCont,
                     body: FrontendExpr::Prim {
@@ -547,6 +553,7 @@ fn full_poc_module(with_main_expr: Option<FrontendExpr>) -> FrontendCoreModule {
                         FrontendExpr::Perform {
                             eff: Some("Abort".to_owned()),
                             op: "Ask".to_owned(),
+                            effect_key: None,
                             args: Vec::new(),
                         },
                         FrontendExpr::IntLit(5),
@@ -554,6 +561,7 @@ fn full_poc_module(with_main_expr: Option<FrontendExpr>) -> FrontendCoreModule {
                 }),
                 handlers: vec![FrontendHandler {
                     op: "Ask".to_owned(),
+                    effect_match: None,
                     params: Vec::new(),
                     kind: HandlerKind::Abortive,
                     body: FrontendExpr::IntLit(999),

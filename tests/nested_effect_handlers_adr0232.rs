@@ -100,6 +100,7 @@ fn perf(op: &str, arg: E) -> E {
     E::Perform {
         eff: Some(op.split('.').next().expect("effect").to_owned()),
         op: op.to_owned(),
+        effect_key: None,
         args: vec![arg],
     }
 }
@@ -131,6 +132,7 @@ fn clause(op: &str, param: &str, body: E) -> FrontendHandler {
     };
     FrontendHandler {
         op: op.to_owned(),
+        effect_match: None,
         params: vec![param.to_owned()],
         kind,
         body,

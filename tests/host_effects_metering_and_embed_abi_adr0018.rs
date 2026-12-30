@@ -217,6 +217,7 @@ fn adr0018_i1_mcor_v1_compat_and_v2_schema_flags() {
                         FrontendExpr::Perform {
                             eff: Some("Host".to_owned()),
                             op: "Host.ping".to_owned(),
+                            effect_key: None,
                             args: vec![FrontendExpr::Var("h".to_owned())],
                         },
                     ],
@@ -352,6 +353,7 @@ fn adr0018_i2_host_effects_purity_and_wasm_imports() {
                             FrontendExpr::Perform {
                                 eff: Some("State".to_owned()),
                                 op: "get".to_owned(),
+                                effect_key: None,
                                 args: vec![FrontendExpr::UnitLit],
                             },
                             FrontendExpr::IntLit(2),
@@ -359,6 +361,7 @@ fn adr0018_i2_host_effects_purity_and_wasm_imports() {
                     }),
                     handlers: vec![FrontendHandler {
                         op: "get".to_owned(),
+                        effect_match: None,
                         params: Vec::new(),
                         kind: HandlerKind::TailResumptive,
                         body: FrontendExpr::Resume(Box::new(FrontendExpr::IntLit(40))),
@@ -382,6 +385,7 @@ fn adr0018_i2_host_effects_purity_and_wasm_imports() {
                     value: Box::new(FrontendExpr::Perform {
                         eff: Some("Host".to_owned()),
                         op: "Host.bump".to_owned(),
+                        effect_key: None,
                         args: vec![FrontendExpr::IntLit(1)],
                     }),
                     body: Box::new(FrontendExpr::Let {
@@ -389,6 +393,7 @@ fn adr0018_i2_host_effects_purity_and_wasm_imports() {
                         value: Box::new(FrontendExpr::Perform {
                             eff: Some("Host".to_owned()),
                             op: "Host.bump".to_owned(),
+                            effect_key: None,
                             args: vec![FrontendExpr::IntLit(10)],
                         }),
                         body: Box::new(FrontendExpr::Prim {
@@ -423,6 +428,7 @@ fn adr0018_i2_host_effects_purity_and_wasm_imports() {
                 body: FrontendExpr::Perform {
                     eff: Some("Host".to_owned()),
                     op: "Host.subEval".to_owned(),
+                    effect_key: None,
                     args: vec![FrontendExpr::Var("x".to_owned())],
                 },
             },
@@ -518,6 +524,7 @@ if (!trappedNegCost || inst.exports.__mimoid_last_error() !== 5) throw new Error
         body: FrontendExpr::Perform {
             eff: Some("Bad".to_owned()),
             op: "unknown_op".to_owned(),
+            effect_key: None,
             args: Vec::new(),
         },
     }]);
@@ -574,6 +581,7 @@ fn adr0018_i3_host_opaque_perceus_safety_and_roundtrip() {
                 value: Box::new(FrontendExpr::Perform {
                     eff: Some("Host".to_owned()),
                     op: "Host.make".to_owned(),
+                    effect_key: None,
                     args: vec![FrontendExpr::Var("seed".to_owned())],
                 }),
                 body: Box::new(FrontendExpr::Let {
@@ -599,6 +607,7 @@ fn adr0018_i3_host_opaque_perceus_safety_and_roundtrip() {
                             body: FrontendExpr::Perform {
                                 eff: Some("Host".to_owned()),
                                 op: "Host.consume".to_owned(),
+                                effect_key: None,
                                 args: vec![FrontendExpr::Var("hd".to_owned())],
                             },
                         }],
@@ -1055,6 +1064,7 @@ int main(void) {{
                     body: FrontendExpr::Perform {
                         eff: Some("Kv".to_owned()),
                         op: "bump".to_owned(),
+                        effect_key: None,
                         args: vec![
                             FrontendExpr::Var("h".to_owned()),
                             FrontendExpr::Var("delta".to_owned()),
