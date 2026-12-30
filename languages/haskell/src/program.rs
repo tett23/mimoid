@@ -1573,6 +1573,10 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ),
     ("GHC.Read", include_str!("../lib/GHC/Read.hs")),
     (
+        "GHC.Internal.CInt",
+        include_str!("../lib/GHC/Internal/CInt.hs"),
+    ),
+    (
         "GHC.Internal.IOError",
         include_str!("../lib/GHC/Internal/IOError.hs"),
     ),
@@ -1582,6 +1586,10 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ),
     ("GHC.Num.Integer", include_str!("../lib/GHC/Num/Integer.hs")),
     ("GHC.IO.Encoding", include_str!("../lib/GHC/IO/Encoding.hs")),
+    (
+        "GHC.IO.Exception",
+        include_str!("../lib/GHC/IO/Exception.hs"),
+    ),
     ("GHC.Ix", include_str!("../lib/GHC/Ix.hs")),
     ("GHC.Prim", include_str!("../lib/GHC/Prim.hs")),
     ("GHC.ST", include_str!("../lib/GHC/ST.hs")),
@@ -3089,6 +3097,8 @@ const BEFORE_EXCEPTIONS: &[&str] = &[
     "GHC.Prim",
     "Prelude",
     "GHC.Internal.Handle",
+    "GHC.Int",
+    "GHC.Internal.CInt",
     EXCEPTION_MODULE,
 ];
 

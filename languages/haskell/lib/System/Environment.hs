@@ -44,4 +44,4 @@ lookupEnv name = encodePath name >>= \n -> stringFrom (prim'envInto n)
 getEnv :: String -> IO String
 getEnv name = lookupEnv name >>= \value -> case value of
   Just s -> return s
-  Nothing -> throwIO (IOException DoesNotExistError "getEnv" "no environment variable" Nothing (Just name))
+  Nothing -> throwIO (IOError Nothing DoesNotExistError "getEnv" "no environment variable" Nothing (Just name))

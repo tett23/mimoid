@@ -1,14 +1,17 @@
 -- The instances of a newtype T for a C type with the type B inside it (ADR 0184, ADR 0297).
 -- Each method is that of B. The preprocessor finds this file for the library.
-#define C_NUMBER(T,B) \
-newtype T = T B ; \
-instance Eq T where { T a == T b = a == b ; T a /= T b = a /= b } ; \
+#define C_NUMBER_INSTANCES(T,B) \
 instance Ord T where { compare (T a) (T b) = compare a b ; T a < T b = a < b ; T a <= T b = a <= b ; T a > T b = a > b ; T a >= T b = a >= b } ; \
 instance Show T where { showsPrec d (T a) = showsPrec d a } ; \
 instance Read T where { readsPrec d s = [(T a, rest) | (a, rest) <- readsPrec d s] } ; \
 instance Num T where { T a + T b = T (a + b) ; T a - T b = T (a - b) ; T a * T b = T (a * b) ; negate (T a) = T (negate a) ; abs (T a) = T (abs a) ; signum (T a) = T (signum a) ; fromInteger n = T (fromInteger n) } ; \
 instance Real T where { toRational (T a) = toRational a ; prim'toReal (T a) = prim'toReal a } ; \
 instance Storable T where { sizeOf x = sizeOf (case x of { T a -> a }) ; alignment x = alignment (case x of { T a -> a }) ; peek p = fmap T (peek (castPtr p)) ; poke p (T a) = poke (castPtr p) a }
+
+#define C_NUMBER(T,B) \
+newtype T = T B ; \
+instance Eq T where { T a == T b = a == b ; T a /= T b = a /= b } ; \
+C_NUMBER_INSTANCES(T,B)
 
 #define C_ENUM(T,B) \
 instance Enum T where { succ (T a) = T (succ a) ; pred (T a) = T (pred a) ; toEnum n = T (toEnum n) ; fromEnum (T a) = fromEnum a ; enumFrom (T a) = map T (enumFrom a) ; enumFromThen (T a) (T b) = map T (enumFromThen a b) ; enumFromTo (T a) (T b) = map T (enumFromTo a b) ; enumFromThenTo (T a) (T b) (T c) = map T (enumFromThenTo a b c) }

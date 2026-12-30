@@ -172,7 +172,7 @@ encode enc buf !pos !count s = if count == 0 then Encoded pos s False else case 
   _ -> Encoded pos s False
 
 invalid :: String -> Maybe Handle -> Maybe FilePath -> String -> IOException
-invalid loc h file what = IOException InvalidArgument loc what h file
+invalid loc h file what = IOError h InvalidArgument loc what Nothing file
 
 -- The function that a program called. A name as a string would be built for every call.
 data Writer = PutStr | PutStrLn | HPutStr | HPutStrLn | WriteFile | AppendFile
@@ -380,7 +380,7 @@ ensureNotLazy :: String -> Handle -> IO ()
 ensureNotLazy loc h = do
   handles <- prim'readIORef lazyHandles
   if handleNumber h `elem` handles
-    then throwIO (IOException IllegalOperation loc "handle is semi-closed" (Just h) (Just (handleName h)))
+    then throwIO (IOError (Just h) IllegalOperation loc "handle is semi-closed" Nothing (Just (handleName h)))
     else return ()
 
 -- Nothing waits in a buffer: a write ends before the function returns.
@@ -592,7 +592,7 @@ lazyMore :: Bool -> Handle -> Int -> Prim'Bytes -> Int -> Int -> String
 lazyMore closeOnError h enc b len i = case prim'runIO (prim'bytesNew 4096) of
   !part -> case prim'runIO (prim'hGetSomeInto (handleNumber h) part 4096) of
     !got -> if got == (-9)
-      then lazyReadError closeOnError h (IOException IllegalOperation "hGetContents" "delayed read on closed handle" (Just h) (Just (handleName h)))
+      then lazyReadError closeOnError h (IOError (Just h) IllegalOperation "hGetContents" "delayed read on closed handle" Nothing (Just (handleName h)))
       else if got < 0
         then lazyReadError closeOnError h (handleError "hGetContents" h got)
         else if got == 0
