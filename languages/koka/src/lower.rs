@@ -160,9 +160,17 @@ fn file_module_parts(path: &Path) -> Vec<String> {
 }
 
 /// `pub` and `public` export a declaration; no visibility and `private` do not.
-fn is_pub(decl: &CstNode) -> bool {
+pub(crate) fn default_pub(root: &CstNode) -> bool {
+    root.child_rule("ModuleHead").is_none()
+}
+
+pub(crate) fn is_pub_in(decl: &CstNode, default: bool) -> bool {
     decl.child_rule("Visibility")
-        .is_some_and(|v| v.collect_text().trim() != "private")
+        .map_or(default, |v| v.collect_text().trim() != "private")
+}
+
+fn is_pub(decl: &CstNode) -> bool {
+    is_pub_in(decl, false)
 }
 
 pub(crate) fn top_decls(root: &CstNode) -> Vec<&CstNode> {
@@ -176,6 +184,7 @@ pub(crate) fn top_decls(root: &CstNode) -> Vec<&CstNode> {
 /// `NameKind::Value` whose symbol is the qualified operation label used by `perform` and the
 /// handlers. A `val` is a function of no parameters (ADR 0058).
 fn declared_names(root: &CstNode, module: &ModulePath) -> Vec<ExportedName> {
+    let default = default_pub(root);
     let mut out = Vec::new();
     let mut syms = SymGen::default();
     let mut func = |name: String, arity: usize, public: bool| {
@@ -196,13 +205,21 @@ fn declared_names(root: &CstNode, module: &ModulePath) -> Vec<ExportedName> {
                     .and_then(|d| d.child_rule("Parameters"))
                     .map(|p| extract_koka_params(p).len())
                     .unwrap_or(0);
-                func(qi.collect_text().trim().to_owned(), arity, is_pub(pd));
+                func(
+                    qi.collect_text().trim().to_owned(),
+                    arity,
+                    is_pub_in(pd, default),
+                );
             } else if let Some(qi) = pd
                 .child_rule("ValDecl")
                 .and_then(|vd| vd.child_rule("Binder"))
                 .and_then(|b| b.child_rule("QIdentifier"))
             {
-                func(qi.collect_text().trim().to_owned(), 0, is_pub(pd));
+                func(
+                    qi.collect_text().trim().to_owned(),
+                    0,
+                    is_pub_in(pd, default),
+                );
             }
         } else if let Some(ed) = td.child_rule("ExternDecl")
             && let Some(qi) = ed.child_rule("QIdentifier")
@@ -210,7 +227,7 @@ fn declared_names(root: &CstNode, module: &ModulePath) -> Vec<ExportedName> {
             func(
                 qi.collect_text().trim().to_owned(),
                 extern_arity(ed),
-                is_pub(ed),
+                is_pub_in(ed, default),
             );
         }
     }
@@ -268,7 +285,7 @@ fn declared_names(root: &CstNode, module: &ModulePath) -> Vec<ExportedName> {
     }
     for td in top_decls(root) {
         if let Some(ed) = td.child_rule("EffectDecl") {
-            let public = is_pub(ed);
+            let public = is_pub_in(ed, default);
             let eff_sym = mask::effect_decl_name(ed).map(|eff_name| {
                 let sym = qualified_symbol(module, &eff_name);
                 out.push(ExportedName {
@@ -2525,26 +2542,37 @@ impl LowerCtx {
                     }
                 }
                 "Applier" => {
-                    let mut args = self.extract_applier_args(s, env, scope)?;
-                    args.extend(self.lower_trailing(&st.trailing, env, scope)?);
-                    if let Some(rest) = with {
-                        args.push(self.rest_function(rest, env, scope)?);
-                    }
-                    // `s(k = 3)`: the copy of a structure (ADR 0316).
-                    if matches!(self.plans.get(&typeck::key(s)), Some(Plan::Call { .. })) {
-                        args.insert(0, cur);
-                        cur = self.lower_koka_call(s, COPY_NAME, args, env)?;
-                        continue;
-                    }
-                    cur = TypedExpr::scalar(call_clo(
-                        cur.expr,
-                        args.into_iter().map(|a| a.expr).collect(),
-                    ));
+                    cur = self.apply_applier(cur, s, &st.trailing, with, env, scope)?;
                 }
                 _ => return Err(unsupported_expression(s)),
             }
         }
         Ok(cur)
+    }
+
+    fn apply_applier(
+        &mut self,
+        cur: TypedExpr,
+        ap: &CstNode,
+        trailing: &[&CstNode],
+        with: Option<Rest<'_>>,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<TypedExpr, String> {
+        let mut args = self.extract_applier_args(ap, env, scope)?;
+        args.extend(self.lower_trailing(trailing, env, scope)?);
+        if let Some(rest) = with {
+            args.push(self.rest_function(rest, env, scope)?);
+        }
+        // `s(k = 3)`: the copy of a structure (ADR 0316).
+        if matches!(self.plans.get(&typeck::key(ap)), Some(Plan::Call { .. })) {
+            args.insert(0, cur);
+            return self.lower_koka_call(ap, COPY_NAME, args, env);
+        }
+        Ok(TypedExpr::scalar(call_clo(
+            cur.expr,
+            args.into_iter().map(|a| a.expr).collect(),
+        )))
     }
 
     fn apply_dot_suffix(
@@ -2556,7 +2584,13 @@ impl LowerCtx {
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
         let ds = step.node;
-        let method_node = ds.child_rule("IdCon").unwrap_or(ds);
+        let Some(method_node) = ds.child_rule("IdCon") else {
+            // `f.(args)`: dot-call application of the receiver expression.
+            if let Some(ap) = ds.child_rule("Applier") {
+                return self.apply_applier(recv, ap, &step.trailing, with, env, scope);
+            }
+            return Err(unsupported_expression(ds));
+        };
         let method = method_node.collect_text().trim().to_owned();
         let mut all_args = vec![recv];
         if let Some(ap) = ds.child_rule("Applier") {
@@ -2918,11 +2952,14 @@ impl LowerCtx {
                             }
                         }
                     }
+                    if self.is_effect_op_sym(sym) {
+                        return Ok(self.operate(sym.clone(), eval_args));
+                    }
                     return Ok(app(sym, eval_args));
                 }
                 let direct = args.len() == *arity
                     && args.iter().enumerate().all(|(i, a)| *a == Arg::Given(i));
-                if direct && *arity > 0 {
+                if direct && *arity > 0 && !self.is_effect_op_sym(sym) {
                     return Ok(mimoid_lang_common::ir::closure(sym, Vec::new()));
                 }
                 let f = LocalFn {
@@ -2984,8 +3021,12 @@ impl LowerCtx {
         full.extend(params);
         let mut all: Vec<FrontendExpr> = f.caps.iter().map(var).collect();
         all.extend(call_args);
-        self.funcs
-            .push(simple_fn(&wrapper, false, full, app(&f.sym, all)));
+        let call = if self.is_effect_op_sym(&f.sym) {
+            self.operate(f.sym.clone(), all)
+        } else {
+            app(&f.sym, all)
+        };
+        self.funcs.push(simple_fn(&wrapper, false, full, call));
         Ok(mimoid_lang_common::ir::closure(wrapper, cap_vals))
     }
 
@@ -4248,7 +4289,7 @@ pub(crate) fn ctor_decls(root: &CstNode) -> Vec<CtorDecl<'_>> {
                 .child_rule("TypeKindParams")
                 .map(binders)
                 .unwrap_or_default();
-            let type_pub = is_pub(dt);
+            let type_pub = is_pub_in(dt, default_pub(root));
             let cons = dt.find_all("Constructor");
             let single = cons.len() == 1;
             for con in cons {
@@ -4290,7 +4331,7 @@ pub(crate) fn ctor_decls(root: &CstNode) -> Vec<CtorDecl<'_>> {
                         .unwrap_or_default()
                 })
                 .collect();
-            let type_pub = is_pub(sd);
+            let type_pub = is_pub_in(sd, default_pub(root));
             let alias = (dashed != name).then_some(dashed);
             out.push(CtorDecl {
                 name,

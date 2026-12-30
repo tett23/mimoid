@@ -16,11 +16,11 @@
 
 use crate::lower::{
     COPY_NAME, CtorDecl, DefKind, Import, Rest, RestBody, Scope, ambiguous_name, atom_literal,
-    clause_block, collect_stmt_seqs, ctor_decls, ctor_symbol, declaration, field_name,
+    clause_block, collect_stmt_seqs, ctor_decls, ctor_symbol, declaration, default_pub, field_name,
     find_token_kind, group_suffixes, handler_ops, ill_formed_context, included_modules,
-    is_list_pattern, is_return_clause, is_stdlib_module, op_key, op_of_key, op_prec, runs_the_rest,
-    shared_fields, signature_imports, split_qualified, top_decls, top_defs, with_binder,
-    with_callee, with_handler,
+    is_list_pattern, is_pub_in, is_return_clause, is_stdlib_module, op_key, op_of_key, op_prec,
+    runs_the_rest, shared_fields, signature_imports, split_qualified, top_decls, top_defs,
+    with_binder, with_callee, with_handler,
 };
 use mimoid_lang_common::ast_kit::fold_infix;
 use mimoid_lang_common::names::{ExportedName, ModulePath, NameKind};
@@ -172,7 +172,7 @@ struct Cand {
 
 enum Found {
     Local(Ty),
-    EffectOp(Ty),
+    EffectOp(String, Ty),
     Funcs(Vec<Cand>),
     Ctor(String, Ty),
     Other,
@@ -213,7 +213,8 @@ fn top_fns<'a>(root: &'a CstNode, module: &ModulePath) -> Vec<TopFn<'a>> {
             (c.name, (owner, c.public && c.type_pub))
         })
         .collect();
-    let public_of = |n: &CstNode| is_pub_decl(n);
+    let default = default_pub(root);
+    let public_of = |n: &CstNode| is_pub_in(n, default);
     let mut fns = Vec::new();
     // The `PureDecl` of each function and `val`, for its visibility.
     let mut pure: BTreeMap<(usize, usize), bool> = BTreeMap::new();
@@ -269,7 +270,7 @@ fn top_fns<'a>(root: &'a CstNode, module: &ModulePath) -> Vec<TopFn<'a>> {
                 params_node: None,
                 body: None,
                 declared: Some(extern_type(ed)),
-                public: is_pub_decl(ed),
+                public: is_pub_in(ed, default),
                 is_val: false,
             },
             DefKind::Accessor { .. } => {
@@ -1225,7 +1226,7 @@ fn collect_aliases(root: &CstNode) -> BTreeMap<String, AliasDef> {
             AliasDef {
                 body: bind_type_vars(&raw_body, &params),
                 params,
-                public: is_pub_decl(ad),
+                public: is_pub_in(ad, default_pub(root)),
             },
         );
     }
@@ -1252,9 +1253,10 @@ pub(crate) fn check_with(
         .iter()
         .filter_map(|f| f.declared.clone().map(|t| (f.sym.clone(), t)))
         .collect();
+    let default = default_pub(root);
     for td in top_decls(root) {
         if let Some(ed) = td.child_rule("EffectDecl") {
-            let eff_pub = is_pub_decl(ed);
+            let eff_pub = is_pub_in(ed, default);
             for od in ed.find_all("OpDecl") {
                 if let Some(id) = od.child_rule("Identifier") {
                     let name = id.collect_text().trim().to_owned();
@@ -2174,7 +2176,7 @@ impl<'a> Checker<'a> {
         }
         if let Some(sym) = self.effect_ops.get(raw) {
             if let Some(t) = self.schemes.get(sym) {
-                return Found::EffectOp(t.clone());
+                return Found::EffectOp(sym.clone(), t.clone());
             }
             return Found::Other;
         }
@@ -2193,7 +2195,7 @@ impl<'a> Checker<'a> {
                 && matches!(n.kind, NameKind::Value)
                 && let Some(t) = self.cand_type(&imp.module, &n.symbol)
             {
-                return Found::EffectOp(t);
+                return Found::EffectOp(n.symbol.clone(), t);
             }
         }
         if let Some((sym, t)) = self.imported_ctor_type(raw) {
@@ -2346,7 +2348,7 @@ impl<'a> Checker<'a> {
                 }
                 self.call_local(node, raw, &t, &args, env, pending)
             }
-            Found::EffectOp(t) => {
+            Found::EffectOp(_, t) => {
                 let t = instantiate(&t, &mut self.s);
                 self.call_local(node, raw, &t, &args, env, pending)
             }
@@ -2718,6 +2720,57 @@ impl<'a> Checker<'a> {
             self.trial_failed = saved_failed;
             fits = surviving;
         }
+        // When multiple overloads still match, eliminate any whose implicit parameters cannot
+        // be resolved under the candidate's substitution (and pending argument types).
+        if fits.len() > 1
+            && !self.trial
+            && fits
+                .iter()
+                .any(|f| f.2.iter().any(|sl| matches!(sl, Slot::Implicit(..))))
+        {
+            let saved_s = std::mem::take(&mut self.s);
+            let saved_plans = std::mem::take(&mut self.plans);
+            let saved_trial = self.trial;
+            let saved_failed = self.trial_failed;
+            let mut keep = Vec::new();
+            for (idx, (_, s_cand, slots_cand, _)) in fits.iter().enumerate() {
+                self.s = s_cand.clone();
+                self.plans.clear();
+                self.trial = true;
+                self.trial_failed = false;
+                if !pending.is_empty() {
+                    self.finish(pending.to_vec());
+                }
+                if !self.trial_failed {
+                    for slot in slots_cand {
+                        if let Slot::Implicit(name, t) = slot
+                            && name != "hdiv"
+                        {
+                            let want = self.s.apply(t);
+                            if self.implicit(node, name, &want, env, 1).is_none() {
+                                self.trial_failed = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if !self.trial_failed {
+                    keep.push(idx);
+                }
+            }
+            self.s = saved_s;
+            self.plans = saved_plans;
+            self.trial = saved_trial;
+            self.trial_failed = saved_failed;
+            if !keep.is_empty() && keep.len() < fits.len() {
+                let mut i = 0;
+                fits.retain(|_| {
+                    let ok = keep.contains(&i);
+                    i += 1;
+                    ok
+                });
+            }
+        }
         match fits.len() {
             0 => {
                 let want = wanted(args, expected.cloned().unwrap_or(Ty::Undetermined));
@@ -2898,7 +2951,7 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            Found::Ctor(..) | Found::Other | Found::EffectOp(_) => {
+            Found::Ctor(..) | Found::Other | Found::EffectOp(..) => {
                 self.no_overload(node, name, want);
                 None
             }
@@ -3258,7 +3311,7 @@ impl<'a> Checker<'a> {
                 .child_rule("QIdentifier")
                 .map(|q| self.resolve(q.collect_text().trim(), &Env::new()));
             let op = match op {
-                Some(Found::EffectOp(t)) => instantiate(&t, &mut self.s),
+                Some(Found::EffectOp(_, t)) => instantiate(&t, &mut self.s),
                 _ => Ty::Undetermined,
             };
             let names: Vec<&CstNode> = hop
@@ -4198,37 +4251,50 @@ impl<'a> Checker<'a> {
                     }
                 }
                 "Applier" => {
-                    let mut pending = Vec::new();
-                    let mut args = self.args(st.node, env, &mut pending);
-                    args.extend(self.trailing(&st.trailing, env, &mut pending));
-                    if last && let Some(rest) = with {
-                        args.push(Actual::new(
-                            rest.with,
-                            self.defer_rest(rest, env, &mut pending),
-                        ));
-                    }
-                    if self.is_structure(&cur) {
-                        cur = self.copy(
-                            st.node,
-                            cur,
-                            args,
-                            if last { exp } else { None },
-                            env,
-                            &mut pending,
-                        );
-                        self.finish(pending);
-                        continue;
-                    }
-                    let callee = split_fun(&self.s.apply(&cur))
-                        .map(|(ps, ret)| explicit_fun(&ps, &ret))
-                        .unwrap_or(cur);
-                    cur = self.call_type(st.node, &callee, &args);
-                    self.finish(pending);
+                    cur = self.apply_applier(
+                        cur,
+                        st.node,
+                        &st.trailing,
+                        with.filter(|_| last),
+                        env,
+                        if last { exp } else { None },
+                    );
                 }
                 _ => {}
             }
         }
         cur
+    }
+
+    fn apply_applier<'n>(
+        &mut self,
+        cur: Ty,
+        ap: &'n CstNode,
+        trailing: &[&'n CstNode],
+        with: Option<Rest<'n>>,
+        env: &Env,
+        exp: Option<&Ty>,
+    ) -> Ty {
+        let mut pending = Vec::new();
+        let mut args = self.args(ap, env, &mut pending);
+        args.extend(self.trailing(trailing, env, &mut pending));
+        if let Some(rest) = with {
+            args.push(Actual::new(
+                rest.with,
+                self.defer_rest(rest, env, &mut pending),
+            ));
+        }
+        if self.is_structure(&cur) {
+            let out = self.copy(ap, cur, args, exp, env, &mut pending);
+            self.finish(pending);
+            return out;
+        }
+        let callee = split_fun(&self.s.apply(&cur))
+            .map(|(ps, ret)| explicit_fun(&ps, &ret))
+            .unwrap_or(cur);
+        let out = self.call_type(ap, &callee, &args);
+        self.finish(pending);
+        out
     }
 
     /// Koka 3.2.9 takes no hole in the arguments of a constructor that are not one for each field
@@ -4347,6 +4413,9 @@ impl<'a> Checker<'a> {
         exp: Option<&Ty>,
     ) -> Ty {
         let Some(method_node) = ds.child_rule("IdCon") else {
+            if let Some(ap) = ds.child_rule("Applier") {
+                return self.apply_applier(recv.ty, ap, trailing, with, env, exp);
+            }
             return Ty::Undetermined;
         };
         let method = method_node.collect_text().trim().to_owned();
@@ -4506,11 +4575,24 @@ impl<'a> Checker<'a> {
                         .map(|(ps, ret)| explicit_fun(&ps, &ret))
                         .unwrap_or(t)
                 }
-                Found::EffectOp(t) => {
+                Found::EffectOp(sym, t) => {
                     let inst = instantiate(&t, &mut self.s);
-                    split_fun(&inst)
-                        .map(|(ps, ret)| explicit_fun(&ps, &ret))
-                        .unwrap_or(inst)
+                    match split_fun(&inst) {
+                        Some((ps, ret)) => {
+                            let arity = ps.len();
+                            self.plans.insert(
+                                key(ic),
+                                Plan::Value(ImplicitVal::Global {
+                                    sym,
+                                    arity,
+                                    args: (0..arity).map(Arg::Given).collect(),
+                                    value: false,
+                                }),
+                            );
+                            explicit_fun(&ps, &ret)
+                        }
+                        None => inst,
+                    }
                 }
                 Found::Other => Ty::Undetermined,
                 Found::Funcs(cands) => {
