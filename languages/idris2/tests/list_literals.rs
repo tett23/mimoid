@@ -50,3 +50,24 @@ main = case the (Box Int) [1] of
         "Main.idr:6:27: `Main.Box` has no `Nil` and `::` for a list literal"
     );
 }
+
+#[test]
+fn root_adr0116_indexed_list_uses_each_elements_expected_type() {
+    let src = r#"module Main
+
+data Items : List Type -> Type where
+  Nil : Items []
+  (::) : a -> Items rest -> Items (a :: rest)
+
+items : Items [Bool, List Nat]
+items = [True, [1, 2]]
+
+count : Items [Bool, List Nat] -> Nat
+count (flag :: values :: []) = if flag then length values else 0
+
+main : IO ()
+main = printLn (count items)
+"#;
+    let mods = compile_program(&FRONTEND, &[(Path::new("Main.idr"), src)]).expect("compile");
+    assert_e2e_wasm_and_native(&mods, "2\n");
+}
