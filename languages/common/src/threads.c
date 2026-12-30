@@ -29,6 +29,14 @@
 
 extern void T_SWAP_THREAD_STATE(int64_t *save, const int64_t *load);
 extern void __mimoid_set_thunk_wait(int64_t (*wait)(int64_t thunk, int64_t again));
+#if defined(H_SAFEPOINTS) && H_SAFEPOINTS
+#include <errno.h>
+#include <time.h>
+extern int64_t *__mimoid_safepoint_flag(void);
+extern void __mimoid_set_safepoint(int64_t (*fn)(void));
+enum { SP_MASK = 0, SP_HOLD = 1, SP_THREAD = 2, SP_EXC_ASYNC = 3, SP_REQUEST = 4 };
+static int64_t *t_safepoint_base = NULL;
+#endif
 extern void __mimoid_release_run_stack(void);
 extern void __mimoid_dup(int64_t value);
 extern void __mimoid_drop(int64_t value);
@@ -113,11 +121,51 @@ static void t_leave(void) {
 
 /* Waits for the turn, and returns the answer to the wait that ended. */
 static int64_t t_come_back(void) {
+#if defined(H_SAFEPOINTS) && H_SAFEPOINTS
+    while (t_now != t_self) {
+        if (t_safepoint_base != NULL && (t_self->place == T_QUEUED || t_self->place == T_THUNK)) {
+            struct timespec ts;
+            clock_gettime(CLOCK_REALTIME, &ts);
+            ts.tv_nsec += 20000000L;
+            if (ts.tv_nsec >= 1000000000L) {
+                ts.tv_sec += 1;
+                ts.tv_nsec -= 1000000000L;
+            }
+            int rc = pthread_cond_timedwait(&t_self->turn, &t_lock, &ts);
+            if (rc == ETIMEDOUT && t_now != NULL && t_now != t_self
+                && (t_self == t_first || t_self->place == T_THUNK)) {
+                __atomic_store_n(&t_safepoint_base[SP_REQUEST], 1, __ATOMIC_RELEASE);
+            }
+        } else {
+            pthread_cond_wait(&t_self->turn, &t_lock);
+        }
+    }
+#else
     while (t_now != t_self) pthread_cond_wait(&t_self->turn, &t_lock);
+#endif
     t_self->place = T_RUNS;
     T_SWAP_THREAD_STATE(NULL, t_self->state);
     return t_self->answer;
 }
+
+#if defined(H_SAFEPOINTS) && H_SAFEPOINTS
+/* Called from a safepoint slow path (root ADR 0250 Stage 1). */
+static int64_t rt_safepoint(void) {
+    if (t_safepoint_base == NULL) return 0;
+    if (t_safepoint_base[SP_HOLD] != 0) return 0;
+    __atomic_store_n(&t_safepoint_base[SP_REQUEST], 0, __ATOMIC_RELEASE);
+    pthread_mutex_lock(&t_lock);
+    int woke_thunk = t_enqueue_all(T_THUNK, 1);
+    if (woke_thunk || t_first != NULL) {
+        T_SWAP_THREAD_STATE(t_self->state, NULL);
+        t_enqueue(t_self, 0);
+        t_pass();
+        t_come_back();
+    }
+    pthread_mutex_unlock(&t_lock);
+    return 0;
+}
+#endif
 
 static int64_t t_wait_at(enum t_place place) {
     t_self->place = place;
@@ -210,6 +258,12 @@ static int64_t t_fork(const int64_t *argv) {
     struct thread *t = (struct thread *)calloc(1, sizeof *t);
     if (t == NULL) return RC_FULL;
     __mimoid_set_thunk_wait(t_wait_for_thunk);
+#if defined(H_SAFEPOINTS) && H_SAFEPOINTS
+    if (t_safepoint_base == NULL) {
+        t_safepoint_base = __mimoid_safepoint_flag() - SP_REQUEST;
+        __mimoid_set_safepoint(rt_safepoint);
+    }
+#endif
     pthread_cond_init(&t->turn, NULL);
     t->action = argv[0];
     /* The state of a new thread. */

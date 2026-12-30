@@ -583,7 +583,7 @@ pub(crate) fn lower_used_program(
             }
         }
     }
-    if core.host_effects.iter().any(|h| h.op == "rt_thread_fork") {
+    if needs_safepoints(&core.host_effects) {
         core.funcs.push(thread_entry());
         out.user_funcs.insert(THREAD_ENTRY.to_owned());
     }
@@ -2494,6 +2494,12 @@ const HOST_IO: &[HostIo] = {
 
 /// The helper that starts a thread (ADR 0216).
 const THREAD_FORK: &str = "_hs_io_thread_fork";
+
+/// Returns whether a lowered Haskell program requires opt-in safepoints (root ADR 0250 Stage 1).
+#[must_use]
+pub fn needs_safepoints(host_effects: &[mimoid::FrontendHostEffect]) -> bool {
+    host_effects.iter().any(|h| h.op == "rt_thread_fork")
+}
 
 /// The function that `threads.c` calls to run the action of a thread. The action handles every
 /// exception itself (ADR 0216).

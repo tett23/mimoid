@@ -683,7 +683,8 @@ fn tail_edges(program: &SsaProgram) -> BTreeSet<(usize, usize, bool)> {
                     | SsaInst::DecodeBits { .. }
                     | SsaInst::TagImm63 { .. }
                     | SsaInst::UntagImm63 { .. }
-                    | SsaInst::ExcCheck { .. } => {}
+                    | SsaInst::ExcCheck { .. }
+                    | SsaInst::Safepoint => {}
                     other => {
                         for_each_inst_input(other, |v| flow.edge(at + v, ESC));
                         if let Some(d) = inst_dst(other) {

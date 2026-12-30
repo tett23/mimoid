@@ -13,6 +13,7 @@ mod ownership;
 mod rc;
 mod rc_check;
 mod rc_immediate;
+mod safepoint;
 mod simd;
 mod thunk_split;
 mod trampoline;
@@ -38,13 +39,14 @@ pub use llir::{
     SsaProgram, SsaTerm, max_block_arg_count, simd_block_lane_cost,
 };
 pub use locals::{share_locals, undefined_reads};
-pub use lower::{ExceptionAnalysis, analyze_exceptions};
+pub use lower::{ExceptionAnalysis, analyze_exceptions, analyze_exceptions_with_safepoints};
 pub use ownership::analyze_ownership_and_borrowing;
 use ownership::separate_closure_entries;
 pub use rc_check::{
     RcBalance, check_rc_balance, check_rc_balance_without_immediates, check_reuse_windows,
 };
 pub use rc_immediate::elide_immediate_rc;
+pub use safepoint::{core_safepoint_funcs, insert_safepoints, verify_safepoints};
 pub use simd::vectorize_loops_ssa;
 pub use trampoline::lower_trampolines;
 pub use types::{
@@ -177,6 +179,7 @@ pub fn lower_to_ssa_profiled_with_worklist_and_simd(
         simd_width,
         count_cycles: false,
         continues_after_failure: false,
+        safepoints: false,
     };
     lower_to_ssa_with_options(core, optimize, stats, timings, options)
 }
@@ -193,6 +196,9 @@ pub struct LowerToSsaOptions {
     /// ([`crate::CompileOptions::continues_after_failure`]). The exact-integer library then
     /// looks for a failure after every step (root ADR 0185).
     pub continues_after_failure: bool,
+    /// Inserts `SsaInst::Safepoint` at loop backedges and recursive function entries and marks
+    /// safepoint functions and non-WHNF forces as may-throw (root ADR 0250).
+    pub safepoints: bool,
 }
 
 pub fn lower_to_ssa_with_options(
@@ -207,6 +213,7 @@ pub fn lower_to_ssa_with_options(
         simd_width,
         count_cycles,
         continues_after_failure,
+        safepoints,
     } = options;
     let owned_core;
     let core = if crate::mcore::has_cyclic_closure_letrec(core) {
@@ -220,13 +227,14 @@ pub fn lower_to_ssa_with_options(
     let ctor_map = core.ctor_map_named();
     let mut env = SsaFuncEnv::with_capacity(core.funcs.len());
     env.set_count_cycles(count_cycles);
+    env.set_safepoints(safepoints);
     let mut existing_fn_names = SymTable::with_capacity(core.funcs.len());
     for f in &core.funcs {
         env.register(f, true);
         existing_fn_names.intern(&f.name);
     }
 
-    let exc_analysis = analyze_exceptions(core);
+    let exc_analysis = analyze_exceptions_with_safepoints(core, safepoints);
     let caf_entries = build_caf_entries(core);
     for (caf, _) in &caf_entries {
         env.register_caf(&caf.func);
@@ -399,6 +407,9 @@ pub fn lower_to_ssa_with_options(
             );
             finish_cycle_funcs(&mut program);
             separate_closure_entries(&mut program);
+            if safepoints {
+                insert_safepoints(&mut program);
+            }
             Ok::<_, LowerError>(analysis)
         },
     )?;
@@ -433,6 +444,11 @@ pub fn lower_to_ssa_with_options(
         check_reuse_windows(&program).is_empty(),
         "ADR 0209 I9: {:?}",
         check_reuse_windows(&program)
+    );
+    debug_assert!(
+        !safepoints || verify_safepoints(&program).is_ok(),
+        "ADR 0250 safepoint verification failed: {:?}",
+        verify_safepoints(&program)
     );
     Ok(program)
 }

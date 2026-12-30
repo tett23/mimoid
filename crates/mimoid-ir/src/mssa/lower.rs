@@ -22,6 +22,8 @@ pub(super) struct SsaFuncEnv {
     raw_ret: BitSet,
     /// Whether the cells of recursive bindings are counted and reclaimed (ADR 0209).
     count_cycles: bool,
+    /// Whether safepoints are inserted and non-WHNF forces may throw (root ADR 0250).
+    safepoints: bool,
 }
 
 impl SsaFuncEnv {
@@ -37,12 +39,18 @@ impl SsaFuncEnv {
             has_unique_params: false,
             raw_ret: BitSet::with_bits(cap),
             count_cycles: false,
+            safepoints: false,
         }
     }
 
     /// Lowers recursive bindings to `MakeCyclic` instead of `MakeImmortal` (ADR 0209).
     pub(super) fn set_count_cycles(&mut self, on: bool) {
         self.count_cycles = on;
+    }
+
+    /// Marks safepoint mode for `Force` and thunk exception checks (root ADR 0250).
+    pub(super) fn set_safepoints(&mut self, on: bool) {
+        self.safepoints = on;
     }
 
     /// Marks `name` as a CAF whose references lower to `CafRef` + `Force` (ADR 0162).
@@ -278,7 +286,12 @@ impl<'a> FuncBuilder<'a> {
 
     #[inline]
     fn exc_force_may_throw(&self, src: VReg) -> bool {
-        self.in_checked_context && !self.exc_fact(src).force_non_throwing
+        self.in_checked_context
+            && if self.fn_env.safepoints {
+                !self.exc_fact(src).whnf
+            } else {
+                !self.exc_fact(src).force_non_throwing
+            }
     }
 
     #[inline]
@@ -307,6 +320,7 @@ impl<'a> FuncBuilder<'a> {
             &self.fn_env.syms,
             &self.fn_env.zero_arity,
             true,
+            self.fn_env.safepoints,
             &mut locals,
         )
         .0
@@ -331,6 +345,7 @@ impl<'a> FuncBuilder<'a> {
             &self.fn_env.syms,
             &self.fn_env.zero_arity,
             true,
+            self.fn_env.safepoints,
             &mut locals,
         )
     }
@@ -560,9 +575,25 @@ pub(super) fn is_vreg_reused(blocks: &[SsaBlock], reg: VReg) -> bool {
 /// Computes interprocedural `may_throw` and `TryCatch` reachability for a `CoreProgram` (root ADR 0147).
 #[must_use]
 pub fn analyze_exceptions(core: &CoreProgram) -> ExceptionAnalysis {
+    analyze_exceptions_with_safepoints(core, false)
+}
+
+/// Computes interprocedural `may_throw` and `TryCatch` reachability with optional safepoint
+/// seeding (root ADR 0147, 0250). When `safepoints` is `true`, functions receiving safepoints
+/// start as `may_throw = true` and thunk forcing is treated as may-throw unless WHNF.
+#[must_use]
+pub fn analyze_exceptions_with_safepoints(
+    core: &CoreProgram,
+    safepoints: bool,
+) -> ExceptionAnalysis {
     if core.funcs.is_empty() {
         return ExceptionAnalysis::default();
     }
+    let safepoint_funcs = if safepoints {
+        super::safepoint::core_safepoint_funcs(core)
+    } else {
+        BTreeSet::new()
+    };
 
     let mut name_to_idx: BTreeMap<&str, usize> = BTreeMap::new();
     let mut syms = SymTable::with_capacity(core.funcs.len());
@@ -619,11 +650,16 @@ pub fn analyze_exceptions(core: &CoreProgram) -> ExceptionAnalysis {
         }
     }
 
-    // 2. Check if any reachable function contains a direct throw source (Throw / Perform / BuiltinCall / unknown App).
+    // 2. Check if any reachable function contains a direct throw source (Throw / Perform / BuiltinCall / unknown App)
+    //    or, in safepoint mode, hosts a safepoint (root ADR 0250).
     let mut any_reachable_throw = false;
     for (idx, f) in core.funcs.iter().enumerate() {
         if !reachable_entry[idx] {
             continue;
+        }
+        if safepoints && safepoint_funcs.contains(&f.name) {
+            any_reachable_throw = true;
+            break;
         }
         let mut locals = BTreeSet::new();
         for p in &f.params {
@@ -662,8 +698,16 @@ pub fn analyze_exceptions(core: &CoreProgram) -> ExceptionAnalysis {
         }
     }
 
-    let mut func_may_throw: BTreeMap<String, bool> =
-        core.funcs.iter().map(|f| (f.name.clone(), false)).collect();
+    let mut func_may_throw: BTreeMap<String, bool> = core
+        .funcs
+        .iter()
+        .map(|f| {
+            (
+                f.name.clone(),
+                safepoints && safepoint_funcs.contains(&f.name),
+            )
+        })
+        .collect();
     let mut in_work = vec![false; core.funcs.len()];
     let mut work = std::collections::VecDeque::new();
     for (idx, &is_reach) in reachable_entry.iter().enumerate() {
@@ -687,6 +731,7 @@ pub fn analyze_exceptions(core: &CoreProgram) -> ExceptionAnalysis {
             &syms,
             &zero_arity,
             true,
+            safepoints,
             &mut locals,
         );
         if may_throw && !func_may_throw.get(&f.name).copied().unwrap_or(false) {
@@ -720,6 +765,7 @@ pub fn analyze_exceptions(core: &CoreProgram) -> ExceptionAnalysis {
             &func_may_throw,
             &syms,
             &zero_arity,
+            safepoints,
             &mut locals,
             &mut seeds,
         );
@@ -1125,6 +1171,7 @@ pub(super) fn eval_expr_exc_fact<'a>(
     syms: &SymTable,
     zero_arity: &BitSet,
     any_reachable_throw: bool,
+    safepoints: bool,
     locals: &mut BTreeMap<&'a str, LocalExcFact>,
 ) -> (bool, LocalExcFact) {
     if !any_reachable_throw {
@@ -1162,6 +1209,7 @@ pub(super) fn eval_expr_exc_fact<'a>(
                 syms,
                 zero_arity,
                 true,
+                safepoints,
                 locals,
             );
             (true, LocalExcFact::unknown())
@@ -1178,6 +1226,7 @@ pub(super) fn eval_expr_exc_fact<'a>(
                     syms,
                     zero_arity,
                     true,
+                    safepoints,
                     locals,
                 );
             }
@@ -1196,6 +1245,7 @@ pub(super) fn eval_expr_exc_fact<'a>(
                     syms,
                     zero_arity,
                     true,
+                    safepoints,
                     locals,
                 )
                 .0;
@@ -1210,6 +1260,7 @@ pub(super) fn eval_expr_exc_fact<'a>(
                 syms,
                 zero_arity,
                 true,
+                safepoints,
                 locals,
             );
             throws |= match c_fact.closure_target.as_deref() {
@@ -1224,6 +1275,7 @@ pub(super) fn eval_expr_exc_fact<'a>(
                     syms,
                     zero_arity,
                     true,
+                    safepoints,
                     locals,
                 )
                 .0;
@@ -1238,9 +1290,15 @@ pub(super) fn eval_expr_exc_fact<'a>(
                 syms,
                 zero_arity,
                 true,
+                safepoints,
                 locals,
             );
-            let throws = inner_throws || !fact.force_non_throwing;
+            let throws = inner_throws
+                || if safepoints {
+                    !fact.whnf
+                } else {
+                    !fact.force_non_throwing
+                };
             let res_fact = if let Some(target) = fact.closure_target {
                 LocalExcFact::closure(target)
             } else if fact.whnf {
@@ -1260,6 +1318,7 @@ pub(super) fn eval_expr_exc_fact<'a>(
                     syms,
                     zero_arity,
                     true,
+                    safepoints,
                     locals,
                 )
                 .0;
@@ -1276,6 +1335,7 @@ pub(super) fn eval_expr_exc_fact<'a>(
                     syms,
                     zero_arity,
                     true,
+                    safepoints,
                     locals,
                 )
                 .0;
@@ -1292,6 +1352,7 @@ pub(super) fn eval_expr_exc_fact<'a>(
             syms,
             zero_arity,
             true,
+            safepoints,
             locals,
         ),
         CoreExpr::Let {
@@ -1304,6 +1365,7 @@ pub(super) fn eval_expr_exc_fact<'a>(
                 syms,
                 zero_arity,
                 true,
+                safepoints,
                 locals,
             );
             let s = core_syms.resolve(*name);
@@ -1315,6 +1377,7 @@ pub(super) fn eval_expr_exc_fact<'a>(
                 syms,
                 zero_arity,
                 true,
+                safepoints,
                 locals,
             );
             match prev {
@@ -1337,9 +1400,10 @@ pub(super) fn eval_expr_exc_fact<'a>(
                 syms,
                 zero_arity,
                 true,
+                safepoints,
                 locals,
             );
-            let thunk_fact = if !v_throws {
+            let thunk_fact = if !safepoints && !v_throws {
                 LocalExcFact::non_throwing_thunk(v_fact.closure_target)
             } else {
                 LocalExcFact::unknown()
@@ -1353,6 +1417,7 @@ pub(super) fn eval_expr_exc_fact<'a>(
                 syms,
                 zero_arity,
                 true,
+                safepoints,
                 locals,
             );
             match prev {
@@ -1385,6 +1450,7 @@ pub(super) fn eval_expr_exc_fact<'a>(
                 syms,
                 zero_arity,
                 true,
+                safepoints,
                 locals,
             );
             // Any MakeCon/Closure initializer itself evaluates its fields/captures eagerly at allocation time.
@@ -1400,6 +1466,7 @@ pub(super) fn eval_expr_exc_fact<'a>(
                                 syms,
                                 zero_arity,
                                 true,
+                                safepoints,
                                 locals,
                             )
                             .0;
@@ -1414,6 +1481,7 @@ pub(super) fn eval_expr_exc_fact<'a>(
                                 syms,
                                 zero_arity,
                                 true,
+                                safepoints,
                                 locals,
                             )
                             .0;
@@ -1446,6 +1514,7 @@ pub(super) fn eval_expr_exc_fact<'a>(
                 syms,
                 zero_arity,
                 true,
+                safepoints,
                 locals,
             )
             .0;
@@ -1456,6 +1525,7 @@ pub(super) fn eval_expr_exc_fact<'a>(
                 syms,
                 zero_arity,
                 true,
+                safepoints,
                 locals,
             );
             let (e_throws, e_fact) = eval_expr_exc_fact(
@@ -1465,6 +1535,7 @@ pub(super) fn eval_expr_exc_fact<'a>(
                 syms,
                 zero_arity,
                 true,
+                safepoints,
                 locals,
             );
             (c_throws || t_throws || e_throws, t_fact.merge(&e_fact))
@@ -1481,6 +1552,7 @@ pub(super) fn eval_expr_exc_fact<'a>(
                 syms,
                 zero_arity,
                 true,
+                safepoints,
                 locals,
             )
             .0;
@@ -1498,6 +1570,7 @@ pub(super) fn eval_expr_exc_fact<'a>(
                     syms,
                     zero_arity,
                     true,
+                    safepoints,
                     locals,
                 );
                 throws |= a_throws;
@@ -1524,6 +1597,7 @@ pub(super) fn eval_expr_exc_fact<'a>(
                     syms,
                     zero_arity,
                     true,
+                    safepoints,
                     locals,
                 );
                 throws |= d_throws;
@@ -1549,6 +1623,7 @@ pub(super) fn eval_expr_exc_fact<'a>(
                 syms,
                 zero_arity,
                 true,
+                safepoints,
                 locals,
             );
             for (name, prev) in prevs.into_iter().rev() {
@@ -1568,6 +1643,7 @@ pub(super) fn eval_expr_exc_fact<'a>(
                 syms,
                 zero_arity,
                 true,
+                safepoints,
                 locals,
             );
             (b_throws || c_throws, b_fact.merge(&c_fact))
@@ -1582,6 +1658,7 @@ pub(super) fn eval_expr_exc_fact<'a>(
                     syms,
                     zero_arity,
                     true,
+                    safepoints,
                     locals,
                 )
                 .0;
@@ -1596,6 +1673,7 @@ pub(super) fn eval_expr_exc_fact<'a>(
                 syms,
                 zero_arity,
                 true,
+                safepoints,
                 locals,
             )
             .0;
@@ -1606,6 +1684,7 @@ pub(super) fn eval_expr_exc_fact<'a>(
                 syms,
                 zero_arity,
                 true,
+                safepoints,
                 locals,
             )
             .0;
@@ -1623,6 +1702,7 @@ pub(super) fn eval_expr_exc_fact<'a>(
                 syms,
                 zero_arity,
                 true,
+                safepoints,
                 locals,
             );
             if !body_throws {
@@ -1637,6 +1717,7 @@ pub(super) fn eval_expr_exc_fact<'a>(
                 syms,
                 zero_arity,
                 true,
+                safepoints,
                 locals,
             );
             match prev {
@@ -1661,6 +1742,7 @@ pub(super) fn eval_expr_exc_fact<'a>(
                 syms,
                 zero_arity,
                 true,
+                safepoints,
                 locals,
             )
             .0;
@@ -1677,6 +1759,7 @@ pub(super) fn eval_expr_exc_fact<'a>(
                     syms,
                     zero_arity,
                     true,
+                    safepoints,
                     locals,
                 )
                 .0;
@@ -1701,6 +1784,7 @@ pub(super) fn eval_expr_exc_fact<'a>(
                     syms,
                     zero_arity,
                     true,
+                    safepoints,
                     locals,
                 )
                 .0;
@@ -1716,8 +1800,17 @@ pub(super) fn eval_expr_exc_fact<'a>(
             (throws, LocalExcFact::unknown())
         }
         CoreExpr::Resume(e) => {
-            let throws =
-                eval_expr_exc_fact(e, core_syms, func_may_throw, syms, zero_arity, true, locals).0;
+            let throws = eval_expr_exc_fact(
+                e,
+                core_syms,
+                func_may_throw,
+                syms,
+                zero_arity,
+                true,
+                safepoints,
+                locals,
+            )
+            .0;
             (throws, LocalExcFact::unknown())
         }
         CoreExpr::RecordMake { .. } | CoreExpr::RecordGet { .. } | CoreExpr::RecordSet { .. } => {
@@ -1734,6 +1827,7 @@ pub(super) fn collect_try_catch_seeds<'a>(
     func_may_throw: &BTreeMap<String, bool>,
     syms: &SymTable,
     zero_arity: &BitSet,
+    safepoints: bool,
     locals: &mut BTreeMap<&'a str, LocalExcFact>,
     seeds: &mut BTreeSet<usize>,
 ) {
@@ -1750,6 +1844,7 @@ pub(super) fn collect_try_catch_seeds<'a>(
                 syms,
                 zero_arity,
                 true,
+                safepoints,
                 locals,
             );
             if body_throws {
@@ -1763,6 +1858,7 @@ pub(super) fn collect_try_catch_seeds<'a>(
                 func_may_throw,
                 syms,
                 zero_arity,
+                safepoints,
                 locals,
                 seeds,
             );
@@ -1775,6 +1871,7 @@ pub(super) fn collect_try_catch_seeds<'a>(
                 func_may_throw,
                 syms,
                 zero_arity,
+                safepoints,
                 locals,
                 seeds,
             );
@@ -1797,6 +1894,7 @@ pub(super) fn collect_try_catch_seeds<'a>(
                 func_may_throw,
                 syms,
                 zero_arity,
+                safepoints,
                 locals,
                 seeds,
             );
@@ -1807,6 +1905,7 @@ pub(super) fn collect_try_catch_seeds<'a>(
                 syms,
                 zero_arity,
                 true,
+                safepoints,
                 locals,
             );
             let s = core_syms.resolve(*name);
@@ -1818,6 +1917,7 @@ pub(super) fn collect_try_catch_seeds<'a>(
                 func_may_throw,
                 syms,
                 zero_arity,
+                safepoints,
                 locals,
                 seeds,
             );
@@ -1840,6 +1940,7 @@ pub(super) fn collect_try_catch_seeds<'a>(
                 func_may_throw,
                 syms,
                 zero_arity,
+                safepoints,
                 locals,
                 seeds,
             );
@@ -1850,9 +1951,10 @@ pub(super) fn collect_try_catch_seeds<'a>(
                 syms,
                 zero_arity,
                 true,
+                safepoints,
                 locals,
             );
-            let fact = if !v_throws {
+            let fact = if !safepoints && !v_throws {
                 LocalExcFact::non_throwing_thunk(v_fact.closure_target)
             } else {
                 LocalExcFact::unknown()
@@ -1866,6 +1968,7 @@ pub(super) fn collect_try_catch_seeds<'a>(
                 func_may_throw,
                 syms,
                 zero_arity,
+                safepoints,
                 locals,
                 seeds,
             );
@@ -1899,6 +2002,7 @@ pub(super) fn collect_try_catch_seeds<'a>(
                     func_may_throw,
                     syms,
                     zero_arity,
+                    safepoints,
                     locals,
                     seeds,
                 );
@@ -1910,6 +2014,7 @@ pub(super) fn collect_try_catch_seeds<'a>(
                 func_may_throw,
                 syms,
                 zero_arity,
+                safepoints,
                 locals,
                 seeds,
             );
@@ -1937,6 +2042,7 @@ pub(super) fn collect_try_catch_seeds<'a>(
                     func_may_throw,
                     syms,
                     zero_arity,
+                    safepoints,
                     locals,
                     seeds,
                 );
@@ -1954,6 +2060,7 @@ pub(super) fn collect_try_catch_seeds<'a>(
                 func_may_throw,
                 syms,
                 zero_arity,
+                safepoints,
                 locals,
                 seeds,
             );
@@ -1970,6 +2077,7 @@ pub(super) fn collect_try_catch_seeds<'a>(
                     func_may_throw,
                     syms,
                     zero_arity,
+                    safepoints,
                     locals,
                     seeds,
                 );
@@ -1992,6 +2100,7 @@ pub(super) fn collect_try_catch_seeds<'a>(
                     func_may_throw,
                     syms,
                     zero_arity,
+                    safepoints,
                     locals,
                     seeds,
                 );
@@ -2012,6 +2121,7 @@ pub(super) fn collect_try_catch_seeds<'a>(
                 func_may_throw,
                 syms,
                 zero_arity,
+                safepoints,
                 locals,
                 seeds,
             );
@@ -2032,6 +2142,7 @@ pub(super) fn collect_try_catch_seeds<'a>(
                 func_may_throw,
                 syms,
                 zero_arity,
+                safepoints,
                 locals,
                 seeds,
             );
@@ -2044,6 +2155,7 @@ pub(super) fn collect_try_catch_seeds<'a>(
                 func_may_throw,
                 syms,
                 zero_arity,
+                safepoints,
                 locals,
                 seeds,
             );
@@ -2054,6 +2166,7 @@ pub(super) fn collect_try_catch_seeds<'a>(
                 func_may_throw,
                 syms,
                 zero_arity,
+                safepoints,
                 locals,
                 seeds,
             );
@@ -2069,6 +2182,7 @@ pub(super) fn collect_try_catch_seeds<'a>(
                 func_may_throw,
                 syms,
                 zero_arity,
+                safepoints,
                 locals,
                 seeds,
             );
@@ -2089,6 +2203,7 @@ pub(super) fn collect_try_catch_seeds<'a>(
                     func_may_throw,
                     syms,
                     zero_arity,
+                    safepoints,
                     locals,
                     seeds,
                 );
@@ -2102,6 +2217,7 @@ pub(super) fn collect_try_catch_seeds<'a>(
                 func_may_throw,
                 syms,
                 zero_arity,
+                safepoints,
                 locals,
                 seeds,
             );
@@ -2113,6 +2229,7 @@ pub(super) fn collect_try_catch_seeds<'a>(
                     func_may_throw,
                     syms,
                     zero_arity,
+                    safepoints,
                     locals,
                     seeds,
                 );
@@ -2130,6 +2247,7 @@ pub(super) fn collect_try_catch_seeds<'a>(
                 func_may_throw,
                 syms,
                 zero_arity,
+                safepoints,
                 locals,
                 seeds,
             );
@@ -2146,6 +2264,7 @@ pub(super) fn collect_try_catch_seeds<'a>(
                     func_may_throw,
                     syms,
                     zero_arity,
+                    safepoints,
                     locals,
                     seeds,
                 );
@@ -2170,6 +2289,7 @@ pub(super) fn collect_try_catch_seeds<'a>(
                     func_may_throw,
                     syms,
                     zero_arity,
+                    safepoints,
                     locals,
                     seeds,
                 );
@@ -2193,7 +2313,10 @@ pub(super) fn cleanup_dead_exc_checks(program: &mut SsaProgram) {
             b.insts.iter().any(|i| {
                 matches!(
                     i,
-                    SsaInst::ExcThrow { .. } | SsaInst::HostCall { .. } | SsaInst::Builtin { .. }
+                    SsaInst::ExcThrow { .. }
+                        | SsaInst::HostCall { .. }
+                        | SsaInst::Builtin { .. }
+                        | SsaInst::Safepoint
                 ) && !matches!(i, SsaInst::Builtin { name, .. } if name == REINTERPRET_BUILTIN)
             })
         })
@@ -2932,7 +3055,7 @@ fn lower_caf_force(b: &mut FuncBuilder<'_>, name: &str) -> VReg {
     let dst = b.fresh_vreg();
     b.emit(SsaInst::Force { dst, src: cell });
     b.forced_from.insert(dst, cell);
-    if b.exc_should_check_func(name) {
+    if (b.in_checked_context && b.fn_env.safepoints) || b.exc_should_check_func(name) {
         emit_exc_unwind_check(b);
     }
     dst
@@ -2951,7 +3074,7 @@ pub(super) fn emit_alloc_blackhole_thunk(
         outline_blackhole_thunk(b, value, env, &empty_extra, origin);
     let thunk_reg = b.fresh_vreg();
     b.set_seed_type(thunk_reg, ValType::HeapPtr);
-    if !val_throws {
+    if !b.fn_env.safepoints && !val_throws {
         b.set_exc_fact(
             thunk_reg,
             LocalExcFact::non_throwing_thunk(val_fact.closure_target),

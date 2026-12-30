@@ -265,6 +265,7 @@ const fn ssa_inst_kind_name(inst: &SsaInst) -> &'static str {
         SsaInst::ExcThrow { .. } => "ExcThrow",
         SsaInst::ExcCheck { .. } => "ExcCheck",
         SsaInst::ExcTake { .. } => "ExcTake",
+        SsaInst::Safepoint => "Safepoint",
         SsaInst::Call { .. } => "Call",
         SsaInst::MakeClosure { .. } => "MakeClosure",
         SsaInst::MakeBounceClosure { .. } => "MakeBounceClosure",

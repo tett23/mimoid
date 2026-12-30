@@ -248,6 +248,12 @@ fn link_with_c(
         return Ok(());
     }
 
+    let safepoints = base.safepoints
+        || (artifact == CArtifact::Exe
+            && module.source_lang.as_deref() == Some("haskell")
+            && module.host_effects.iter().any(|h| h.op == "rt_thread_fork")
+            && !base.target.as_str().starts_with("wasm32")
+            && !base.target.as_str().contains("windows"));
     let out = compile_frontend_core(
         module,
         &CompileOptions {
@@ -255,6 +261,7 @@ fn link_with_c(
             host_dispatch: HostDispatchMode::ContextTable,
             // An executable must say why it stopped (ADR 0234).
             exit_on_runtime_failure: artifact == CArtifact::Exe,
+            safepoints,
             ..base.clone()
         },
     )
@@ -486,7 +493,7 @@ fn link_with_c(
         }
     }
     let threads = if has_threads {
-        if base.safepoints {
+        if safepoints {
             "#include <pthread.h>\n#define H_THREADS 1\n#define H_SAFEPOINTS 1\n"
         } else {
             "#include <pthread.h>\n#define H_THREADS 1\n#define H_SAFEPOINTS 0\n"
