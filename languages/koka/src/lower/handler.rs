@@ -750,9 +750,20 @@ impl LowerCtx {
             let run = cx.receive(marker, unpacked);
             let mark = prim(PrimOp::RefSet, vec![var(&used), bool_lit(true)]);
             let proceed = then(&mut cx.fresh, mark, run);
+            let exn = ModulePath::from_dotted("std/core/exn");
+            let (info_sym, info_tag) = ctor_symbol(&exn, "ExnError");
+            cx.ctors.register_fixed(info_sym.clone(), info_tag, 0);
+            let info = make_con(info_tag, info_sym, Vec::new());
+            let (exn_sym, exn_tag) = ctor_symbol(&exn, "Exception");
+            cx.ctors.register_fixed(exn_sym.clone(), exn_tag, 2);
+            let consumed = make_con(
+                exn_tag,
+                exn_sym,
+                vec![str_lit("raw continuation already consumed"), info],
+            );
             if_else(
                 prim(PrimOp::RefGet, vec![var(&used)]),
-                throw_expr(str_lit("raw continuation already consumed")),
+                throw_expr(consumed),
                 proceed,
             )
         };

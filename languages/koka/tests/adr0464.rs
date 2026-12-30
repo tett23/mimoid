@@ -106,13 +106,13 @@ fun main()
   println(canceled)
 
   // After `finalize` consumes the capture, `resume-shallow` and `resume` both fail without re-running.
-  val after-sh = try(fn(e) { println("sh-consumed"); -2 })
+  val after-sh = try(fn(e) { println("sh-consumed:" ++ e.message); -2 })
     match p
       Done(v) -> v
       Waiting(_, sh, _) -> match sh(1)
         Done(v) -> v
         Waiting(_, _, _) -> -1
-  val after-re = try(fn(e) { println("re-consumed"); -3 })
+  val after-re = try(fn(e) { println("re-consumed:" ++ e.message); -3 })
     match p
       Done(v) -> v
       Waiting(res, _, _) -> match res(1)
@@ -121,6 +121,6 @@ fun main()
   println(after-sh)
   println(after-re)
 "#,
-        "inner 1\nouter 2\n1009\ninner-fin\nouter-fin\n77\nsh-consumed\nre-consumed\n-2\n-3\n",
+        "inner 1\nouter 2\n1009\ninner-fin\nouter-fin\n77\nsh-consumed:raw continuation already consumed\nre-consumed:raw continuation already consumed\n-2\n-3\n",
     );
 }
