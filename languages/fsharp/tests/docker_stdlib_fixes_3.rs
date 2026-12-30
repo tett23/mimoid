@@ -236,3 +236,31 @@ let main _ =
         "T T F ? ?\ntrue true false true true true\ntrue false true false\n-1 0 1 -1 0 1 1 true\n",
     );
 }
+
+#[test]
+fn inline_generic_multiply_specializes_at_call_sites() {
+    assert_prints(
+        r#"module Main
+
+type SampleStatistics =
+    { N: int
+      mean: float
+      variance: float }
+    member s.standardDeviation = sqrt s.variance
+    member s.meanStandardError = sqrt (s.variance / float s.N)
+
+let inline private sqr x = x * x
+
+let scale f s =
+    { s with mean = s.mean * f; variance = s.variance * sqr f }
+
+[<EntryPoint>]
+let main _ =
+    let s = { N = 5; mean = 10.0; variance = 4.0 }
+    let s2 = scale 2.0 s
+    printfn "%f %f %f %f %d" s.standardDeviation s.meanStandardError s2.mean s2.variance (sqr 3)
+    0
+"#,
+        "2.000000 0.894427 20.000000 16.000000 9\n",
+    );
+}

@@ -1036,6 +1036,7 @@ enum Binding {
         ret_float: bool,
         arity: usize,
     },
+    InlineVal(TypedExpr),
 }
 
 impl Binding {
@@ -1341,6 +1342,9 @@ pub(crate) struct LowerCtx {
     /// The first error raised while lowering a match arm or guard, whose callbacks cannot
     /// return one.
     error: Rc<RefCell<Option<String>>>,
+    /// Top-level `let inline` functions with simple identifier params for call-site specialization.
+    inline_fns: BTreeMap<String, (Vec<String>, CstNode)>,
+    inline_depth: usize,
 }
 
 impl LowerCtx {
@@ -1392,6 +1396,8 @@ impl LowerCtx {
             is_stdlib_unit: false,
             file: String::new(),
             error: Rc::new(RefCell::new(None)),
+            inline_fns: BTreeMap::new(),
+            inline_depth: 0,
         }
     }
 
@@ -2831,6 +2837,22 @@ impl LowerCtx {
         let mut env = BTreeMap::new();
         let mut scope = BTreeSet::new();
         let (pvars, complex_pats) = self.prepare_fn_params(b, &mut env, &mut scope)?;
+        if !self.is_stdlib_unit
+            && b.has_token("inline")
+            && !params.is_empty()
+            && complex_pats.is_empty()
+            && !is_entry_pt
+            && binding_active_pattern(b).is_none()
+            && params.iter().all(|(n, ..)| n != "_" && n != "_unit")
+            && let Some(blk) = b.child_rule("Block")
+            && matches!(
+                crate::typeck::core_of(blk).kind.as_str(),
+                "AddExpr" | "MulExpr"
+            )
+        {
+            let pnames: Vec<String> = params.iter().map(|(n, ..)| n.clone()).collect();
+            self.inline_fns.insert(sym.clone(), (pnames, blk.clone()));
+        }
         let body = self.lower_fn_block(b, &complex_pats, &env, &scope)?;
         let is_mutable = b.has_token("mutable");
         let is_generic = !written_type_params(b).is_empty();
@@ -4150,7 +4172,10 @@ impl LowerCtx {
                 };
                 return Ok(apply_result(call, rest));
             }
-            if let Some(b @ (Binding::Val { .. } | Binding::MutCell { .. })) = env.get(raw) {
+            if let Some(
+                b @ (Binding::Val { .. } | Binding::MutCell { .. } | Binding::InlineVal(_)),
+            ) = env.get(raw)
+            {
                 let callee = self.eval_binding(b);
                 return Ok(TypedExpr::scalar(mimoid_lang_common::ir::call_closure(
                     callee.expr,
@@ -4214,6 +4239,36 @@ impl LowerCtx {
             return Ok(e);
         }
         if let Some(r) = self.resolve_name(path) {
+            if let Resolved::Func { ref sym, arity, .. } = r
+                && args.len() == arity
+                && self.inline_depth < 8
+                && args
+                    .iter()
+                    .all(|a| a.ty.is_some() || a.is_float || a.is_string)
+                && let Some((params, blk)) = self.inline_fns.get(sym).cloned()
+            {
+                let mut inl_env = BTreeMap::new();
+                let mut inl_scope = BTreeSet::new();
+                let mut bindings = Vec::with_capacity(args.len());
+                for (pname, arg) in params.into_iter().zip(args) {
+                    let tmp = self.fresh.fresh("_inl");
+                    let val = TypedExpr {
+                        expr: var(&tmp),
+                        ..arg.clone()
+                    };
+                    inl_scope.insert(tmp.clone());
+                    inl_env.insert(pname, Binding::InlineVal(val));
+                    bindings.push((tmp, arg.expr));
+                }
+                self.inline_depth += 1;
+                let res = self.lower_block(&blk, &inl_env, &inl_scope);
+                self.inline_depth -= 1;
+                let mut out = res?;
+                for (tmp, expr) in bindings.into_iter().rev() {
+                    out.expr = let_in(tmp, expr, out.expr);
+                }
+                return Ok(out);
+            }
             return Ok(self.apply_resolved(r, args));
         }
         if let Some((sym, tag, arity)) = builtin_ctor(path) {
@@ -5455,6 +5510,7 @@ impl LowerCtx {
                 type_name: type_name.clone(),
                 ty: None,
             },
+            Binding::InlineVal(t) => t.clone(),
             Binding::MutCell {
                 cell,
                 is_float,
