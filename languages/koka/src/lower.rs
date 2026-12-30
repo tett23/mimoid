@@ -697,6 +697,7 @@ impl SubCtx {
             tester_helpers: self.tester_helpers,
             cctx_emitted: false,
             reads_environment: false,
+            ensures_directory: false,
             hole: None,
             scope: self.scope,
             plans: self.plans,
@@ -738,6 +739,7 @@ struct LowerCtx {
     cctx_emitted: bool,
     /// Whether a function uses the host effect `rt_env_into`.
     reads_environment: bool,
+    ensures_directory: bool,
     /// The variable for the `hole` of the `ctx` that is being lowered.
     hole: Option<String>,
     scope: Rc<Scope>,
@@ -777,6 +779,7 @@ impl LowerCtx {
             tester_helpers: BTreeMap::new(),
             cctx_emitted: false,
             reads_environment: false,
+            ensures_directory: false,
             hole: None,
             scope,
             plans,
@@ -1441,6 +1444,20 @@ impl LowerCtx {
             return Ok(());
         };
         self.reads_environment |= externs::reads_environment(&full);
+        if externs::ensures_directory(&full) {
+            self.ensures_directory = true;
+            let types = ModulePath::from_dotted("std/core/types");
+            let exn = ModulePath::from_dotted("std/core/exn");
+            for (module, name, arity) in [
+                (&types, "Ok", 1),
+                (&types, "Error", 1),
+                (&exn, "Exception", 2),
+                (&exn, "ExnError", 0),
+            ] {
+                let (ctor_sym, tag) = ctor_symbol(module, name);
+                self.ctors.register_fixed(ctor_sym, tag, arity);
+            }
+        }
         if full.starts_with("std/core/types/") && full.contains("cctx") && !self.cctx_emitted {
             self.cctx_emitted = true;
             self.funcs.extend(externs::cctx_helpers());
@@ -5207,6 +5224,12 @@ fn finish_library(
             module
                 .host_effects
                 .push(rt_host_effect("rt_env_into", &params));
+        }
+        if st.ctx.ensures_directory {
+            let params = [FrontendValType::HeapPtr, FrontendValType::Scalar];
+            module
+                .host_effects
+                .push(rt_host_effect("rt_koka_ensure_dir", &params));
         }
         mods.push(module);
     }
