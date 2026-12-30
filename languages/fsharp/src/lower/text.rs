@@ -14,20 +14,22 @@ use super::iterate::{
 };
 use super::operators::undetermined;
 use super::{
-    LowerCtx, TAG_CONS, TAG_ERROR, TAG_NIL, TAG_NONE, TAG_OK, TAG_SOME, TAG_TUPLE2, TAG_VALUE_NONE,
-    TAG_VALUE_SOME, TypedExpr,
+    LowerCtx, TAG_CONS, TAG_ERROR, TAG_NIL, TAG_NONE, TAG_OK, TAG_SOME, TAG_TUPLE2, TAG_TUPLE4,
+    TAG_VALUE_NONE, TAG_VALUE_SOME, TypedExpr, error_at,
 };
 use crate::typeck::{
     ARRAY, BIGINT, BOOL, CHAR, FLOAT, FLOAT32, INT, LIST, OPTION, REF, RESULT, SEQ, STRING, UNIT,
-    VALUE_OPTION, argument_of, is_integer, tuple,
+    VALUE_OPTION, argument_of, is_integer, tuple, tuple_items,
 };
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, PrimOp as P};
 use mimoid_lang_common::exact;
-use mimoid_lang_common::infer::Display;
+use mimoid_lang_common::infer::{Display, is_determined};
 use mimoid_lang_common::ir::{
     app, bool_lit, case_expr, if_else, int, let_in, make_con, p1, p2, simple_fn, str_lit,
     unsupported, var,
 };
+use mimoid_lang_common::names::{ModulePath, qualified_symbol};
+use mimoid_lang_common::peghs::CstNode;
 use mimoid_lang_common::types::Ty;
 use std::collections::BTreeSet;
 
@@ -840,6 +842,148 @@ impl LowerCtx {
         let closed = self.write(var(&whole), str_lit(")"));
         let body = if_else(is_argument(), closed, var(&whole));
         let_in(whole, shown, body)
+    }
+
+    /// A runtime helper that turns `null` (`0`) into `""` and leaves any string unchanged.
+    fn null_to_empty(&mut self) -> String {
+        self.runtime("null_to_empty", |ctx, name| {
+            let is_zero = p2(P::Eq, var("s"), int(0));
+            let body = if_else(
+                p1(P::ExactIsSmall, var("s")),
+                if_else(is_zero, str_lit(""), var("s")),
+                var("s"),
+            );
+            ctx.define(name, &["s"], body);
+        })
+    }
+
+    /// `String.Join(sep, values)` or `String.Join(sep, arr, startIndex, count)`.
+    pub(super) fn string_join(
+        &mut self,
+        node: &CstNode,
+        args: Vec<TypedExpr>,
+    ) -> Result<TypedExpr, String> {
+        let [arg] = args.as_slice() else {
+            return Err(error_at(node, "unsupported call of `String.Join`"));
+        };
+        let parts = arg.ty.as_ref().and_then(tuple_items).unwrap_or_default();
+        let expr = match (&arg.expr, parts.as_slice()) {
+            (
+                FrontendExpr::MakeCon {
+                    tag: TAG_TUPLE2,
+                    fields,
+                    ..
+                },
+                _,
+            ) if fields.len() == 2 => self.join_values(
+                fields[0].clone(),
+                parts.first().copied(),
+                fields[1].clone(),
+                parts.get(1).copied(),
+            )?,
+            (
+                FrontendExpr::MakeCon {
+                    tag: TAG_TUPLE4,
+                    fields,
+                    ..
+                },
+                _,
+            ) if fields.len() == 4 => {
+                let slice = app(
+                    qualified_symbol(&ModulePath::from_dotted("Array"), "sub"),
+                    fields[1..4].to_vec(),
+                );
+                self.join_values(
+                    fields[0].clone(),
+                    parts.first().copied(),
+                    slice,
+                    parts.get(1).copied(),
+                )?
+            }
+            (_, [sep_ty, values_ty]) => {
+                let [sep, values] = ["_jsep", "_jvals"].map(|n| self.fresh.fresh(n));
+                let body =
+                    self.join_values(var(&sep), Some(*sep_ty), var(&values), Some(*values_ty))?;
+                case_expr(
+                    arg.expr.clone(),
+                    vec![FrontendAlt {
+                        tag: TAG_TUPLE2,
+                        ctor_name: "_Tuple2".to_owned(),
+                        bindings: vec![sep, values],
+                        body,
+                    }],
+                    None,
+                )
+            }
+            (_, [sep_ty, arr_ty, _, _]) => {
+                let [sep, arr, start, count] =
+                    ["_jsep", "_jarr", "_jstart", "_jcount"].map(|n| self.fresh.fresh(n));
+                let slice = app(
+                    qualified_symbol(&ModulePath::from_dotted("Array"), "sub"),
+                    vec![var(&arr), var(&start), var(&count)],
+                );
+                let body = self.join_values(var(&sep), Some(*sep_ty), slice, Some(*arr_ty))?;
+                case_expr(
+                    arg.expr.clone(),
+                    vec![FrontendAlt {
+                        tag: TAG_TUPLE4,
+                        ctor_name: "_Tuple4".to_owned(),
+                        bindings: vec![sep, arr, start, count],
+                        body,
+                    }],
+                    None,
+                )
+            }
+            _ => return Err(error_at(node, "unsupported call of `String.Join`")),
+        };
+        Ok(TypedExpr::string(expr).of_type(&Ty::con(STRING)))
+    }
+
+    fn join_values(
+        &mut self,
+        sep: FrontendExpr,
+        sep_ty: Option<&Ty>,
+        values: FrontendExpr,
+        values_ty: Option<&Ty>,
+    ) -> Result<FrontendExpr, String> {
+        let safe_sep = if sep_ty.is_some_and(|t| *t == Ty::con(CHAR)) {
+            p1(P::CharToStr, sep)
+        } else if matches!(sep, FrontendExpr::StrLit(_)) {
+            sep
+        } else {
+            let helper = self.null_to_empty();
+            app(helper, vec![sep])
+        };
+        let list = app(
+            qualified_symbol(&ModulePath::from_dotted("__Sequence"), "toList"),
+            vec![values],
+        );
+        let item_ty = values_ty.and_then(|ty| {
+            if *ty == Ty::con(STRING) {
+                Some(Ty::con(CHAR))
+            } else {
+                [LIST, ARRAY, SEQ, "Set"]
+                    .iter()
+                    .find_map(|c| argument_of(ty, c).cloned())
+            }
+        });
+        let x = self.fresh.fresh("_jitem");
+        let shown = match item_ty.filter(|t| *t != Ty::con(STRING) && is_determined(t)) {
+            Some(t) => self.string_of("String.Join", "", TypedExpr::scalar(var(&x)).of_type(&t))?,
+            None => {
+                let helper = self.null_to_empty();
+                app(helper, vec![var(&x)])
+            }
+        };
+        let mapper = self.lift_closure(vec![x], shown, &BTreeSet::new());
+        let strings = app(
+            qualified_symbol(&ModulePath::from_dotted("__CoreList"), "map"),
+            vec![mapper, list],
+        );
+        Ok(app(
+            qualified_symbol(&ModulePath::from_dotted("String"), "concat"),
+            vec![safe_sep, strings],
+        ))
     }
 }
 
