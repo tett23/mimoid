@@ -113,6 +113,8 @@ fn thread_function(op: &str) -> Option<&'static str> {
         "rt_thread_set_mask" => "t_set_mask",
         "rt_thread_raise_pending" => "t_raise_pending",
         "rt_thread_hold_delta" => "t_hold_delta",
+        "rt_thread_get_exc_async" => "t_get_exc_async",
+        "rt_thread_set_exc_async" => "t_set_exc_async",
         _ => return None,
     })
 }
@@ -167,7 +169,9 @@ pub fn system_effect_without_c(op: &str) -> Option<i64> {
         | "rt_thread_get_mask"
         | "rt_thread_set_mask"
         | "rt_thread_raise_pending"
-        | "rt_thread_hold_delta" => 0,
+        | "rt_thread_hold_delta"
+        | "rt_thread_get_exc_async"
+        | "rt_thread_set_exc_async" => 0,
         _ => return None,
     })
 }

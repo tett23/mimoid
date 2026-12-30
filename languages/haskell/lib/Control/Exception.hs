@@ -14,6 +14,7 @@ module Control.Exception
   , SomeAsyncException (..)
   , AsyncException (..)
   , BlockedIndefinitelyOnMVar (..)
+  , BlockedIndefinitelyOnSTM (..)
   , asyncExceptionToException
   , asyncExceptionFromException
   , throw

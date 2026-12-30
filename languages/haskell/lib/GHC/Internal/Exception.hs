@@ -37,9 +37,12 @@ module GHC.Internal.Exception
   , prim'threadSetMask
   , prim'threadRaisePending
   , prim'threadHoldDelta
+  , prim'threadGetExcAsync
+  , prim'threadSetExcAsync
   , prim'catch
   , prim'throwIO
   , prim'holdTurn
+  , BlockedIndefinitelyOnSTM (..)
   , Prim'Str
   , unpackStr
   ) where
@@ -379,6 +382,15 @@ prim'threadGetMask :: IO Int
 prim'threadSetMask :: Int -> IO Int
 prim'threadRaisePending :: Int -> IO Int
 prim'threadHoldDelta :: Int -> IO Int
+prim'threadGetExcAsync :: IO Int
+prim'threadSetExcAsync :: Int -> IO Int
+
+data BlockedIndefinitelyOnSTM = BlockedIndefinitelyOnSTM
+
+instance Show BlockedIndefinitelyOnSTM where
+  showsPrec _ _ = showString "thread blocked indefinitely in an STM transaction"
+
+instance Exception BlockedIndefinitelyOnSTM
 
 data MaskingState
   = Unmasked
@@ -429,6 +441,7 @@ catch m h = do
   prev <- prim'threadGetMask
   prim'catch m (\se -> case fromException se of
     Just e -> do
+      _ <- prim'threadSetExcAsync 0
       let hmask = if prev < 1 then 1 else prev
       _ <- prim'threadSetMask hmask
       r <- prim'catch (h e) (\se2 -> prim'threadSetMask prev >> prim'throwIO se2)

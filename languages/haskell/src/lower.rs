@@ -2211,15 +2211,15 @@ struct Clause<'c> {
 fn prim_arity(name: &str) -> Option<usize> {
     Some(match name {
         "addInt" | "subInt" | "mulInt" | "eqInt" | "neInt" | "ltInt" | "leInt" | "gtInt"
-        | "geInt" | "sameIORef" | "addDouble" | "subDouble" | "mulDouble" | "divDouble"
-        | "eqDouble" | "neDouble" | "ltDouble" | "leDouble" | "gtDouble" | "geDouble"
-        | "eqChar" | "neChar" | "ltChar" | "leChar" | "gtChar" | "geChar" | "ioBind" | "ioThen"
-        | "seq" | "writeIORef" | "catch" | "andInt" | "orInt" | "xorInt" | "shiftLInt"
-        | "shiftRInt" | "lshrWord" | "ultWord" | "rawQuotInt" | "rawRemInt" | "rawQuotWord"
-        | "rawRemWord" | "addInteger" | "subInteger" | "mulInteger" | "eqInteger" | "ltInteger"
-        | "leInteger" | "quotInteger" | "remInteger" | "shiftLInteger" | "shiftRInteger"
-        | "packedByte" | "bytesGet" | "bytesGetU32" | "arrayGet" | "arrayNew" | "typeEq"
-        | "strAppend" | "typeRep" => 2,
+        | "geInt" | "sameIORef" | "sameObject" | "addDouble" | "subDouble" | "mulDouble"
+        | "divDouble" | "eqDouble" | "neDouble" | "ltDouble" | "leDouble" | "gtDouble"
+        | "geDouble" | "eqChar" | "neChar" | "ltChar" | "leChar" | "gtChar" | "geChar"
+        | "ioBind" | "ioThen" | "seq" | "writeIORef" | "catch" | "andInt" | "orInt" | "xorInt"
+        | "shiftLInt" | "shiftRInt" | "lshrWord" | "ultWord" | "rawQuotInt" | "rawRemInt"
+        | "rawQuotWord" | "rawRemWord" | "addInteger" | "subInteger" | "mulInteger"
+        | "eqInteger" | "ltInteger" | "leInteger" | "quotInteger" | "remInteger"
+        | "shiftLInteger" | "shiftRInteger" | "packedByte" | "bytesGet" | "bytesGetU32"
+        | "arrayGet" | "arrayNew" | "typeEq" | "strAppend" | "typeRep" => 2,
         "bytesSet" | "bytesSetU32" | "arraySet" => 3,
         "raiseDivideByZero" | "raiseOverflow" | "raiseUnderflow" | "raiseRatioZeroDenominator" => 0,
         "bytesFill" | "arrayCopyOne" | "bytesPutChar" => 4,
@@ -2467,6 +2467,18 @@ const HOST_IO: &[HostIo] = {
             "threadHoldDelta",
             "_hs_io_thread_hold_delta",
             "rt_thread_hold_delta",
+            &[I],
+        ),
+        host_io(
+            "threadGetExcAsync",
+            "_hs_io_thread_get_exc_async",
+            "rt_thread_get_exc_async",
+            &[],
+        ),
+        host_io(
+            "threadSetExcAsync",
+            "_hs_io_thread_set_exc_async",
+            "rt_thread_set_exc_async",
             &[I],
         ),
         host_io("procSpawn", "_hs_io_proc_spawn", "rt_proc_spawn", &[P, P]),
@@ -3702,6 +3714,11 @@ impl Lw<'_> {
     fn prim_body(&mut self, name: &str, args: Vec<E>) -> R<E> {
         let mut it = args.into_iter();
         let mut next = || it.next().unwrap_or(E::UnitLit);
+        if name == "sameObject" {
+            let a = next();
+            let b = next();
+            return Ok(prim(PrimOp::Eq, vec![a, b]));
+        }
         if let Some(op) = binop(name) {
             let a = force(next());
             let b = force(next());

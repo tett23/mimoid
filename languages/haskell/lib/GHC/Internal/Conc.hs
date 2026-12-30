@@ -109,8 +109,10 @@ runThread :: IO () -> IO ()
 runThread action = action `catch` \e -> case fromException e of
   Just BlockedIndefinitelyOnMVar -> return ()
   Nothing -> case fromException e of
-    Just ThreadKilled -> return ()
-    _ -> report e
+    Just BlockedIndefinitelyOnSTM -> return ()
+    Nothing -> case fromException e of
+      Just ThreadKilled -> return ()
+      _ -> report e
 
 -- The message of `uncaughtException` in `GHC.Internal.Exception`, but for an exit code too. It is
 -- written again here, so that a program without threads stays as it is.

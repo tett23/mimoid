@@ -571,6 +571,19 @@ static int64_t t_hold_delta(const int64_t *argv) {
     return next;
 }
 
+static int64_t t_get_exc_async(const int64_t *argv) {
+    (void)argv;
+    t_init_safepoints();
+    return t_safepoint_base[SP_EXC_ASYNC];
+}
+
+static int64_t t_set_exc_async(const int64_t *argv) {
+    t_init_safepoints();
+    int64_t prev = t_safepoint_base[SP_EXC_ASYNC];
+    t_safepoint_base[SP_EXC_ASYNC] = argv[0];
+    return prev;
+}
+
 /* Throws `argv[1]` asynchronously to thread `argv[0]` (root ADR 0250).
    Returns 0 when delivered or target exited, -4 when caller was interrupted, -5 for self. */
 static int64_t t_throw_to(const int64_t *argv) {
@@ -634,5 +647,7 @@ static int64_t t_get_mask(const int64_t *argv) { (void)argv; return 0; }
 static int64_t t_set_mask(const int64_t *argv) { (void)argv; return 0; }
 static int64_t t_raise_pending(const int64_t *argv) { (void)argv; return 0; }
 static int64_t t_hold_delta(const int64_t *argv) { (void)argv; return 0; }
+static int64_t t_get_exc_async(const int64_t *argv) { (void)argv; return 0; }
+static int64_t t_set_exc_async(const int64_t *argv) { (void)argv; return 0; }
 static int64_t t_throw_to(const int64_t *argv) { (void)argv; return 0; }
 #endif
