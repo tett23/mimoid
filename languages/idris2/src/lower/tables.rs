@@ -517,6 +517,7 @@ pub(super) fn op_fixity(fixities: &FixityMap, op: &str) -> (u8, bool) {
         "||" | "<$>" | "$>" | "<$" => (4, true),
         "&&" => (5, true),
         "==" | "/=" | "<" | "<=" | ">" | ">=" | "===" | "=" | "~=~" => (6, false),
+        "<>>" => (6, true),
         "::" | "++" | "**" => (7, true),
         ":<" => (7, false),
         "+" | "-" | "<+>" => (8, false),
@@ -2671,6 +2672,18 @@ impl LowerCtx {
                 head: vec![str_ty()],
                 context: Vec::new(),
                 symbol: "__bi_FromString_String".to_owned(),
+                named: None,
+            });
+        }
+
+        if let Some(sg_iface) = self.lookup_iface("Semigroup", t)
+            && t.builtin_ifaces.contains(&sg_iface)
+        {
+            t.instances.push(Instance {
+                iface: sg_iface,
+                head: vec![str_ty()],
+                context: Vec::new(),
+                symbol: "__bi_Semigroup_String".to_owned(),
                 named: None,
             });
         }

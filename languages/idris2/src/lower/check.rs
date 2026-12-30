@@ -1614,7 +1614,7 @@ impl LowerCtx {
                         // The lowering reports the `do` that has no decision.
                         Err(_) if is_do => {}
                         Err(e)
-                            if matches!(name.as_str(), "map" | "pure" | "<*>" | ">>=")
+                            if matches!(name.as_str(), "map" | "pure" | "<*>" | ">>=" | "<$>")
                                 && !super::is_stdlib_module(&self.module_path)
                                 && last_name(&tc.s.apply(&c.args[0]))
                                     .is_some_and(|m| !matches!(m, "IO" | "Elab" | "Grammar")) =>
@@ -1625,7 +1625,14 @@ impl LowerCtx {
                             if tc.t.builtin_ifaces.contains(&iface)
                                 && (matches!(
                                     name.as_str(),
-                                    "show" | "print" | "printLn" | "map" | "pure" | "<*>" | ">>="
+                                    "show"
+                                        | "print"
+                                        | "printLn"
+                                        | "map"
+                                        | "pure"
+                                        | "<*>"
+                                        | ">>="
+                                        | "<$>"
                                 ) || COMPARISONS.contains(&name.as_str())
                                     || ARITHMETIC.contains(&name.as_str())) => {}
                         Err(e) => {
@@ -1919,9 +1926,10 @@ impl LowerCtx {
         };
         // An action runs where it is written, so only a method that takes it at once may have
         // the `Monad` of `IO`: a function would run its argument before the call, and once.
+        let method_name = if name == "<$>" { "map" } else { name };
         let direct = interfaces
             .get(&c.iface)
-            .is_some_and(|i| i.methods.iter().any(|(m, _)| m == name));
+            .is_some_and(|i| i.methods.iter().any(|(m, _)| m == method_name));
         if r.as_ref().is_ok_and(|d| passes_io(d, direct)) {
             let iface = c.iface.rsplit('.').next().unwrap_or(&c.iface);
             return Err(format!(
@@ -4950,6 +4958,7 @@ impl LowerCtx {
                         | ".|."
                         | "shiftL"
                         | "shiftR"
+                        | "++"
                 ) || ARITHMETIC.contains(&b.as_str())
                 {
                     let (from, to) = tc.split_arrow(&ty);
@@ -5115,6 +5124,55 @@ impl LowerCtx {
                 let (d, c) = tc.split_arrow(l);
                 supply(tc, 1, &d, r)?;
                 Ok(c)
+            }
+            "<$>" => {
+                if let Some(ms) = tc.t.methods.get("map").cloned()
+                    && let Some((iface, index)) = ms
+                        .iter()
+                        .find(|(i, _)| i == "Functor")
+                        .or_else(|| ms.first())
+                        .cloned()
+                    && let Some(info) = tc.t.ifaces.get(&iface).cloned()
+                {
+                    let (ty, args) = method_type(tc, &info, index);
+                    tc.pending.push(Pending::Method {
+                        key: key(op_node),
+                        pos: pos(op_node),
+                        name: "<$>".to_owned(),
+                        iface,
+                        index,
+                        args,
+                        named: None,
+                        extra_givens: tc.extra_givens(),
+                    });
+                    let (d1, c1) = tc.split_arrow(&ty);
+                    let (d2, res) = tc.split_arrow(&c1);
+                    supply(tc, 0, &d1, l)?;
+                    supply(tc, 1, &d2, r)?;
+                    return Ok(res);
+                }
+                let a = tc.fresh();
+                let b = tc.fresh();
+                let f = tc.fresh();
+                supply(tc, 0, &Ty::arrow(a.clone(), b.clone()), l)?;
+                supply(tc, 1, &Ty::app(f.clone(), a), r)?;
+                Ok(Ty::app(f, b))
+            }
+            "<>>" => {
+                let a = tc.fresh();
+                let list = Ty::app(Ty::con("List"), a.clone());
+                let snoc = Ty::app(Ty::con("SnocList"), a);
+                supply(tc, 0, &snoc, l)?;
+                supply(tc, 1, &list, r)?;
+                Ok(list)
+            }
+            "on" => {
+                let (b, c) = tc.split_arrow(l);
+                let (b2, c) = tc.split_arrow(&c);
+                let (a, b3) = tc.split_arrow(r);
+                let _ = unify(&mut tc.s, &b, &b2);
+                let _ = unify(&mut tc.s, &b, &b3);
+                Ok(Ty::arrows(vec![a.clone(), a], c))
             }
             _ => Ok(Ty::Undetermined),
         }
@@ -5341,6 +5399,37 @@ fn builtin_ty(tc: &mut Tc, b: &str) -> Ty {
         ),
         "getBits8" => Ty::arrows(vec![Ty::Undetermined, int()], io(Ty::con("Bits8"))),
         "sqrt" => Ty::arrow(Ty::con("Double"), Ty::con("Double")),
+        "pi" => Ty::con("Double"),
+        "++" => Ty::arrows(vec![a.clone(), a.clone()], a),
+        "padLeft" => Ty::arrows(vec![Ty::con("Nat"), Ty::con("Char"), string()], string()),
+        "intersperse" => {
+            let list = Ty::app(Ty::con("List"), a.clone());
+            Ty::arrows(vec![a, list.clone()], list)
+        }
+        "fromList" => {
+            let n = tc.fresh();
+            Ty::arrow(
+                Ty::app(Ty::con("List"), a.clone()),
+                Ty::apps(Ty::con("Vect"), vec![n, a]),
+            )
+        }
+        "<>>" => {
+            let list = Ty::app(Ty::con("List"), a.clone());
+            let snoc = Ty::app(Ty::con("SnocList"), a);
+            Ty::arrows(vec![snoc, list.clone()], list)
+        }
+        "on" => {
+            let (b2, c) = (tc.fresh(), tc.fresh());
+            Ty::arrows(
+                vec![
+                    Ty::arrows(vec![b2.clone(), b2.clone()], c.clone()),
+                    Ty::arrow(a.clone(), b2),
+                    a.clone(),
+                    a,
+                ],
+                c,
+            )
+        }
         "cast" => {
             let to = tc.fresh();
             Ty::arrow(a, to)

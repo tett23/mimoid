@@ -19,7 +19,7 @@ pub(super) fn arity(raw: &str) -> Option<usize> {
             1
         }
         "strIndex" | "strCons" => 2,
-        "strSubstr" | "substr" => 3,
+        "strSubstr" | "substr" | "padLeft" => 3,
         _ => return None,
     })
 }
@@ -74,6 +74,7 @@ impl LowerCtx {
                 TypedExpr::text(p2(P::Append, first, arg()))
             }
             "strSubstr" => TypedExpr::text(self.substring(arg(), arg(), arg())),
+            "padLeft" => TypedExpr::text(self.pad_left(arg(), arg(), arg())),
             "substr" => {
                 let (from, size, s) = (arg(), arg(), arg());
                 // An index above 62 bits is after the end of every string.
@@ -195,6 +196,32 @@ impl LowerCtx {
             });
             let empty = p2(P::Eq, len("s"), int(0));
             if_else(empty, throw_expr(str_lit(message)), rest)
+        })
+    }
+
+    /// `s` padded on the left with `c` until it has at least `n` characters.
+    fn pad_left(&mut self, n: FrontendExpr, c: FrontendExpr, s: FrontendExpr) -> FrontendExpr {
+        let n = bind(&mut self.fresh, n, |_, n| {
+            if_else(exact::is_small(n), exact::raw(var(n)), int(i64::MAX))
+        });
+        self.rt("_rt_pad_left", &["n", "c", "s"], vec![n, c, s], |f| {
+            let len_c = count_chars(f, "s", int(0), len("s"));
+            bind(f, p2(P::Sub, var("n"), len_c), |f, pad| {
+                let build = bind(f, p2(P::Mul, var(pad), encoded_len("c")), |f, bytes| {
+                    bind(f, p1(P::BytesNew, var(bytes)), |f, buf| {
+                        cell(f, int(0), |f, at| {
+                            let more = p2(P::Lt, get(at), var(bytes));
+                            let step = bind(f, get(at), |f, cur| set(at, encode(f, buf, cur, "c")));
+                            seq(
+                                f,
+                                vec![while_loop(more, step)],
+                                p2(P::Append, var(buf), var("s")),
+                            )
+                        })
+                    })
+                });
+                if_else(p2(P::Le, var(pad), int(0)), var("s"), build)
+            })
         })
     }
 

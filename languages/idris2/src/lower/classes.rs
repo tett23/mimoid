@@ -280,6 +280,21 @@ impl LowerCtx {
             ));
             return;
         }
+        if sym == "__bi_Semigroup_String" {
+            let Some(info) = t.ifaces.get("Semigroup").cloned() else {
+                return;
+            };
+            let [x, y] = ["_x", "_y"].map(|n| self.fresh.fresh(n));
+            let body = prim(PrimOp::Append, vec![var(&x), var(&y)]);
+            let append_fn = self.lift_closure(vec![x, y], body, &BTreeSet::new());
+            self.funcs.push(simple_fn(
+                sym,
+                true,
+                Vec::new(),
+                make_con(info.tag, info.ctor_sym, vec![append_fn]),
+            ));
+            return;
+        }
         if let Some(ty_name) = sym.strip_prefix("__bi_Interpolation_") {
             let Some(info) = t.ifaces.get("Interpolation").cloned() else {
                 return;

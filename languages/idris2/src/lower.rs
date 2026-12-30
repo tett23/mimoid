@@ -97,8 +97,8 @@ const LAZY_CYCLE_MESSAGE: &str = "idris2: a lazy value needs its own value\n";
 
 /// The operators with a lowering of their own when no definition is in scope.
 const BUILTIN_OPS: &[&str] = &[
-    "$", "<|>", "::", "&&", "||", "++", "+", "-", "*", "/", "div", "mod", ".&.", ".|.", "xor",
-    "shiftL", "shiftR", "==", "/=", "<", "<=", ">", ">=",
+    "$", "<|>", "<$>", "::", "<>>", "&&", "||", "++", "+", "-", "*", "/", "div", "mod", ".&.",
+    ".|.", "xor", "shiftL", "shiftR", "==", "/=", "<", "<=", ">", ">=",
 ];
 
 /// The operators whose meaning depends on the type of the operands.
@@ -2311,6 +2311,19 @@ impl LowerCtx {
             return Ok(TypedExpr::scalar(unit())); // ADR 0307: a type
         }
         let name = op.trim_matches('`');
+        if name == "on" {
+            let [f, g, x, y] = ["_f", "_g", "_x", "_y"].map(|n| self.fresh.fresh(n));
+            let gx = call_closure(var(&g), vec![var(&x)]);
+            let gy = call_closure(var(&g), vec![var(&y)]);
+            let body = call_closure(var(&f), vec![gx, gy]);
+            let scope = BTreeSet::from([f.clone(), g.clone()]);
+            let fun = self.lift_closure(vec![x, y], body, &scope);
+            return Ok(TypedExpr::scalar(let_in(
+                &f,
+                l.expr,
+                let_in(&g, r.expr, fun),
+            )));
+        }
         if !BUILTIN_OPS.contains(&name) {
             return self.missing_name(op_node, name);
         }
@@ -2325,6 +2338,10 @@ impl LowerCtx {
         });
         if number::OPERATORS.contains(&name) {
             return self.lower_arithmetic(op_node, name, ty, l.expr, r.expr);
+        }
+        if name == "++" && ty.is_none() && self.decisions.is_list(op_node) {
+            let append = self.ensure_rt_list_append();
+            return Ok(TypedExpr::scalar(app(append, vec![l.expr, r.expr])));
         }
         if ty.is_none()
             && TYPED_OPS.contains(&name)
@@ -2427,13 +2444,17 @@ impl LowerCtx {
         ty: Option<check::Prim>,
     ) -> TypedExpr {
         match op {
-            "$" => TypedExpr::scalar(call_closure(l.expr, vec![r.expr])),
+            "$" | "<$>" => TypedExpr::scalar(call_closure(l.expr, vec![r.expr])),
             "<|>" => {
                 // Parser alternation: \toks => case p(toks) of Right res => Right res; Left _ => q(toks)
                 let alt_fn = self.ensure_rt_alt();
                 TypedExpr::scalar(app(alt_fn, vec![l.expr, r.expr]))
             }
             "::" => TypedExpr::scalar(make_con(TAG_CONS, "Cons", vec![l.expr, r.expr])),
+            "<>>" => {
+                let fish_fn = self.ensure_rt_fish();
+                TypedExpr::scalar(app(fish_fn, vec![l.expr, r.expr]))
+            }
             "&&" => TypedExpr::scalar(if_else(l.expr, r.expr, bool_lit(false))),
             "||" => TypedExpr::scalar(if_else(l.expr, bool_lit(true), r.expr)),
             "++" => TypedExpr::text(prim(PrimOp::Append, vec![l.expr, r.expr])),
@@ -2894,6 +2915,25 @@ impl LowerCtx {
                     vec![args[0].expr.clone(), args[1].expr.clone()],
                 )));
             }
+            "intersperse" if args.len() == 2 => {
+                let ifn = self.ensure_rt_intersperse();
+                return Some(TypedExpr::scalar(app(
+                    ifn,
+                    vec![args[0].expr.clone(), args[1].expr.clone()],
+                )));
+            }
+            "on" if args.len() == 4 => {
+                let g = self.fresh.fresh("_g");
+                let mut it = args.into_iter().map(|a| a.expr);
+                let [f, gv, x, y] = [(); 4].map(|_| it.next().expect("four args"));
+                let gx = call_closure(var(&g), vec![x]);
+                let gy = call_closure(var(&g), vec![y]);
+                return Some(TypedExpr::scalar(let_in(
+                    &g,
+                    gv,
+                    call_closure(f, vec![gx, gy]),
+                )));
+            }
             "insert" if args.len() == 3 => {
                 let ifn = self.ensure_rt_sm_insert();
                 return Some(TypedExpr::scalar(app(
@@ -2941,8 +2981,9 @@ impl LowerCtx {
             }
             // The value of `IO`, `Fin` and the like is that of the argument, and the functions
             // from an empty type are never called.
-            "primIO" | "unsafePerformIO" | "fromPrim" | "id" | "void" | "believe_me"
-            | "weakenNeutral" | "uninhabited" | "absurd" | "absurdity" | "interpolate"
+            "primIO" | "unsafePerformIO" | "fromPrim" | "fromList" | "id" | "void"
+            | "believe_me" | "weakenNeutral" | "uninhabited" | "absurd" | "absurdity"
+            | "interpolate"
                 if !args.is_empty() =>
             {
                 return Some(args.into_iter().next().unwrap());
@@ -4185,6 +4226,9 @@ impl LowerCtx {
                 if raw == "isWindows" {
                     return Ok(TypedExpr::scalar(bool_lit(false)));
                 }
+                if raw == "pi" {
+                    return Ok(TypedExpr::float(float_lit(std::f64::consts::PI)));
+                }
                 if BUILTIN_OPS.contains(&raw.as_str()) {
                     return self.builtin_value(2, |ctx, mut args| {
                         let (operand, _) = ctx.decisions.operands(nm);
@@ -4927,6 +4971,151 @@ impl LowerCtx {
                 &fnm,
                 false,
                 vec!["_f".to_owned(), "_xs".to_owned()],
+                body,
+            ));
+        }
+        fnm
+    }
+
+    fn ensure_rt_list_append(&mut self) -> String {
+        let fnm = self.gen_sym("_rt_list_append");
+        if self.rt_emitted.borrow_mut().insert(fnm.clone()) {
+            let body = case_expr(
+                var("_xs"),
+                vec![
+                    mimoid::frontend_ir::FrontendAlt {
+                        tag: TAG_NIL,
+                        ctor_name: "Nil".to_owned(),
+                        bindings: Vec::new(),
+                        body: var("_ys"),
+                    },
+                    mimoid::frontend_ir::FrontendAlt {
+                        tag: TAG_CONS,
+                        ctor_name: "Cons".to_owned(),
+                        bindings: vec!["_h".to_owned(), "_t".to_owned()],
+                        body: make_con(
+                            TAG_CONS,
+                            "Cons",
+                            vec![var("_h"), app(&fnm, vec![var("_t"), var("_ys")])],
+                        ),
+                    },
+                ],
+                None,
+            );
+            self.funcs.push(simple_fn(
+                &fnm,
+                false,
+                vec!["_xs".to_owned(), "_ys".to_owned()],
+                body,
+            ));
+        }
+        fnm
+    }
+
+    fn ensure_rt_intersperse(&mut self) -> String {
+        let fnm = self.gen_sym("_rt_intersperse");
+        let go = self.gen_sym("_rt_intersperse_go");
+        if self.rt_emitted.borrow_mut().insert(fnm.clone()) {
+            let body = case_expr(
+                var("_xs"),
+                vec![
+                    mimoid::frontend_ir::FrontendAlt {
+                        tag: TAG_NIL,
+                        ctor_name: "Nil".to_owned(),
+                        bindings: Vec::new(),
+                        body: make_con(TAG_NIL, "Nil", Vec::new()),
+                    },
+                    mimoid::frontend_ir::FrontendAlt {
+                        tag: TAG_CONS,
+                        ctor_name: "Cons".to_owned(),
+                        bindings: vec!["_h".to_owned(), "_t".to_owned()],
+                        body: make_con(
+                            TAG_CONS,
+                            "Cons",
+                            vec![var("_h"), app(&go, vec![var("_sep"), var("_t")])],
+                        ),
+                    },
+                ],
+                None,
+            );
+            self.funcs.push(simple_fn(
+                &fnm,
+                false,
+                vec!["_sep".to_owned(), "_xs".to_owned()],
+                body,
+            ));
+            let go_body = case_expr(
+                var("_xs"),
+                vec![
+                    mimoid::frontend_ir::FrontendAlt {
+                        tag: TAG_NIL,
+                        ctor_name: "Nil".to_owned(),
+                        bindings: Vec::new(),
+                        body: make_con(TAG_NIL, "Nil", Vec::new()),
+                    },
+                    mimoid::frontend_ir::FrontendAlt {
+                        tag: TAG_CONS,
+                        ctor_name: "Cons".to_owned(),
+                        bindings: vec!["_h".to_owned(), "_t".to_owned()],
+                        body: make_con(
+                            TAG_CONS,
+                            "Cons",
+                            vec![
+                                var("_sep"),
+                                make_con(
+                                    TAG_CONS,
+                                    "Cons",
+                                    vec![var("_h"), app(&go, vec![var("_sep"), var("_t")])],
+                                ),
+                            ],
+                        ),
+                    },
+                ],
+                None,
+            );
+            self.funcs.push(simple_fn(
+                &go,
+                false,
+                vec!["_sep".to_owned(), "_xs".to_owned()],
+                go_body,
+            ));
+        }
+        fnm
+    }
+
+    fn ensure_rt_fish(&mut self) -> String {
+        let fnm = self.gen_sym("_rt_fish");
+        if self.rt_emitted.borrow_mut().insert(fnm.clone()) {
+            let lin = self.ctors.get_or_register("Lin", 0);
+            let snoc = self.ctors.get_or_register(":<", 2);
+            let body = case_expr(
+                var("_sx"),
+                vec![
+                    mimoid::frontend_ir::FrontendAlt {
+                        tag: lin,
+                        ctor_name: "Lin".to_owned(),
+                        bindings: Vec::new(),
+                        body: var("_ys"),
+                    },
+                    mimoid::frontend_ir::FrontendAlt {
+                        tag: snoc,
+                        ctor_name: ":<".to_owned(),
+                        bindings: vec!["_s".to_owned(), "_x".to_owned()],
+                        body: app(
+                            &fnm,
+                            vec![
+                                var("_s"),
+                                make_con(TAG_CONS, "Cons", vec![var("_x"), var("_ys")]),
+                            ],
+                        ),
+                    },
+                ],
+                None,
+            );
+            self.funcs.push(simple_fn(
+                &fnm,
+                false,
+                vec!["_sx".to_owned(), "_ys".to_owned()],
                 body,
             ));
         }
@@ -6006,11 +6195,13 @@ fn plain_arity(raw: &str) -> Option<usize> {
     Some(match raw {
         "putStrLn" | "putStr" | "sqrt" | "not" | "isSpace" | "isDigit" | "id" | "void"
         | "believe_me" | "weakenNeutral" | "uninhabited" | "absurd" | "absurdity"
-        | "irrelevantEq" | "primIO" | "unsafePerformIO" | "fromPrim" | "fst" | "snd" => 1,
+        | "irrelevantEq" | "primIO" | "unsafePerformIO" | "fromPrim" | "fromList" | "fst"
+        | "snd" => 1,
         "abs" | "negate" | "interpolate" | "delay" | "force" => 1,
-        "the" | "const" | "cong" | "minus" | "showParens" => 2,
+        "the" | "const" | "cong" | "minus" | "showParens" | "intersperse" => 2,
         op if BUILTIN_OPS.contains(&op) => 2,
         "foldl" => 3,
+        "on" => 4,
         _ => return text::arity(raw),
     })
 }
