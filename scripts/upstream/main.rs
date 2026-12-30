@@ -5,6 +5,8 @@ mod discovery;
 mod evidence;
 mod graph;
 mod guest;
+#[allow(dead_code)]
+mod guest_lifecycle;
 mod inventory;
 mod isolation;
 mod ocaml_expect;
