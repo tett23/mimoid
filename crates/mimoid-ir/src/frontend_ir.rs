@@ -1549,6 +1549,37 @@ fn normalize_legacy_performs(
     })
 }
 
+fn lower_frontend_let_spine(
+    expr: &FrontendExpr,
+    builtins: &BTreeMap<String, BuiltinFnInfo>,
+    syms: &mut SymTable,
+) -> Result<CoreExpr, LowerError> {
+    let mut cursor = expr;
+    let mut bindings = Vec::new();
+    while let FrontendExpr::Let {
+        name,
+        value,
+        body,
+        purity,
+    } = cursor
+    {
+        let lowered_value = lower_frontend_expr(value, builtins, syms)?;
+        bindings.push((name.as_str(), lowered_value, *purity));
+        cursor = body;
+    }
+    let mut lowered_body = lower_frontend_expr(cursor, builtins, syms)?;
+    for (name, value, purity) in bindings.into_iter().rev() {
+        let purity = purity.unwrap_or_else(|| infer_expr_purity_with_syms(&value, syms));
+        lowered_body = CoreExpr::Let {
+            name: syms.intern(name),
+            value: Box::new(value),
+            body: Box::new(lowered_body),
+            purity,
+        };
+    }
+    Ok(lowered_body)
+}
+
 pub(crate) fn lower_frontend_expr(
     expr: &FrontendExpr,
     builtins: &BTreeMap<String, BuiltinFnInfo>,
@@ -1570,22 +1601,7 @@ pub(crate) fn lower_frontend_expr(
         FrontendExpr::FloatLit(v) => Ok(CoreExpr::FloatLit(v.to_bits())),
         FrontendExpr::UnitLit => Ok(CoreExpr::UnitLit),
         FrontendExpr::Erased => Ok(CoreExpr::Erased),
-        FrontendExpr::Let {
-            name,
-            value,
-            body,
-            purity,
-        } => {
-            let v = lower_frontend_expr(value, builtins, syms)?;
-            let b = lower_frontend_expr(body, builtins, syms)?;
-            let p = purity.unwrap_or_else(|| infer_expr_purity_with_syms(&v, syms));
-            Ok(CoreExpr::Let {
-                name: syms.intern(name),
-                value: Box::new(v),
-                body: Box::new(b),
-                purity: p,
-            })
-        }
+        FrontendExpr::Let { .. } => lower_frontend_let_spine(expr, builtins, syms),
         FrontendExpr::LetThunk {
             name,
             cycle_mode,

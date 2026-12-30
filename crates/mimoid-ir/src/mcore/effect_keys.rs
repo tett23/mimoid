@@ -161,10 +161,15 @@ pub(super) fn key_expr(
 }
 
 pub(super) fn lower_witnesses(program: &mut CoreProgram) {
-    let keyed = program.funcs.iter().any(|func| contains_keys(&func.body));
+    let features: Vec<_> = program
+        .funcs
+        .iter()
+        .map(|func| scan_features(&func.body))
+        .collect();
+    let keyed = features.iter().any(|feature| feature.keyed);
     let present = keyed
-        || program.funcs.iter().any(|func| {
-            func.param_types.contains(&ValType::EffectWitness) || contains_witness(&func.body)
+        || program.funcs.iter().zip(&features).any(|(func, feature)| {
+            func.param_types.contains(&ValType::EffectWitness) || feature.witness
         });
     if !present {
         return;
@@ -176,14 +181,16 @@ pub(super) fn lower_witnesses(program: &mut CoreProgram) {
             install_witness_equality(program);
         }
     }
-    for func in &mut program.funcs {
+    for (func, feature) in program.funcs.iter_mut().zip(features) {
         let params = &func.params;
         let syms = &mut program.syms;
-        func.body = resolve_expr(
-            std::mem::replace(&mut func.body, CoreExpr::UnitLit),
-            syms,
-            params,
-        );
+        if feature.keyed || feature.witness {
+            func.body = resolve_expr(
+                std::mem::replace(&mut func.body, CoreExpr::UnitLit),
+                syms,
+                params,
+            );
+        }
         for ty in &mut func.param_types {
             if *ty == ValType::EffectWitness {
                 *ty = ValType::HeapPtr;
@@ -293,39 +300,150 @@ fn resolve_expr(expr: CoreExpr, syms: &mut SymTable, params: &[String]) -> CoreE
     }
 }
 
-fn contains_witness(expr: &CoreExpr) -> bool {
-    if matches!(expr, CoreExpr::MakeEffectWitness { .. }) {
-        return true;
-    }
-    let mut found = false;
-    let _ = map_expr_children(expr.clone(), &mut |child| {
-        found |= contains_witness(&child);
-        child
-    });
-    found
+#[derive(Default, Clone, Copy)]
+struct EffectFeatures {
+    witness: bool,
+    keyed: bool,
+    dynamic_perform_key: bool,
 }
 
-fn contains_keys(expr: &CoreExpr) -> bool {
-    if matches!(
-        expr,
-        CoreExpr::Perform {
-            effect_key: Some(_),
-            ..
+enum ScanItem<'a> {
+    Expr(&'a CoreExpr),
+    Arg(&'a EffectKeyArgExpr<CoreExpr>, bool),
+}
+
+/// Scan borrowed nodes iteratively: even a deep unkeyed Let chain stays linear and stack-safe.
+fn scan_features(root: &CoreExpr) -> EffectFeatures {
+    let mut features = EffectFeatures::default();
+    let mut stack = vec![ScanItem::Expr(root)];
+    while let Some(item) = stack.pop() {
+        match item {
+            ScanItem::Arg(arg, perform_key) => match arg {
+                EffectKeyArgExpr::Type { args, .. } | EffectKeyArgExpr::Tuple(args) => {
+                    stack.extend(args.iter().map(|arg| ScanItem::Arg(arg, perform_key)));
+                }
+                EffectKeyArgExpr::RuntimeWitness(value)
+                | EffectKeyArgExpr::FromValue { value, .. } => {
+                    features.dynamic_perform_key |= perform_key;
+                    stack.push(ScanItem::Expr(value));
+                }
+                EffectKeyArgExpr::EvidenceParam(_) => {
+                    features.dynamic_perform_key |= perform_key;
+                }
+                EffectKeyArgExpr::Literal(_) => {}
+            },
+            ScanItem::Expr(expr) => match expr {
+                CoreExpr::MakeEffectWitness { arg } => {
+                    features.witness = true;
+                    stack.push(ScanItem::Arg(arg, false));
+                }
+                CoreExpr::Perform {
+                    effect_key, args, ..
+                } => {
+                    if let Some(key) = effect_key {
+                        features.keyed = true;
+                        stack.extend(key.args.iter().map(|arg| ScanItem::Arg(arg, true)));
+                    }
+                    stack.extend(args.iter().map(ScanItem::Expr));
+                }
+                CoreExpr::Handle {
+                    body,
+                    handlers,
+                    ret,
+                } => {
+                    stack.push(ScanItem::Expr(body));
+                    for handler in handlers {
+                        stack.push(ScanItem::Expr(&handler.body));
+                        if let Some(matcher) = &handler.effect_match {
+                            features.keyed = true;
+                            if let EffectKeyMatchExpr::Exact(key) = matcher {
+                                stack.extend(key.args.iter().map(|arg| ScanItem::Arg(arg, false)));
+                            }
+                        }
+                    }
+                    if let Some((_, body)) = ret {
+                        stack.push(ScanItem::Expr(body));
+                    }
+                }
+                CoreExpr::Let { value, body, .. }
+                | CoreExpr::LetThunk { value, body, .. }
+                | CoreExpr::Join {
+                    body, cont: value, ..
+                }
+                | CoreExpr::While { cond: value, body }
+                | CoreExpr::TryCatch {
+                    body: value,
+                    handler: body,
+                    ..
+                }
+                | CoreExpr::RecordSet {
+                    record: value,
+                    value: body,
+                    ..
+                } => {
+                    stack.push(ScanItem::Expr(value));
+                    stack.push(ScanItem::Expr(body));
+                }
+                CoreExpr::LetRec { bindings, body } => {
+                    stack.extend(
+                        bindings
+                            .iter()
+                            .map(|binding| ScanItem::Expr(&binding.value)),
+                    );
+                    stack.push(ScanItem::Expr(body));
+                }
+                CoreExpr::Force(value)
+                | CoreExpr::Resume(value)
+                | CoreExpr::Throw(value)
+                | CoreExpr::Assume { body: value, .. }
+                | CoreExpr::RecordGet { record: value, .. } => stack.push(ScanItem::Expr(value)),
+                CoreExpr::Prim { args, .. }
+                | CoreExpr::App { args, .. }
+                | CoreExpr::BuiltinCall { args, .. }
+                | CoreExpr::MakeCon { fields: args, .. }
+                | CoreExpr::Closure { captures: args, .. }
+                | CoreExpr::HostCall { args, .. }
+                | CoreExpr::Jump { args, .. } => stack.extend(args.iter().map(ScanItem::Expr)),
+                CoreExpr::CallClosure { closure, args, .. } => {
+                    stack.push(ScanItem::Expr(closure));
+                    stack.extend(args.iter().map(ScanItem::Expr));
+                }
+                CoreExpr::If {
+                    cond,
+                    then_br,
+                    else_br,
+                } => {
+                    stack.push(ScanItem::Expr(cond));
+                    stack.push(ScanItem::Expr(then_br));
+                    stack.push(ScanItem::Expr(else_br));
+                }
+                CoreExpr::Case {
+                    scrutinee,
+                    alts,
+                    default,
+                } => {
+                    stack.push(ScanItem::Expr(scrutinee));
+                    stack.extend(alts.iter().map(|alt| ScanItem::Expr(&alt.body)));
+                    if let Some(default) = default {
+                        stack.push(ScanItem::Expr(default));
+                    }
+                }
+                CoreExpr::RecordMake { fields } => {
+                    stack.extend(fields.iter().map(|(_, value)| ScanItem::Expr(value)));
+                }
+                CoreExpr::Var(_)
+                | CoreExpr::IntLit(_)
+                | CoreExpr::BoolLit(_)
+                | CoreExpr::StrLit(_)
+                | CoreExpr::HostOpaqueLit { .. }
+                | CoreExpr::BigIntLit { .. }
+                | CoreExpr::FloatLit(_)
+                | CoreExpr::UnitLit
+                | CoreExpr::Erased => {}
+            },
         }
-    ) {
-        return true;
     }
-    if let CoreExpr::Handle { handlers, .. } = expr
-        && handlers.iter().any(|h| h.effect_match.is_some())
-    {
-        return true;
-    }
-    let mut found = false;
-    let _ = map_expr_children(expr.clone(), &mut |child| {
-        found |= contains_keys(&child);
-        child
-    });
-    found
+    features
 }
 
 const EQ_WITNESS_FN: &str = "__effect_witness_equal";
@@ -555,20 +673,7 @@ fn static_arg(arg: &EffectKeyArgExpr<CoreExpr>) -> bool {
 }
 
 pub(super) fn contains_dynamic_effect_key(expr: &CoreExpr) -> bool {
-    if let CoreExpr::Perform {
-        effect_key: Some(key),
-        ..
-    } = expr
-        && key.args.iter().any(|arg| !static_arg(arg))
-    {
-        return true;
-    }
-    let mut found = false;
-    let _ = map_expr_children(expr.clone(), &mut |child| {
-        found |= contains_dynamic_effect_key(&child);
-        child
-    });
-    found
+    scan_features(expr).dynamic_perform_key
 }
 
 pub(super) fn collect_key_free_vars(key: &EffectKeyExpr<CoreExpr>, out: &mut BTreeSet<SymId>) {
@@ -597,5 +702,45 @@ fn collect_arg_free_vars(arg: &EffectKeyArgExpr<CoreExpr>, out: &mut BTreeSet<Sy
             collect_free_vars(value, out);
         }
         EffectKeyArgExpr::EvidenceParam(_) | EffectKeyArgExpr::Literal(_) => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mcore::Purity;
+
+    #[test]
+    fn feature_scan_handles_deep_let_without_cloning() {
+        let mut syms = SymTable::new();
+        let name = syms.intern("deep");
+        let mut expr = CoreExpr::Perform {
+            eff: Some(syms.intern("Ask")),
+            op: syms.intern("ask"),
+            args: vec![],
+            effect_key: Some(EffectKeyExpr {
+                effect: "Ask".into(),
+                args: vec![EffectKeyArgExpr::RuntimeWitness(Box::new(CoreExpr::Var(
+                    name,
+                )))],
+            }),
+        };
+        for _ in 0..3_500 {
+            expr = CoreExpr::Let {
+                name,
+                value: Box::new(CoreExpr::IntLit(0)),
+                body: Box::new(expr),
+                purity: Purity::TotalPure,
+            };
+        }
+        let features = scan_features(&expr);
+        assert!(features.keyed);
+        assert!(features.dynamic_perform_key);
+        assert!(!features.witness);
+
+        // Avoid recursive Drop from obscuring whether the scan used a bounded stack.
+        while let CoreExpr::Let { body, .. } = expr {
+            expr = *body;
+        }
     }
 }
