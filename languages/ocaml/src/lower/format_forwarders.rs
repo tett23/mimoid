@@ -90,8 +90,10 @@ impl LowerCtx {
         )]);
         let scope = BTreeSet::from([marker.clone()]);
         let saved_mod_vars = self.local_mod_vars.clone();
+        let saved_packages = self.local_packages.clone();
         let lowered = self.lower_simple_expr(continuation, &env, &scope);
         self.local_mod_vars = saved_mod_vars;
+        self.local_packages = saved_packages;
         let lowered = lowered?;
         let mut free = BTreeSet::new();
         collect_free_vars(&lowered.expr, &BTreeSet::new(), &mut free);

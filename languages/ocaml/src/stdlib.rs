@@ -43,7 +43,24 @@ let pp_print_char ppf c = pp_print_string ppf (String.make 1 c)
 let pp_print_bool ppf b = pp_print_string ppf (if b then "true" else "false")
 let pp_print_newline ppf () = pp_print_string ppf "\n"
 let pp_print_space ppf () = pp_print_string ppf " "
+let pp_print_break ppf nspaces _offset =
+  if nspaces > 0 then pp_print_string ppf (String.make nspaces ' ')
+let pp_print_cut ppf () = pp_print_break ppf 0 0
 let pp_force_newline ppf () = pp_print_string ppf "\n"
+
+let pp_open_box _ppf _d = ()
+let pp_open_hbox _ppf () = ()
+let pp_open_vbox _ppf _d = ()
+let pp_open_hvbox _ppf _d = ()
+let pp_open_hovbox _ppf _d = ()
+let pp_close_box _ppf () = ()
+
+let open_box d = pp_open_box std_formatter d
+let open_hbox () = pp_open_hbox std_formatter ()
+let open_vbox d = pp_open_vbox std_formatter d
+let open_hvbox d = pp_open_hvbox std_formatter d
+let open_hovbox d = pp_open_hovbox std_formatter d
+let close_box () = pp_close_box std_formatter ()
 
 let pp_print_list ?(pp_sep = fun _ () -> ()) pp_v ppf xs =
   let rec go xs =

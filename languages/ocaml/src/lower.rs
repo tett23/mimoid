@@ -1612,6 +1612,8 @@ struct PatParam {
     /// The type of the parameter, and those of the names of the pattern.
     ty: LabelType,
     types: Vars,
+    /// Original pattern node when it binds a first-class module parameter.
+    package: Option<Rc<CstNode>>,
 }
 
 /// What runs when no case matches (ADR 0308).
@@ -1871,6 +1873,7 @@ struct LocalFnHead {
     env: BTreeMap<String, Binding>,
     scope: BTreeSet<String>,
     mod_vars: BTreeMap<String, String>,
+    packages: BTreeMap<String, packages::Package>,
 }
 
 #[derive(Debug, Clone)]
@@ -2010,7 +2013,7 @@ struct LowerCtx {
     local_open_base: Option<usize>,
     /// First-class module bindings `(module A)` -> runtime ID variable name (ADR 0114).
     local_mod_vars: BTreeMap<String, String>,
-    package_signatures: BTreeMap<(ModulePath, String), Option<Vec<packages::Slot>>>,
+    package_signatures: BTreeMap<(ModulePath, String), Option<packages::PackageSig>>,
     local_packages: BTreeMap<String, packages::Package>,
     /// Top-level string / `format_of_string` constants: symbol -> literal value (ADR 0114).
     const_strs: BTreeMap<String, String>,
@@ -3764,6 +3767,7 @@ impl LowerCtx {
         alone: bool,
     ) -> Result<(), String> {
         let saved_mod_vars = self.local_mod_vars.clone();
+        let saved_packages = self.local_packages.clone();
         let mut env = BTreeMap::new();
         let mut scope = BTreeSet::new();
         let (mut pnames, pat_params) = match sb.child_rule("FunParams") {
@@ -3788,6 +3792,7 @@ impl LowerCtx {
                     .map(TypedExpr::scalar)
             });
             self.local_mod_vars = saved_mod_vars;
+            self.local_packages = saved_packages;
             self.funcs.push(simple_fn(sym, true, pnames, body?.expr));
             return Ok(());
         }
@@ -3795,6 +3800,8 @@ impl LowerCtx {
             .child_rule("FunBody")
             .and_then(|fb| fb.child_rule("SeqExpr"))
         else {
+            self.local_mod_vars = saved_mod_vars;
+            self.local_packages = saved_packages;
             return Err(unsupported_declaration(b));
         };
         let declared = self.read_labels(&env, |r| r.declared(b));
@@ -3803,6 +3810,7 @@ impl LowerCtx {
             s.use_declared(se, &declared, res, e2, s2)
         });
         self.local_mod_vars = saved_mod_vars;
+        self.local_packages = saved_packages;
         let res = res?;
         self.fn_ret_float.insert(sym.clone(), res.is_float);
         self.funcs.push(simple_fn(sym, true, pnames, res.expr));
@@ -5287,6 +5295,7 @@ impl LowerCtx {
             && let Some(fb) = oe.child_rule("FunBody")
         {
             let saved_mod_vars = self.local_mod_vars.clone();
+            let saved_packages = self.local_packages.clone();
             let mut env2 = env.clone();
             let mut scope2 = scope.clone();
             let (mut pvars, pat_params) = if let Some(fp) = oe.child_rule("FunParams") {
@@ -5315,6 +5324,7 @@ impl LowerCtx {
                 Ok(unit())
             };
             self.local_mod_vars = saved_mod_vars;
+            self.local_packages = saved_packages;
             let body_e = body_res?;
             return Ok(TypedExpr::scalar(self.lift_closure(pvars, body_e, scope)));
         }
@@ -5454,6 +5464,7 @@ impl LowerCtx {
         let mut body_scope = scope.clone();
         body_scope.insert(param.clone());
         let saved_mod_vars = self.local_mod_vars.clone();
+        let saved_packages = self.local_packages.clone();
         let (param_ty, result_ty) = match &plan.args[1] {
             LabelType::Fn(params, result) => (params.first().map(|(_, ty)| ty), result.as_ref()),
             _ => (None, &LabelType::Unknown),
@@ -5463,6 +5474,7 @@ impl LowerCtx {
             .lower_seq_expr(body, &inside, &body_scope)
             .and_then(|value| self.use_value(body, result_ty, value, &inside, &body_scope));
         self.local_mod_vars = saved_mod_vars;
+        self.local_packages = saved_packages;
         let continuation = self.lift_closure(vec![param], lowered?.expr, scope);
         self.call_with_plan(
             &plan,
@@ -5782,6 +5794,7 @@ impl LowerCtx {
             };
             for (raw, sb, _, _) in &group {
                 let saved_mod_vars = self.local_mod_vars.clone();
+                let saved_packages = self.local_packages.clone();
                 let mut head = LocalFnHead {
                     env: rhs_env.clone(),
                     scope: rhs_scope.clone(),
@@ -5803,12 +5816,14 @@ impl LowerCtx {
                     head.match_arg = Some(av);
                 }
                 head.mod_vars = self.local_mod_vars.clone();
+                head.packages = self.local_packages.clone();
                 let first_inner = self.funcs.len();
                 let etas = self.eta_cache.clone();
                 let body = self.lower_local_fn_body(sb, &head)?;
                 let inner_funcs = self.funcs.split_off(first_inner);
                 let etas = std::mem::replace(&mut self.eta_cache, etas);
                 self.local_mod_vars = saved_mod_vars;
+                self.local_packages = saved_packages;
                 let bound: BTreeSet<String> = head.pvars.iter().cloned().collect();
                 let mut fvs = BTreeSet::new();
                 collect_free_vars(&body, &bound, &mut fvs);
@@ -5847,8 +5862,11 @@ impl LowerCtx {
                 let body = if relower {
                     let saved_mod_vars =
                         std::mem::replace(&mut self.local_mod_vars, head.mod_vars.clone());
+                    let saved_packages =
+                        std::mem::replace(&mut self.local_packages, head.packages.clone());
                     let body = self.lower_local_fn_body(sb, &head);
                     self.local_mod_vars = saved_mod_vars;
+                    self.local_packages = saved_packages;
                     body?
                 } else {
                     first_body
@@ -5985,6 +6003,7 @@ impl LowerCtx {
                         sub.local_mod_vars.insert(k.clone(), v.clone());
                     }
                 }
+                sub.note_bound_package(pat_n, p_env);
                 let res = sub
                     .lower_pat_let_chain(rest, body_seq, &env2, p_scope)
                     .map(|t| t.expr)
@@ -7288,6 +7307,11 @@ impl LowerCtx {
                     fail,
                     ty: info.ty,
                     types: info.vars,
+                    package: spp
+                        .child_rule("Pattern")
+                        .or_else(|| spp.child_rule("SimplePattern"))
+                        .cloned()
+                        .map(Rc::new),
                 });
             } else {
                 let name = direct_var.unwrap_or_else(|| param_name(spp));
@@ -7304,12 +7328,23 @@ impl LowerCtx {
                         fail: unit(),
                         ty: info.ty,
                         types: info.vars,
+                        package: spp
+                            .child_rule("Pattern")
+                            .or_else(|| spp.child_rule("SimplePattern"))
+                            .cloned()
+                            .map(Rc::new),
                     });
                     continue;
                 }
                 self.note_local(&pv, info.vars.get(&name));
                 if name.starts_with(|c: char| c.is_ascii_uppercase()) {
                     self.local_mod_vars.insert(name.clone(), pv.clone());
+                }
+                if let Some(node) = spp
+                    .child_rule("Pattern")
+                    .or_else(|| spp.child_rule("SimplePattern"))
+                {
+                    self.note_pattern_package(node, &name, &pv);
                 }
                 env.insert(
                     name,
@@ -7378,6 +7413,7 @@ impl LowerCtx {
             fail,
             ty,
             types,
+            package,
         } = pats[0].clone();
         if let Some(default) = default {
             let value = self.lower_seq_expr(&default, env, scope)?;
@@ -7429,6 +7465,9 @@ impl LowerCtx {
                     if k.starts_with(|c: char| c.is_ascii_uppercase()) {
                         sub.local_mod_vars.insert(k.clone(), v.clone());
                     }
+                }
+                if let Some(node) = package.as_deref() {
+                    sub.note_bound_package(node, p_env);
                 }
                 let b = build_opt.take().expect("param pattern arm called once");
                 let res = sub

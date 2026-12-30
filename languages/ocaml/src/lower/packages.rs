@@ -9,6 +9,12 @@ pub(super) struct Slot {
 }
 
 #[derive(Clone)]
+pub(super) struct PackageSig {
+    slots: Vec<Slot>,
+    has_type_decls: bool,
+}
+
+#[derive(Clone)]
 pub(super) struct Package {
     binding: String,
     slots: Vec<Slot>,
@@ -23,20 +29,32 @@ impl LowerCtx {
             .child_rule("ModuleType")
             .and_then(|ty| ty.child_rule("ModuleTypeWith"))
             .and_then(|ty| ty.child_rule("Signature"));
-        let slots = signature.and_then(|signature| {
-            signature
-                .child_rules("SignatureElement")
-                .iter()
-                .filter(|elt| elt.child_rule("SemiSemi").is_none())
-                .map(|elt| {
-                    let val = elt
-                        .child_rule("SignatureItem")?
-                        .child_rule("ValueDescription")?;
-                    let name = clean_val_ident(val.child_rule("ValIdent")?);
-                    let ty = self.type_at(val.child_rule("PossiblyPolyType")?, &BTreeMap::new());
-                    matches!(&ty, LabelType::Fn(..)).then_some(Slot { name, ty })
-                })
-                .collect::<Option<Vec<_>>>()
+        let sig = signature.and_then(|signature| {
+            let mut slots = Vec::new();
+            let mut has_type_decls = false;
+            for elt in signature.child_rules("SignatureElement") {
+                if elt.child_rule("SemiSemi").is_some() {
+                    continue;
+                }
+                let item = elt.child_rule("SignatureItem")?;
+                if item.child_rule("TypeDecls").is_some()
+                    || item.child_rule("TypeSubstDecls").is_some()
+                {
+                    has_type_decls = true;
+                    continue;
+                }
+                let val = item.child_rule("ValueDescription")?;
+                let name = clean_val_ident(val.child_rule("ValIdent")?);
+                let ty = self.type_at(val.child_rule("PossiblyPolyType")?, &BTreeMap::new());
+                if !matches!(&ty, LabelType::Fn(..)) {
+                    return None;
+                }
+                slots.push(Slot { name, ty });
+            }
+            Some(PackageSig {
+                slots,
+                has_type_decls,
+            })
         });
         // Remember unsupported definitions too, so they shadow an outer signature.
         self.package_signatures.insert(
@@ -44,15 +62,17 @@ impl LowerCtx {
                 self.module_path.clone(),
                 name.collect_text().trim().to_owned(),
             ),
-            slots,
+            sig,
         );
     }
 
-    fn package_slots(&self, annotation: Option<&CstNode>) -> Option<&[Slot]> {
-        let name = annotation?
-            .child_rule("ModuleTypeWith")?
-            .child_rule("MtyLongident")?
-            .collect_text();
+    fn package_slots(
+        &self,
+        annotation: Option<&CstNode>,
+        allow_type_decls: bool,
+    ) -> Option<&[Slot]> {
+        let (ident, has_with) = base_module_type(annotation?)?;
+        let name = ident.collect_text();
         let path: Vec<String> = name.split('.').map(|part| part.trim().to_owned()).collect();
         let (name, qual) = path.split_last()?;
         let modules = if qual.is_empty() {
@@ -63,10 +83,56 @@ impl LowerCtx {
         } else {
             self.modules_named(qual)
         };
-        modules
+        let sig = modules
             .iter()
             .find_map(|module| self.package_signatures.get(&(module.clone(), name.clone())))?
-            .as_deref()
+            .as_ref()?;
+        if sig.has_type_decls && !allow_type_decls && !has_with {
+            return None;
+        }
+        Some(&sig.slots)
+    }
+
+    pub(super) fn note_pattern_package(&mut self, node: &CstNode, name: &str, binding: &str) {
+        let Some((mod_name, annotation)) = module_pattern_annotation(node) else {
+            return;
+        };
+        if mod_name != name {
+            return;
+        }
+        if let Some(slots) = self.package_slots(annotation, true) {
+            let slots = slots.to_vec();
+            self.local_packages.insert(
+                mod_name,
+                Package {
+                    binding: binding.to_owned(),
+                    slots,
+                },
+            );
+        } else {
+            self.local_packages.remove(&mod_name);
+        }
+    }
+
+    pub(super) fn note_bound_package(&mut self, node: &CstNode, p_env: &BTreeMap<String, String>) {
+        let Some((mod_name, annotation)) = module_pattern_annotation(node) else {
+            return;
+        };
+        let Some(binding) = p_env.get(&mod_name) else {
+            return;
+        };
+        if let Some(slots) = self.package_slots(annotation, true) {
+            let slots = slots.to_vec();
+            self.local_packages.insert(
+                mod_name,
+                Package {
+                    binding: binding.clone(),
+                    slots,
+                },
+            );
+        } else {
+            self.local_packages.remove(&mod_name);
+        }
     }
 
     pub(super) fn lower_pack(
@@ -82,7 +148,7 @@ impl LowerCtx {
             return Err(unsupported_declaration(atom));
         };
         let slots = self
-            .package_slots(atom.child_rule("ModuleType"))
+            .package_slots(atom.child_rule("ModuleType"), false)
             .ok_or_else(|| unsupported_declaration(atom))?
             .to_vec();
         let values = slots
@@ -135,7 +201,7 @@ impl LowerCtx {
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
         let slots = self
-            .package_slots(unpack.child_rule("ModuleType"))
+            .package_slots(unpack.child_rule("ModuleType"), false)
             .ok_or_else(|| unsupported_declaration(node))?
             .to_vec();
         let value = unpack
@@ -205,4 +271,34 @@ pub(super) fn unpack_expression(binding: &CstNode) -> Option<&CstNode> {
         && parens.child_rule("ColonGt").is_none()
         && parens.child_rules("ModuleType").len() == 1)
         .then_some(parens)
+}
+
+pub(super) fn base_module_type(mut ty: &CstNode) -> Option<(&CstNode, bool)> {
+    let mut has_with = false;
+    loop {
+        if let Some(inner) = ty.child_rule("ModuleType") {
+            ty = inner;
+        } else if let Some(with) = ty.child_rule("ModuleTypeWith") {
+            has_with = has_with || with.has_token("with");
+            ty = with;
+        } else {
+            return ty.child_rule("MtyLongident").map(|id| (id, has_with));
+        }
+    }
+}
+
+pub(super) fn module_pattern_annotation(node: &CstNode) -> Option<(String, Option<&CstNode>)> {
+    let mut cur = node;
+    while cur.kind != "SimplePattern" {
+        cur = only_rule(cur)?;
+    }
+    if !cur.has_token("module") {
+        return None;
+    }
+    let name = cur
+        .child_rule("ModuleName")?
+        .collect_text()
+        .trim()
+        .to_owned();
+    Some((name, cur.child_rule("ModuleType")))
 }
