@@ -22,6 +22,8 @@ const EFF_OF_OP_PREFIX: &str = "%eff:";
 const EFFECT_DECL_PREFIX: &str = "%effect:";
 const EFF_ACTIVE_PREFIX: &str = "%mask_active:";
 const EFF_MASKED_PREFIX: &str = "%mask_masked:";
+const EFF_SHALLOW_CUTOFF_PREFIX: &str = "%mask_shallow_cutoff:";
+const EFF_SHALLOW_OVERRIDE_PREFIX: &str = "%mask_shallow_override:";
 const FIRST_UNMASKED_FN: &str = "__koka_mask_first_unmasked";
 const CONTAINS_FN: &str = "__koka_mask_contains";
 const MARKER_LABEL: &str = "std__core__hnd__marker";
@@ -40,6 +42,14 @@ pub(super) fn eff_active_op(eff_id: &str) -> String {
 
 pub(super) fn eff_masked_op(eff_id: &str) -> String {
     format!("{EFF_MASKED_PREFIX}{eff_id}")
+}
+
+pub(super) fn eff_shallow_cutoff_op(eff_id: &str) -> String {
+    format!("{EFF_SHALLOW_CUTOFF_PREFIX}{eff_id}")
+}
+
+pub(super) fn eff_shallow_override_op(eff_id: &str) -> String {
+    format!("{EFF_SHALLOW_OVERRIDE_PREFIX}{eff_id}")
 }
 
 fn mask_nil_ctor() -> (String, u32) {
@@ -290,14 +300,17 @@ pub(super) fn apply_exn_mask(expr: &mut FrontendExpr, fresh: &mut Fresh) {
 }
 
 /// Rewrite ordinary `Handle` and `Perform` nodes for effects in `user_masked` (ADR 0414).
+/// Records `(shallow_closure_func, eff_id)` pairs for `CaptureCont` handlers so
+/// `rcontext.resume-shallow` retargets captured marker lookups to the resuming handler.
 pub(super) fn apply_effect_mask(
     expr: &mut FrontendExpr,
     op_to_eff: &BTreeMap<String, String>,
     user_masked: &BTreeSet<String>,
     fresh: &mut Fresh,
+    shallow_patches: &mut Vec<(String, String)>,
 ) {
     for c in children_mut(expr) {
-        apply_effect_mask(c, op_to_eff, user_masked, fresh);
+        apply_effect_mask(c, op_to_eff, user_masked, fresh, shallow_patches);
     }
     match expr {
         FrontendExpr::Perform {
@@ -366,11 +379,32 @@ pub(super) fn apply_effect_mask(
                 {
                     h.effect_match =
                         Some(EffectKeyMatchExpr::Exact(marker_key_expr(eff_id, var(m))));
+                    if h.kind == HandlerKind::CaptureCont {
+                        attach_shallow_marker(&mut h.body, eff_id, m, shallow_patches);
+                    }
                 }
             }
             let mut inner_body = std::mem::replace(body.as_mut(), unit());
             for eff_id in matched_effs.iter().rev() {
                 let (m, outer) = &markers[eff_id];
+                let c_cell = fresh.fresh("_eff_c_cell");
+                let o_cell = fresh.fresh("_eff_o_cell");
+                let active_body = let_in(
+                    &c_cell,
+                    perform(None, eff_shallow_cutoff_op(eff_id), Vec::new()),
+                    let_in(
+                        &o_cell,
+                        perform(None, eff_shallow_override_op(eff_id), Vec::new()),
+                        if_else(
+                            prim(
+                                PrimOp::Le,
+                                vec![var(m), prim(PrimOp::RefGet, vec![var(&c_cell)])],
+                            ),
+                            prim(PrimOp::RefGet, vec![var(&o_cell)]),
+                            mask_cons(var(m), var(outer)),
+                        ),
+                    ),
+                );
                 inner_body = handle_expr(
                     inner_body,
                     vec![FrontendHandler {
@@ -378,7 +412,7 @@ pub(super) fn apply_effect_mask(
                         effect_match: None,
                         params: Vec::new(),
                         kind: HandlerKind::TailResumptive,
-                        body: resume_expr(mask_cons(var(m), var(outer))),
+                        body: resume_expr(active_body),
                     }],
                     None,
                 );
@@ -492,12 +526,133 @@ pub(super) fn helper_funcs() -> Vec<FrontendFunc> {
     vec![contains, first]
 }
 
-/// Wrap `body` with root `ACTIVE` and `MASKED` handlers returning empty lists for all masked effects.
+fn attach_shallow_marker(
+    expr: &mut FrontendExpr,
+    eff_id: &str,
+    marker: &str,
+    shallow_patches: &mut Vec<(String, String)>,
+) {
+    if let FrontendExpr::MakeCon {
+        ctor_name, fields, ..
+    } = expr
+        && (ctor_name.ends_with("@ResumeContext") || ctor_name.ends_with("_atResumeContext"))
+        && fields.len() == 3
+        && let FrontendExpr::Closure { func, captures } = &mut fields[1]
+    {
+        captures.push(var(marker));
+        shallow_patches.push((func.clone(), eff_id.to_owned()));
+        return;
+    }
+    for c in children_mut(expr) {
+        attach_shallow_marker(c, eff_id, marker, shallow_patches);
+    }
+}
+
+fn wrap_raw_ctx_shallow_call(
+    expr: &mut FrontendExpr,
+    eff_id: &str,
+    m_param: &str,
+    fresh: &mut Fresh,
+) -> bool {
+    if let FrontendExpr::Case { alts, .. } = expr
+        && let Some(alt) = alts.iter_mut().find(|a| a.ctor_name == "__EffRawCtx")
+    {
+        let orig = std::mem::replace(&mut alt.body, unit());
+        let cur = fresh.fresh("_sh_cur");
+        let c_cell = fresh.fresh("_sh_c_cell");
+        let o_cell = fresh.fresh("_sh_o_cell");
+        let prev_c = fresh.fresh("_sh_prev_c");
+        let prev_o = fresh.fresh("_sh_prev_o");
+        let next_c = fresh.fresh("_sh_next_c");
+        let res = fresh.fresh("_sh_res");
+        let ex = fresh.fresh("_sh_ex");
+        let s1 = fresh.fresh("_sh_s1");
+        let s2 = fresh.fresh("_sh_s2");
+        let restore = |body: FrontendExpr, s1: &str, s2: &str| {
+            let_in(
+                s1,
+                prim(PrimOp::RefSet, vec![var(&c_cell), var(&prev_c)]),
+                let_in(
+                    s2,
+                    prim(PrimOp::RefSet, vec![var(&o_cell), var(&prev_o)]),
+                    body,
+                ),
+            )
+        };
+        let ok_body = let_in(&res, orig, restore(var(&res), &s1, &s2));
+        let err_s1 = fresh.fresh("_sh_es1");
+        let err_s2 = fresh.fresh("_sh_es2");
+        let err_body = restore(throw_expr(var(&ex)), &err_s1, &err_s2);
+        let guarded = try_catch(ok_body, &ex, err_body);
+        let s3 = fresh.fresh("_sh_s3");
+        let s4 = fresh.fresh("_sh_s4");
+        let set_cells = let_in(
+            &next_c,
+            if_else(
+                prim(PrimOp::Gt, vec![var(m_param), var(&prev_c)]),
+                var(m_param),
+                var(&prev_c),
+            ),
+            let_in(
+                &s3,
+                prim(PrimOp::RefSet, vec![var(&c_cell), var(&next_c)]),
+                let_in(
+                    &s4,
+                    prim(PrimOp::RefSet, vec![var(&o_cell), var(&cur)]),
+                    guarded,
+                ),
+            ),
+        );
+        alt.body = let_in(
+            &cur,
+            perform(None, eff_active_op(eff_id), Vec::new()),
+            let_in(
+                &c_cell,
+                perform(None, eff_shallow_cutoff_op(eff_id), Vec::new()),
+                let_in(
+                    &o_cell,
+                    perform(None, eff_shallow_override_op(eff_id), Vec::new()),
+                    let_in(
+                        &prev_c,
+                        prim(PrimOp::RefGet, vec![var(&c_cell)]),
+                        let_in(&prev_o, prim(PrimOp::RefGet, vec![var(&o_cell)]), set_cells),
+                    ),
+                ),
+            ),
+        );
+        return true;
+    }
+    for c in children_mut(expr) {
+        if wrap_raw_ctx_shallow_call(c, eff_id, m_param, fresh) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Patch lifted `rcontext.resume-shallow` closures for masked effects so resumed continuations
+/// route their captured marker lookups to the resuming handler (ADR 0414 + ADR 0464).
+pub(super) fn patch_shallow_resumes(func: &mut FrontendFunc, eff_id: &str, fresh: &mut Fresh) {
+    let m_param = fresh.fresh("_shallow_m");
+    let insert_at = func.params.len().saturating_sub(1);
+    func.params.insert(insert_at, m_param.clone());
+    if !func.param_types.is_empty() {
+        func.param_types.insert(
+            insert_at.min(func.param_types.len()),
+            FrontendValType::Unknown,
+        );
+    }
+    wrap_raw_ctx_shallow_call(&mut func.body, eff_id, &m_param, fresh);
+}
+
+/// Wrap `body` with root `ACTIVE`, `MASKED`, and shallow-override handlers for all masked effects.
 pub(super) fn wrap_entry_masks(
     mut body: FrontendExpr,
     masked_effects: &BTreeSet<String>,
 ) -> FrontendExpr {
-    for eff_id in masked_effects.iter().rev() {
+    for (idx, eff_id) in masked_effects.iter().rev().enumerate() {
+        let c_cell = format!("_mask_shallow_cutoff_cell_{idx}");
+        let o_cell = format!("_mask_shallow_override_cell_{idx}");
         body = handle_expr(
             body,
             vec![
@@ -515,9 +670,25 @@ pub(super) fn wrap_entry_masks(
                     kind: HandlerKind::TailResumptive,
                     body: resume_expr(mask_nil()),
                 },
+                FrontendHandler {
+                    op: eff_shallow_cutoff_op(eff_id),
+                    effect_match: None,
+                    params: Vec::new(),
+                    kind: HandlerKind::TailResumptive,
+                    body: resume_expr(var(&c_cell)),
+                },
+                FrontendHandler {
+                    op: eff_shallow_override_op(eff_id),
+                    effect_match: None,
+                    params: Vec::new(),
+                    kind: HandlerKind::TailResumptive,
+                    body: resume_expr(var(&o_cell)),
+                },
             ],
             None,
         );
+        body = let_in(&o_cell, prim(PrimOp::RefNew, vec![mask_nil()]), body);
+        body = let_in(&c_cell, prim(PrimOp::RefNew, vec![int(0)]), body);
     }
     body
 }

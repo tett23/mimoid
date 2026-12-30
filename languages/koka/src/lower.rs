@@ -5014,12 +5014,34 @@ pub fn compile_library(
             mask::collect_effect_ops(&m.cst, &m.path, &mut op_to_eff);
         }
         let mut mask_fresh = Fresh::with_prefix("_effmask");
+        let mut shallow_patches = Vec::new();
         for f in mods
             .iter_mut()
             .flat_map(|m| m.funcs.iter_mut())
             .chain(states.values_mut().flat_map(|st| st.ctx.funcs.iter_mut()))
         {
-            mask::apply_effect_mask(&mut f.body, &op_to_eff, &user_masked, &mut mask_fresh);
+            mask::apply_effect_mask(
+                &mut f.body,
+                &op_to_eff,
+                &user_masked,
+                &mut mask_fresh,
+                &mut shallow_patches,
+            );
+        }
+        if !shallow_patches.is_empty() {
+            let mut by_func: BTreeMap<String, String> = BTreeMap::new();
+            for (func, eff_id) in shallow_patches {
+                by_func.insert(func, eff_id);
+            }
+            for f in mods
+                .iter_mut()
+                .flat_map(|m| m.funcs.iter_mut())
+                .chain(states.values_mut().flat_map(|st| st.ctx.funcs.iter_mut()))
+            {
+                if let Some(eff_id) = by_func.get(&f.name) {
+                    mask::patch_shallow_resumes(f, eff_id, &mut mask_fresh);
+                }
+            }
         }
     }
     if !masked_effects.is_empty()

@@ -124,3 +124,48 @@ fun main()
         "inner 1\nouter 2\n1009\ninner-fin\nouter-fin\n77\nsh-consumed:raw continuation already consumed\nre-consumed:raw continuation already consumed\n-2\n-3\n",
     );
 }
+
+#[test]
+fn adr0464_i1_resume_shallow_retargets_masked_effect_across_generations() {
+    assert_prints(
+        r#"effect other
+  fun get-other() : int
+
+effect await-op
+  ctl step(label : string) : int
+
+fun run-gen(cb : ref<global, maybe<int -> <other,console,exn> ()>>, action : () -> <await-op,other,console,exn> ()) : <other,console,exn> ()
+  with fun get-other() 99
+  with raw ctl step(label)
+    println("handle " ++ label)
+    mask<other>
+      println("other=" ++ get-other().show)
+      cb := Just(fn(v) run-gen(cb, fn() rcontext.resume-shallow(v)))
+    ()
+  action()
+
+fun main()
+  with fun get-other() 1
+  with fun step(_) -1
+  val cb : ref<global, maybe<int -> <other,console,exn> ()>> = ref(Nothing)
+  // Using `mask<await-op>` activates dynamic marker keying on `run-gen`'s `CaptureCont` handler.
+  val _ = mask<await-op> { 0 }
+  run-gen(cb, fn()
+    finally(fn() println("fin"), fn()
+      val a = step("1")
+      println("a=" ++ a.show)
+      val b = step("2")
+      println("b=" ++ b.show)
+    )
+  )
+  match !cb
+    Just(f) -> f(10)
+    Nothing -> ()
+  match !cb
+    Just(f) -> f(20)
+    Nothing -> ()
+  println("done")
+"#,
+        "handle 1\nother=1\na=10\nhandle 2\nother=1\nb=20\nfin\ndone\n",
+    );
+}
