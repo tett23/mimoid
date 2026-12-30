@@ -2,6 +2,7 @@ use super::*;
 
 pub(super) const TAG_EFF_DONE: u32 = 0x4546_444E;
 pub(super) const TAG_EFF_YIELD: u32 = 0x4546_594C;
+pub const TAG_EFF_RAW_CTX: u32 = 0x4552_4358;
 pub(super) const TAG_EFF_ARGS: u32 = 0x4546_4152;
 pub const TAG_EVIDENCE_VEC: u32 = 0x4556_5643;
 
@@ -1208,6 +1209,21 @@ pub(super) fn analyze_program_effects(
             );
             for wrapper in wrappers {
                 changed |= captured_ops[wrapper.as_usize()].union_with(&next_ops);
+            }
+            if let CoreExpr::Handle { handlers, .. } = handle {
+                for h in handlers
+                    .iter()
+                    .filter(|h| h.kind == HandlerKind::CaptureCont)
+                {
+                    if let Some(op_id) = sets.op_syms.get(program.syms.resolve(h.op)) {
+                        for wrapper in wrappers {
+                            if !captured_ops[wrapper.as_usize()].contains(op_id.as_usize()) {
+                                captured_ops[wrapper.as_usize()].insert(op_id.as_usize());
+                                changed = true;
+                            }
+                        }
+                    }
+                }
             }
         }
         if !changed {
@@ -6172,6 +6188,14 @@ pub(super) fn ensure_eff_runtime_helpers(
     insert_internal_ctor(
         syms,
         ctors,
+        "__EffRawCtx",
+        TAG_EFF_RAW_CTX,
+        &["deep", "shallow"],
+        &[ValType::Unknown, ValType::Unknown],
+    );
+    insert_internal_ctor(
+        syms,
+        ctors,
         "__EffYield",
         TAG_EFF_YIELD,
         if keyed_layout {
@@ -7612,13 +7636,19 @@ pub(super) fn lower_handle_on_bounce(
             && let Some((&resumption, operation_params)) = params.split_last()
         {
             params = operation_params;
+            let eff_raw_ctx = syms.intern("__EffRawCtx");
             h_body = CoreExpr::Let {
                 name: resumption,
-                value: Box::new(
-                    rehandle
-                        .clone()
-                        .expect("raw clause captures the dispatcher"),
-                ),
+                value: Box::new(CoreExpr::MakeCon {
+                    tag: TAG_EFF_RAW_CTX,
+                    ctor_name: eff_raw_ctx,
+                    fields: vec![
+                        rehandle
+                            .clone()
+                            .expect("raw clause captures the dispatcher"),
+                        CoreExpr::Var(k_var),
+                    ],
+                }),
                 body: Box::new(h_body),
                 purity: Purity::TotalPure,
             };

@@ -724,13 +724,30 @@ impl LowerCtx {
         try_catch(body, x, received)
     }
 
-    /// Build the `(resume, finalize)` closure pair for a `raw ctl` clause's `rcontext` (ADR 0463).
-    /// Both closures share the same `raw` capture and one-shot consumption flag.
+    /// Build the `(resume, resume_shallow, finalize)` closure triple for a `raw ctl` clause's
+    /// `rcontext` (ADR 0463, ADR 0464). All three share the same `__EffRawCtx(deep, shallow)`
+    /// capture and one-shot consumption flag.
     fn wrap_raw_context(&mut self, raw: &str, marker: &str) -> FrontendExpr {
+        self.ctors
+            .register_fixed("__EffRawCtx".to_owned(), mimoid::mcore::TAG_EFF_RAW_CTX, 2);
         let used = self.fresh.fresh("_rcontext_used");
         let clo_scope = BTreeSet::from([raw.to_owned(), marker.to_owned(), used.clone()]);
-        let guard = |cx: &mut Self, value: FrontendExpr| {
-            let run = cx.receive(marker, call_clo(var(raw), vec![value]));
+        let guard = |cx: &mut Self, use_shallow: bool, value: FrontendExpr| {
+            let deep = cx.fresh.fresh("_raw_deep");
+            let shallow = cx.fresh.fresh("_raw_shallow");
+            let chosen = if use_shallow { &shallow } else { &deep };
+            let call = call_clo(var(chosen), vec![value]);
+            let unpacked = case_expr(
+                var(raw),
+                vec![FrontendAlt {
+                    tag: mimoid::mcore::TAG_EFF_RAW_CTX,
+                    ctor_name: "__EffRawCtx".to_owned(),
+                    bindings: vec![deep, shallow],
+                    body: call,
+                }],
+                None,
+            );
+            let run = cx.receive(marker, unpacked);
             let mark = prim(PrimOp::RefSet, vec![var(&used), bool_lit(true)]);
             let proceed = then(&mut cx.fresh, mark, run);
             if_else(
@@ -741,22 +758,27 @@ impl LowerCtx {
         };
         let rv = self.fresh.fresh("_raw_value");
         let resumed = self.exit(Exit::Resumed, vec![var(&rv)]);
-        let resume_body = guard(self, resumed);
+        let resume_body = guard(self, false, resumed);
         let resume_clo = self.lift_closure(vec![rv], resume_body, &clo_scope);
+
+        let sv = self.fresh.fresh("_raw_shallow_value");
+        let shallow_resumed = self.exit(Exit::Resumed, vec![var(&sv)]);
+        let shallow_body = guard(self, true, shallow_resumed);
+        let shallow_clo = self.lift_closure(vec![sv], shallow_body, &clo_scope);
 
         let fv = self.fresh.fresh("_raw_final");
         let finalized = self.unwind(marker, Exit::Done, var(&fv));
-        let finalize_body = guard(self, finalized);
+        let finalize_body = guard(self, false, finalized);
         let finalize_clo = self.lift_closure(vec![fv], finalize_body, &clo_scope);
 
-        let (ctor, tag) = self.internal_ctor("@ResumeContext", 2);
-        let pair = make_con(tag, ctor, vec![resume_clo, finalize_clo]);
-        let_in(used, prim(PrimOp::RefNew, vec![bool_lit(false)]), pair)
+        let (ctor, tag) = self.internal_ctor("@ResumeContext", 3);
+        let triple = make_con(tag, ctor, vec![resume_clo, shallow_clo, finalize_clo]);
+        let_in(used, prim(PrimOp::RefNew, vec![bool_lit(false)]), triple)
     }
 
-    /// The constructor for a `raw ctl` clause's `(resume, finalize)` pair.
+    /// The constructor for a `raw ctl` clause's `(resume, resume_shallow, finalize)` triple.
     pub(super) fn resume_context_ctor(&mut self) -> (String, u32) {
-        self.internal_ctor("@ResumeContext", 2)
+        self.internal_ctor("@ResumeContext", 3)
     }
 
     /// The operation `label` with `args`.

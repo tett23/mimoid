@@ -2543,9 +2543,11 @@ impl LowerCtx {
             let mut all_args = all_args.into_iter();
             let recv = all_args.next().expect("the receiver is the first argument");
             let resume_name = self.fresh.fresh("_rc_resume");
+            let shallow_name = self.fresh.fresh("_rc_shallow");
             let finalize_name = self.fresh.fresh("_rc_finalize");
             let chosen = match action {
                 typeck::ResumeContextAction::Resume => &resume_name,
+                typeck::ResumeContextAction::ResumeShallow => &shallow_name,
                 typeck::ResumeContextAction::Finalize => &finalize_name,
             };
             let (ctor_name, tag) = self.resume_context_ctor();
@@ -2555,7 +2557,7 @@ impl LowerCtx {
                 vec![FrontendAlt {
                     tag,
                     ctor_name,
-                    bindings: vec![resume_name, finalize_name],
+                    bindings: vec![resume_name, shallow_name, finalize_name],
                     body: call,
                 }],
                 None,

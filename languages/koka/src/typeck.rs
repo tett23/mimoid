@@ -92,10 +92,11 @@ pub(crate) enum ImplicitVal {
     },
 }
 
-/// Action selected on a `raw ctl` clause's `rcontext` binding (ADR 0463).
+/// Action selected on a `raw ctl` clause's `rcontext` binding (ADR 0463, ADR 0464).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ResumeContextAction {
     Resume,
+    ResumeShallow,
     Finalize,
 }
 
@@ -4161,13 +4162,16 @@ impl<'a> Checker<'a> {
         }
         if let Some(action) = match method.as_str() {
             "resume" => Some(ResumeContextAction::Resume),
+            "resume-shallow" => Some(ResumeContextAction::ResumeShallow),
             "finalize" => Some(ResumeContextAction::Finalize),
             _ => None,
         } && let Some((value_ty, result_ty)) =
             split_resume_context_ty(&self.s.apply(&args[0].ty))
         {
             let callee = match action {
-                ResumeContextAction::Resume => fun_ty(vec![value_ty], result_ty),
+                ResumeContextAction::Resume | ResumeContextAction::ResumeShallow => {
+                    fun_ty(vec![value_ty], result_ty)
+                }
                 ResumeContextAction::Finalize => fun_ty(vec![result_ty.clone()], result_ty),
             };
             let t = self.call_type(method_node, &callee, &args[1..]);
