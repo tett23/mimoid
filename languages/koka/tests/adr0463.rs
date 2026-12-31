@@ -326,3 +326,41 @@ fun main()
         "fin-ctl\nlegacy-raw\nfin-stop\n5\n5\n42\n9\n",
     );
 }
+
+#[test]
+fn tail_rcontext_resume_under_outer_effect_runs_linearly_and_unwinds_finally() {
+    assert_prints(
+        r#"effect outer
+  fun bump(x : int) : int
+effect inner
+  ctl read() : int
+effect abort-op
+  final ctl abort(v : int) : a
+fun churn(n : int, acc : int) : <outer,inner,div> int
+  if n <= 0 then acc else
+    val a = bump(n)
+    val b = read()
+    churn(n - 1, acc + a + b)
+fun main()
+  val total =
+    with fun bump(x) x
+    with raw ctl read()
+      rcontext.resume(1)
+    finally(fn() println("fin-ok"))
+      churn(5000, 0)
+  println(total)
+
+  val stopped =
+    with fun bump(x) x
+    with final ctl abort(v) v
+    with raw ctl read()
+      rcontext.resume(1)
+    finally(fn() println("fin-abort"))
+      val _ = bump(1)
+      val _ = read()
+      abort(77)
+  println(stopped)
+"#,
+        "fin-ok\n12507500\nfin-abort\n77\n",
+    );
+}
