@@ -8430,6 +8430,33 @@ impl LowerCtx {
                 let opt_ty = Ty::app(Ty::Con("Option".to_owned()), a.ty);
                 Some(TypedExpr::scalar(make_con(TAG_SOME, "Some", vec![a.expr])).with_ty(opt_ty))
             }
+            "Option" | "scala.Option" | "Option.apply" | "scala.Option.apply"
+                if args.len() == 1 =>
+            {
+                let a = args.into_iter().next()?;
+                let elem_ty = a.ty.clone();
+                let opt_ty = Ty::app(Ty::Con("Option".to_owned()), elem_ty.clone());
+                let expr = match elem_ty.head_con() {
+                    Some("Null") => make_con(TAG_NONE, "None", Vec::new()),
+                    Some(
+                        "Byte" | "Short" | "Char" | "Int" | "Long" | "Float" | "Double" | "Boolean",
+                    ) => make_con(TAG_SOME, "Some", vec![a.expr]),
+                    _ if a.is_float => make_con(TAG_SOME, "Some", vec![a.expr]),
+                    _ => {
+                        let v = self.fresh.fresh("_opt");
+                        let_in(
+                            &v,
+                            a.expr,
+                            if_else(
+                                equals_null(var(&v)),
+                                make_con(TAG_NONE, "None", Vec::new()),
+                                make_con(TAG_SOME, "Some", vec![var(&v)]),
+                            ),
+                        )
+                    }
+                };
+                Some(TypedExpr::scalar(expr).with_ty(opt_ty))
+            }
             _ => self.number_builtin(joined, &args),
         }
     }

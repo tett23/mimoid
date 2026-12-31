@@ -1127,9 +1127,12 @@ impl Infer {
                 let symbol = qualified_symbol(&module, "");
                 let own = object_type(symbol.strip_suffix("__").unwrap_or(&symbol));
                 if self.decls.classes.contains_key(&own) {
-                    // `List(1)` is a call of the object, which the lowering makes itself.
+                    // `List(1)` and `Option(x)` are calls of the object, which the lowering makes itself.
                     if own == "scala__collection__immutable__List$" {
                         return (Callee::Builtin("List".to_owned()), used);
+                    }
+                    if own == "scala__Option$" {
+                        return (Callee::Builtin("Option".to_owned()), used);
                     }
                     return (Callee::value(Ty::Con(own)), used);
                 }
@@ -2459,7 +2462,7 @@ impl Infer {
         match name {
             "Nil" => return Ty::app(con("List"), con("Nothing")),
             "None" => return Ty::app(con("Option"), con("Nothing")),
-            "Some" => {
+            "Some" | "Option" | "scala.Option" | "Option.apply" | "scala.Option.apply" => {
                 let wanted = element("Option");
                 let found: Vec<Ty> = items
                     .iter()

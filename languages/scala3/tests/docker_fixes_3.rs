@@ -244,3 +244,30 @@ object Probe {
     let mods = compile_files(&[("Probe.scala", main)]);
     assert_e2e_without_and_with_optimization(&mods, "flag:1,str:name=alice,done\nunknown:other\n");
 }
+
+#[test]
+fn option_apply_null_and_values() {
+    let main = r#"
+case class Box(x: Int)
+
+object Probe {
+  def main(args: Array[String]): Unit = {
+    val sNull: String = null
+    val bNull: Box = null
+    println(Option("hi"))
+    println(Option(sNull))
+    println(Option(null))
+    println(scala.Option(Box(7)))
+    println(Option.apply(bNull))
+    println(Option(0))
+    println(Option(false))
+    println(Option(0.0))
+  }
+}
+"#;
+    let mods = compile_files(&[("Probe.scala", main)]);
+    assert_e2e_without_and_with_optimization(
+        &mods,
+        "Some(hi)\nNone\nNone\nSome(Box(7))\nNone\nSome(0)\nSome(false)\nSome(0.0)\n",
+    );
+}
