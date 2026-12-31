@@ -97,12 +97,25 @@ pub(super) struct Infer {
 }
 
 /// Infer the types of the program `csts`.
-pub(crate) fn infer(_: &[SourceText], csts: &[CstNode], env: &NameEnv) -> Inference {
-    let Some(library) = crate::stdlib::library_csts().filter(|_| !csts.is_empty()) else {
+pub(crate) fn infer(sources: &[SourceText], csts: &[CstNode], env: &NameEnv) -> Inference {
+    let Some(library) = crate::stdlib::library_csts() else {
         return Inference::default();
     };
     let env = Rc::new(crate::stdlib::merge_env(env));
-    infer_files(library, csts, 0, &env, library_needs())
+    if !csts.is_empty() {
+        return infer_files(library, csts, 0, &env, library_needs());
+    }
+    if sources.is_empty() {
+        return Inference::default();
+    }
+    let Ok(parsed): Result<Vec<CstNode>, String> = sources
+        .iter()
+        .map(|s| crate::lower::parse(&s.text))
+        .collect()
+    else {
+        return Inference::default();
+    };
+    infer_files(library, &parsed, 0, &env, library_needs())
 }
 
 /// Infer the types of the embedded library, whose names `env` has.
@@ -271,6 +284,7 @@ fn builtin_type(name: &str) -> Option<&'static str> {
     ];
     match name {
         "Array" => Some("Array"),
+        "Seq" => Some("List"),
         "Any" | "AnyRef" | "AnyVal" | "Matchable" | "Object" | "Product" | "Serializable" => {
             Some("Any")
         }
@@ -982,6 +996,9 @@ impl Infer {
             (_, "equals") => return Some(Sig::function(vec![Ty::Undetermined], con("Boolean"))),
             ("String" | "Array", "length") => return value(con("Int")),
             ("String", "charAt") => return Some(Sig::function(vec![con("Int")], con("Char"))),
+            ("String", "compareTo") => {
+                return Some(Sig::function(vec![con("String")], con("Int")));
+            }
             (_, "toByte" | "toShort" | "toInt" | "toLong" | "toChar" | "toDouble" | "toFloat")
                 if rank(ty).is_some() =>
             {
@@ -1082,7 +1099,9 @@ impl Infer {
                 None => Callee::value(Ty::Undetermined),
             },
         };
-        if let Ok(Some(n)) = self.ctx.resolve_name(&parts[0], any_kind, node) {
+        if parts.len() == 1
+            && let Ok(Some(n)) = self.ctx.resolve_name(&parts[0], any_kind, node)
+        {
             return (definition(&n.symbol), 1);
         }
         if let Some((n, used)) = self.ctx.resolve_qualified(parts, any_kind) {
@@ -1100,6 +1119,11 @@ impl Infer {
                     return (Callee::value(Ty::Con(own)), used);
                 }
             }
+        }
+        if parts.len() > 1
+            && let Ok(Some(n)) = self.ctx.resolve_name(&parts[0], any_kind, node)
+        {
+            return (definition(&n.symbol), 1);
         }
         for used in 2..parts.len() {
             if let Some(ty) = crate::lower::constant_type(&parts[..used].join(".")) {
@@ -2411,7 +2435,9 @@ impl Infer {
                     .iter()
                     .map(|i| self.argument(i, wanted.as_ref()))
                     .collect();
-                let value = wanted.or_else(|| found.into_iter().next());
+                let value = wanted
+                    .filter(is_determined)
+                    .or_else(|| found.into_iter().next());
                 return Ty::app(con("Option"), value.unwrap_or(Ty::Undetermined));
             }
             "BigInt" => {

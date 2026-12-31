@@ -4,9 +4,9 @@ use crate::classes::{
     BY_NAME, ClassFieldMeta, ClassKind, ClassMethodMeta, OBJ_INST_SUFFIX, ScalaClassMeta,
     ScalaValKind, TAG_INST, VAL_INIT_SUFFIX, VAL_META_PREFIX, VAL_SET_OP_SUFFIX, VT_CLASS, VT_IS,
     VT_UNCAUGHT, collect_pattern_vars, env_class_metas, env_val_metas, field_cell_name,
-    is_throwable, library_exception, linearized_ancestors, parent_constr_apps, resolve_parent,
-    resolve_parent_symbol, vt_call, vt_call_or, vt_key_field_get, vt_key_field_set, vt_key_method,
-    vt_key_setter, vt_key_super,
+    is_throwable, library_exception, linearized_ancestors, obj_meta_key, parent_constr_apps,
+    resolve_parent, resolve_parent_symbol, vt_call, vt_call_or, vt_key_field_get, vt_key_field_set,
+    vt_key_method, vt_key_setter, vt_key_super,
 };
 use crate::runtime::{double_text, equals_null, float_text, string_equals, string_text};
 use crate::typeck::infer::{BIG_INT, RANGE, VECTOR, element_of, flat_map_class, parameters_of};
@@ -598,7 +598,7 @@ fn def_export(
         public,
     }];
     out.extend(lists);
-    if let Some(sig) = extract_def_sig_meta(&symbol, dd) {
+    if let Some(sig) = extract_def_sig_meta(&symbol, dd, &BTreeSet::new()) {
         if is_implicit {
             out.push(
                 ImplicitCandidate {
@@ -996,6 +996,14 @@ fn is_primitive_type(ty: &Ty) -> bool {
     )
 }
 
+fn replace_head_con(ty: Ty, new_head: &str) -> Ty {
+    match ty {
+        Ty::Con(_) => Ty::Con(new_head.to_owned()),
+        Ty::App(head, arg) => Ty::app(replace_head_con(*head, new_head), *arg),
+        other => other,
+    }
+}
+
 /// The type of a field: the type that is written, or the type of the literal it starts with.
 fn field_type_text(ty_txt: &str, body: Option<&CstNode>) -> String {
     if !ty_txt.trim().is_empty() {
@@ -1266,7 +1274,11 @@ fn extract_first_cls_param_ty(cd: &CstNode) -> Option<Ty> {
     Some(parse_scala_type(pt, &BTreeSet::new()))
 }
 
-fn extract_def_sig_meta(symbol: &str, dd: &CstNode) -> Option<DefSigMeta> {
+fn extract_def_sig_meta(
+    symbol: &str,
+    dd: &CstNode,
+    enclosing_tps: &BTreeSet<String>,
+) -> Option<DefSigMeta> {
     let mut type_params = Vec::new();
     let mut implicit_params = Vec::new();
     let mut explicit_params = Vec::new();
@@ -1278,7 +1290,8 @@ fn extract_def_sig_meta(symbol: &str, dd: &CstNode) -> Option<DefSigMeta> {
                 implicit_params.push(ty);
             }
         }
-        let tp_set: BTreeSet<String> = type_params.iter().cloned().collect();
+        let mut tp_set: BTreeSet<String> = enclosing_tps.clone();
+        tp_set.extend(type_params.iter().cloned());
         for clause in dpc.child_rules("DefTermClause") {
             if is_implicit_term_clause(clause) {
                 let mut tmp = Vec::new();
@@ -1297,7 +1310,8 @@ fn extract_def_sig_meta(symbol: &str, dd: &CstNode) -> Option<DefSigMeta> {
             }
         }
     }
-    let tp_set: BTreeSet<String> = type_params.iter().cloned().collect();
+    let mut tp_set: BTreeSet<String> = enclosing_tps.clone();
+    tp_set.extend(type_params.iter().cloned());
     let return_ty = dd
         .child_rule("Type")
         .map(|t| parse_scala_type(t, &tp_set))
@@ -1371,7 +1385,7 @@ fn extension_exports(module: &ModulePath, ext: &CstNode, ext_idx: &mut usize) ->
         let target_sym = qualified_symbol(module, &format!("_ext_{}_{mname}", *ext_idx));
         let tag = format!("{target_sym}_{}", *ext_idx);
         *ext_idx += 1;
-        let sig = extract_def_sig_meta(&target_sym, dd);
+        let sig = extract_def_sig_meta(&target_sym, dd, &tp_set);
         let (value_params, return_ty, mut m_tps, m_imps) = match sig {
             Some(s) => (
                 s.explicit_params,
@@ -2213,9 +2227,21 @@ impl LowerCtx {
         Ok(TypedExpr::scalar(self.stop(&err)))
     }
 
+    fn normalize_seq_ty(&self, ty: Ty) -> Ty {
+        if ty.head_con() == Some("Seq")
+            && self
+                .resolve_class_by_parts(&["Seq".to_owned()])
+                .is_none_or(|c| is_library_class(&c))
+        {
+            return replace_head_con(ty, "List");
+        }
+        ty
+    }
+
     /// The written type of a variable, a field or a result if its members are those of the
-    /// library: `String`, `Array`, `List` and `Option`. The other types are not kept.
+    /// library: `String`, `Array`, `List`, `Seq` and `Option`. The other types are not kept.
     fn library_ty(&self, ty: Ty) -> Option<Ty> {
+        let ty = self.normalize_seq_ty(ty);
         let head = ty.head_con()?;
         let known = matches!(head, "String" | "Array")
             || matches!(head, "List" | "Option")
@@ -2836,7 +2862,9 @@ impl LowerCtx {
                     args.push(self.emit_resolved_dict(&dict));
                 }
             }
-            out_ty = strip_metas(&s.apply(&instantiate_ty(&sig.return_ty, &vmap)));
+            out_ty = self.normalize_seq_ty(strip_metas(
+                &s.apply(&instantiate_ty(&sig.return_ty, &vmap)),
+            ));
             if ret_cs.is_none()
                 && let Some(hc) = ty_head_con(&out_ty)
             {
@@ -2958,7 +2986,7 @@ impl LowerCtx {
                 let sym = sym.strip_suffix("__").unwrap_or(&sym).to_owned();
                 if self
                     .class_metas
-                    .get(&sym)
+                    .get(&obj_meta_key(&sym))
                     .is_some_and(|cm| cm.kind == ClassKind::Object && !cm.parent_refs.is_empty())
                 {
                     return Ok(TypedExpr::inst(
@@ -3008,7 +3036,7 @@ impl LowerCtx {
                 let obj_sym = obj_sym.strip_suffix("__").unwrap_or(&obj_sym).to_owned();
                 if self
                     .class_metas
-                    .get(&obj_sym)
+                    .get(&obj_meta_key(&obj_sym))
                     .is_some_and(|cm| cm.kind == ClassKind::Object && !cm.parent_refs.is_empty())
                 {
                     let mut cur = TypedExpr::inst(
@@ -3029,7 +3057,7 @@ impl LowerCtx {
             let sym = sym.strip_suffix("__").unwrap_or(&sym).to_owned();
             if self
                 .class_metas
-                .get(&sym)
+                .get(&obj_meta_key(&sym))
                 .is_some_and(|cm| cm.kind == ClassKind::Object && !cm.parent_refs.is_empty())
             {
                 return Ok(TypedExpr::inst(
@@ -3089,8 +3117,11 @@ impl LowerCtx {
             .ok_or("object missing Id")?;
         let tstats = template_stats(obj);
         let obj_sym = qualified_symbol(&self.module_path, &obj_name);
-        let obj_meta = self.class_metas.get(&obj_sym).cloned();
-        let has_parents = obj_meta.as_ref().is_some_and(|m| !m.parent_refs.is_empty());
+        let has_parents = !parent_constr_apps(obj).is_empty();
+        let obj_meta = has_parents
+            .then(|| self.class_metas.get(&obj_meta_key(&obj_sym)).cloned())
+            .flatten()
+            .filter(|m| m.kind == ClassKind::Object);
 
         let outer = self.enter_module(self.module_path.child(&obj_name), false);
         let outer_imports = self.imports.len();
@@ -4645,10 +4676,11 @@ impl LowerCtx {
         meta: &ScalaClassMeta,
         obj: &CstNode,
     ) -> Result<(), String> {
-        let lin = linearized_ancestors(&meta.symbol, &self.class_metas);
-        self.lower_ctor_args_fn(&meta.symbol, obj, &[])?;
+        let rt_sym = obj_meta_key(&meta.symbol);
+        let lin = linearized_ancestors(&rt_sym, &self.class_metas);
+        self.lower_ctor_args_fn(&meta.symbol, &rt_sym, obj, &[])?;
         self.funcs.push(simple_fn(
-            format!("{}__body_init", meta.symbol),
+            format!("{rt_sym}__body_init"),
             true,
             vec!["_this".to_owned()],
             unit(), // default: a module without a body to run
@@ -4804,7 +4836,7 @@ impl LowerCtx {
         let self_alias = template_self_alias(node);
         self.lower_methods_for_class(meta, lin, &tstats, self_alias.as_deref(), extra_env)?;
         let ty = self.own_type(&meta.symbol);
-        self.lower_ctor_args_fn(&meta.symbol, node, extra_env)?;
+        self.lower_ctor_args_fn(&meta.symbol, &meta.symbol, node, extra_env)?;
         self.lower_body_init_fn(meta, lin, &tstats, self_alias.as_deref(), extra_env)?;
         if meta.kind == ClassKind::Class {
             let mut pvars = Vec::with_capacity(meta.ctor_params.len());
@@ -4978,6 +5010,7 @@ impl LowerCtx {
     fn lower_ctor_args_fn(
         &mut self,
         sym: &str,
+        rt_sym: &str,
         node: &CstNode,
         _extra_env: &[(String, Binding)],
     ) -> Result<(), String> {
@@ -5039,8 +5072,12 @@ impl LowerCtx {
                 let_in(tmp, s, acc)
             },
         );
-        self.funcs
-            .push(simple_fn(format!("{sym}__ctor_args"), true, pnames, body));
+        self.funcs.push(simple_fn(
+            format!("{rt_sym}__ctor_args"),
+            true,
+            pnames,
+            body,
+        ));
         Ok(())
     }
 
@@ -5380,7 +5417,7 @@ impl LowerCtx {
             if meta.kind == ClassKind::Object {
                 for f in &meta.body_fields {
                     let tp = self.fresh.fresh("_ot");
-                    let fn_sym = format!("{anc_sym}__{}", symbol_part(&f.name));
+                    let fn_sym = format!("{}__{}", meta.symbol, symbol_part(&f.name));
                     let clo = self.lift_closure(vec![tp], app(&fn_sym, Vec::new()), &cell_scope);
                     vt_entries.insert(vt_key_method(&f.name), clo);
                 }
@@ -5388,7 +5425,7 @@ impl LowerCtx {
             for m in &meta.methods {
                 if !m.is_abstract {
                     let fn_sym = if meta.kind == ClassKind::Object {
-                        format!("{anc_sym}__{}__impl", m.name)
+                        format!("{}__{}__impl", meta.symbol, m.name)
                     } else {
                         format!("{anc_sym}__{}", m.name)
                     };
@@ -5424,8 +5461,9 @@ impl LowerCtx {
             }
         }
 
+        let ctor_sym = lin.first().map_or(sym, String::as_str);
         vt_entries.insert(VT_IS, self.is_method(lin));
-        vt_entries.insert(VT_CLASS, self.class_method(sym));
+        vt_entries.insert(VT_CLASS, self.class_method(ctor_sym));
         let text = self.uncaught_method(sym, lin);
         for (key, method) in self.common_methods(sym, text.as_ref()) {
             vt_entries.entry(key).or_insert(method);
@@ -5466,7 +5504,7 @@ impl LowerCtx {
         let tmp_ca = self.fresh.fresh("_ca_res");
         let with_ctor = let_in(
             tmp_ca,
-            app(format!("{sym}__ctor_args"), call_args),
+            app(format!("{ctor_sym}__ctor_args"), call_args),
             init_seq,
         );
         let with_inst = let_in(
@@ -6293,11 +6331,11 @@ impl LowerCtx {
     /// `recv.field` of an instance of a class.
     fn instance_place(&mut self, recv: TypedExpr, field: String) -> Option<AssignPlace> {
         let has_cells = |m: &ScalaClassMeta| matches!(m.kind, ClassKind::Class | ClassKind::Trait);
-        let ty = match recv
-            .class_sym
-            .as_ref()
-            .and_then(|s| self.class_metas.get(s))
-        {
+        let ty = match recv.class_sym.as_ref().and_then(|s| {
+            self.class_metas
+                .get(s)
+                .or_else(|| self.class_metas.get(&obj_meta_key(s)))
+        }) {
             Some(m) => {
                 let object_setter = m.kind == ClassKind::Object
                     && m.emits_class_runtime()
@@ -7996,6 +8034,12 @@ impl LowerCtx {
             if let Some(n) = self.resolve_name(raw, any_kind, node)? {
                 return self.call_resolved(&n, parts, ends, args, has_explicit_using, node);
             }
+            if let Some(m) = self.resolve_module_ref(parts) {
+                let private_ok = self.module_path.0.starts_with(&m.0);
+                if let Some(apply) = self.find_in(&m, "apply", !private_ok, any_kind) {
+                    return self.call_resolved(&apply, parts, ends, args, has_explicit_using, node);
+                }
+            }
         } else if let Some((n, used)) = self.resolve_qualified(parts, any_kind) {
             if used == parts.len() {
                 return self.call_resolved(&n, parts, ends, args, has_explicit_using, node);
@@ -8013,14 +8057,24 @@ impl LowerCtx {
             }
             return self.lower_method_call(recv, &parts[parts.len() - 1], args, node);
         } else {
+            if let Some(m) = self.resolve_module_ref(parts) {
+                let private_ok = self.module_path.0.starts_with(&m.0);
+                if let Some(apply) = self.find_in(&m, "apply", !private_ok, any_kind) {
+                    return self.call_resolved(&apply, parts, ends, args, has_explicit_using, node);
+                }
+            }
             // Check `Object.inheritedMethod(args)` for `object O extends T`
             for k in (1..parts.len()).rev() {
                 if let Some(m) = self.resolve_module_ref(&parts[..k]) {
                     let obj_sym = qualified_symbol(&m, "");
                     let obj_sym = obj_sym.strip_suffix("__").unwrap_or(&obj_sym).to_owned();
-                    if self.class_metas.get(&obj_sym).is_some_and(|cm| {
-                        cm.kind == ClassKind::Object && !cm.parent_refs.is_empty()
-                    }) {
+                    if self
+                        .class_metas
+                        .get(&obj_meta_key(&obj_sym))
+                        .is_some_and(|cm| {
+                            cm.kind == ClassKind::Object && !cm.parent_refs.is_empty()
+                        })
+                    {
                         let mut recv = TypedExpr::inst(
                             app(format!("{obj_sym}{OBJ_INST_SUFFIX}"), Vec::new()),
                             obj_sym,
@@ -8396,6 +8450,14 @@ impl LowerCtx {
             let args = args.into_iter().map(|a| a.expr).collect();
             return Ok(Self::substring(recv, args));
         }
+        if method == "compareTo" && recv.is_text() && args.len() == 1 {
+            let module = ModulePath::from_dotted("scala.runtime.StringOrder");
+            let order = app(
+                qualified_symbol(&module, "compare"),
+                vec![recv.expr, args[0].expr.clone()],
+            );
+            return Ok(TypedExpr::scalar(order).with_ty(Ty::Con("Int".to_owned())));
+        }
         // `c.xs(i)` reads an element of the array in the field `xs`.
         if args.len() == 1
             && let Some(Ty::App(head, elem)) = recv
@@ -8532,11 +8594,12 @@ impl LowerCtx {
 
     fn call_direct_member(&mut self, fn_sym: &str, call_args: Vec<FrontendExpr>) -> TypedExpr {
         let mut out_cs = self.fn_ret_class.get(fn_sym).cloned();
-        let out_ty = self
-            .def_sigs
-            .get(fn_sym)
-            .map(|s| strip_vars_and_metas(&s.return_ty))
-            .unwrap_or(Ty::Undetermined);
+        let out_ty = self.normalize_seq_ty(
+            self.def_sigs
+                .get(fn_sym)
+                .map(|s| strip_vars_and_metas(&s.return_ty))
+                .unwrap_or(Ty::Undetermined),
+        );
         if out_cs.is_none()
             && let Some(hc) = ty_head_con(&out_ty)
         {
@@ -8582,7 +8645,7 @@ impl LowerCtx {
 
     /// The type of `recv`, and the classes that it extends, whose extension methods it has.
     fn receiver_types(&self, recv: &TypedExpr) -> Vec<Ty> {
-        let mut types = vec![recv.ty.clone()];
+        let mut types = vec![self.normalize_seq_ty(recv.ty.clone())];
         if let Some(class) = recv.class_sym.as_deref().filter(|c| !is_library_class(c)) {
             for ancestor in linearized_ancestors(class, &self.class_metas)
                 .iter()
@@ -9666,6 +9729,22 @@ impl LowerCtx {
                     tag: TAG_SOME,
                     args: arg_pats,
                 });
+            }
+            if !has_args && let Some(m) = self.resolve_module_ref(&parts) {
+                let sym = qualified_symbol(&m, "");
+                let sym = sym.strip_suffix("__").unwrap_or(&sym).to_owned();
+                if self
+                    .class_metas
+                    .get(&obj_meta_key(&sym))
+                    .is_some_and(|cm| cm.kind == ClassKind::Object && !cm.parent_refs.is_empty())
+                {
+                    return Ok(Pat::Con {
+                        ctor: "_Inst".to_owned(),
+                        tag: TAG_INST,
+                        // default: singleton object identity is checked by its `_Inst` tag hash
+                        args: vec![Pat::Wild, Pat::Int(ctor_hash(&sym) as i64)],
+                    });
+                }
             }
             return Err(unresolved_at(sp1, &parts.join(".")));
         }
