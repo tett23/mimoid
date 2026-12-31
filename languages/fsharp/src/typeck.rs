@@ -86,6 +86,23 @@ pub(crate) fn is_string_equals(path: &[String]) -> bool {
         .eq(["String", "Equals"])
 }
 
+/// Whether `path` is `String.Concat` of .NET.
+pub(crate) fn is_string_concat(path: &[String]) -> bool {
+    path.strip_prefix(&["System".to_owned()])
+        .unwrap_or(path)
+        .iter()
+        .eq(["String", "Concat"])
+}
+
+pub(crate) const STRING_BUILDER: &str = "System.Text.StringBuilder";
+
+/// Whether `path` is `StringBuilder`, `Text.StringBuilder`, or `System.Text.StringBuilder`.
+pub(crate) fn is_string_builder(path: &[String]) -> bool {
+    let path = path.strip_prefix(&["System".to_owned()]).unwrap_or(path);
+    let path = path.strip_prefix(&["Text".to_owned()]).unwrap_or(path);
+    path.iter().eq(["StringBuilder"])
+}
+
 pub(crate) const STRING_COMPARISON: &str = "StringComparison";
 
 /// The integer value of a `System.StringComparison` member.
@@ -105,6 +122,85 @@ pub(crate) fn string_comparison_value(path: &[String]) -> Option<i64> {
         "OrdinalIgnoreCase" => 5,
         _ => return None,
     })
+}
+
+pub(crate) const STRING_SPLIT_OPTIONS: &str = "StringSplitOptions";
+
+/// The integer value of a `System.StringSplitOptions` member.
+pub(crate) fn string_split_options_value(path: &[String]) -> Option<i64> {
+    let [ty, member] = path.strip_prefix(&["System".to_owned()]).unwrap_or(path) else {
+        return None;
+    };
+    if ty != STRING_SPLIT_OPTIONS {
+        return None;
+    }
+    Some(match member.as_str() {
+        "None" => 0,
+        "RemoveEmptyEntries" => 1,
+        "TrimEntries" => 2,
+        _ => return None,
+    })
+}
+
+/// Whether `path` is `Char.ToUpperInvariant` / `Char.ToLowerInvariant` of .NET.
+pub(crate) fn char_change_case(path: &[String]) -> Option<bool> {
+    let [ty, member] = path.strip_prefix(&["System".to_owned()]).unwrap_or(path) else {
+        return None;
+    };
+    if ty != "Char" {
+        return None;
+    }
+    match member.as_str() {
+        "ToUpperInvariant" => Some(true),
+        "ToLowerInvariant" => Some(false),
+        _ => None,
+    }
+}
+
+/// The predicate name of `Double.IsNaN` / `Double.IsInfinity` / `Double.IsPositiveInfinity` /
+/// `Double.IsNegativeInfinity` (with optional `System.`).
+pub(crate) fn double_predicate(path: &[String]) -> Option<&'static str> {
+    let [ty, member] = path.strip_prefix(&["System".to_owned()]).unwrap_or(path) else {
+        return None;
+    };
+    if ty != "Double" {
+        return None;
+    }
+    match member.as_str() {
+        "IsNaN" => Some("IsNaN"),
+        "IsInfinity" => Some("IsInfinity"),
+        "IsPositiveInfinity" => Some("IsPositiveInfinity"),
+        "IsNegativeInfinity" => Some("IsNegativeInfinity"),
+        _ => None,
+    }
+}
+
+/// The predicate name of `Char.IsLetterOrDigit` / `IsLetter` / `IsDigit` / `IsUpper` / `IsLower` /
+/// `IsWhiteSpace` (with optional `System.`).
+pub(crate) fn char_predicate(path: &[String]) -> Option<&'static str> {
+    let [ty, member] = path.strip_prefix(&["System".to_owned()]).unwrap_or(path) else {
+        return None;
+    };
+    if ty != "Char" {
+        return None;
+    }
+    match member.as_str() {
+        "IsLetterOrDigit" => Some("IsLetterOrDigit"),
+        "IsLetter" => Some("IsLetter"),
+        "IsDigit" => Some("IsDigit"),
+        "IsUpper" => Some("IsUpper"),
+        "IsLower" => Some("IsLower"),
+        "IsWhiteSpace" => Some("IsWhiteSpace"),
+        _ => None,
+    }
+}
+
+/// Whether `path` is `Boolean.TryParse` or `System.Boolean.TryParse`.
+pub(crate) fn is_boolean_try_parse(path: &[String]) -> bool {
+    path.strip_prefix(&["System".to_owned()])
+        .unwrap_or(path)
+        .iter()
+        .eq(["Boolean", "TryParse"])
 }
 pub(crate) const RESULT: &str = "Result";
 /// The type of the values that `ref` makes, and its declaration in the library.
@@ -896,6 +992,26 @@ fn infer_program(
             .entry(STRING_COMPARISON.to_owned())
             .or_insert_with(|| RuntimeType {
                 name: "System.StringComparison".to_owned(),
+                kind: RuntimeKind::Enum { is_int: true },
+            });
+    }
+    if sources
+        .iter()
+        .any(|s| contains_ident(&s.text, STRING_SPLIT_OPTIONS))
+        && !data.contains_key(STRING_SPLIT_OPTIONS)
+    {
+        data.insert(
+            STRING_SPLIT_OPTIONS.to_owned(),
+            DataType {
+                params: Vec::new(),
+                cases: Vec::new(),
+                display: Display::default(),
+            },
+        );
+        runtime_types
+            .entry(STRING_SPLIT_OPTIONS.to_owned())
+            .or_insert_with(|| RuntimeType {
+                name: "System.StringSplitOptions".to_owned(),
                 kind: RuntimeKind::Enum { is_int: true },
             });
     }
