@@ -4067,7 +4067,15 @@ impl<'a> Checker<'a> {
         if let Some(ic) = bare_zero_arg_call(e) {
             let raw = ic.collect_text().trim().to_owned();
             if let Found::Funcs(cands) = self.resolve(&raw, env)
-                && cands.len() > 1
+                && cands
+                    .iter()
+                    .filter(|c| {
+                        c.ty.as_ref().and_then(split_fun).is_none_or(|(params, _)| {
+                            params.iter().all(|(n, _)| is_implicit(n) || is_optional(n))
+                        })
+                    })
+                    .count()
+                    > 1
             {
                 let ret = self.s.fresh();
                 pending.push(Pending {
