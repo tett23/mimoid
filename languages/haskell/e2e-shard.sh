@@ -30,6 +30,9 @@
 # variation between runners.
 # Other tests count as 6 seconds, their mean. A missing or old entry only makes the shards less
 # even.
+# The macOS runs of shard 21 on 2026-12-30 measured these tests at up to 34.05, 19.96, 63.27,
+# and 73.61 seconds. Use their rounded weights when splitting a shard into two lanes, while
+# retaining the existing shard assignment across the 28 macOS and 32 Ubuntu jobs.
 set -eu
 
 weights='
@@ -180,6 +183,13 @@ adr0207::adr0207_i1_do_without_monad 15
 adr0283::adr0283_i2_every_library_body_compiles 27
 '
 
+lane_weights='
+adr0198::adr0198_a1_programs_3 35
+adr0198::adr0198_i4_chunk_boundaries 21
+adr0199::adr0199_a1_programs_match_ghc_2 65
+adr0219::adr0219_i4_long_list_of_calls 74
+'
+
 # Prefixes of `<target>::<test>`.
 alone='
 adr0124::adr0124_a2_emet_parser_benchmark
@@ -208,6 +218,7 @@ count=$2
 
 {
   printf '%s' "$weights"
+  if [ "$count" -eq 2 ]; then printf '%s' "$lane_weights"; fi
   printf '%s\n' '--'
   mark_alone
 } | awk '

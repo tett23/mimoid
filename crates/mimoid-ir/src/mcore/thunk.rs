@@ -384,6 +384,7 @@ pub(super) fn expr_may_effect_or_force(expr: &CoreExpr) -> bool {
         | CoreExpr::FloatLit(_)
         | CoreExpr::UnitLit
         | CoreExpr::Erased
+        | CoreExpr::MakeEffectWitness { .. }
         | CoreExpr::Closure { .. } => false,
         CoreExpr::Force(_)
         | CoreExpr::HostCall { .. }
@@ -488,7 +489,8 @@ pub(super) fn demand_of_var(
         | CoreExpr::BigIntLit { .. }
         | CoreExpr::FloatLit(_)
         | CoreExpr::UnitLit
-        | CoreExpr::Erased => Demand::Absent,
+        | CoreExpr::Erased
+        | CoreExpr::MakeEffectWitness { .. } => Demand::Absent,
         CoreExpr::Force(inner) => match inner.as_ref() {
             CoreExpr::Var(v) if *v == target => Demand::Strict,
             other => demand_of_var(target, other, syms, strict_params),
@@ -933,6 +935,7 @@ pub(super) fn unforce_var(target: SymId, expr: CoreExpr) -> CoreExpr {
                     };
                     CoreHandler {
                         op: h.op,
+                        effect_match: h.effect_match.clone(),
                         params: h.params,
                         kind: h.kind,
                         body,
@@ -1440,7 +1443,8 @@ pub(super) fn expr_has_cyclic_closure_letrec_candidate(root: &CoreExpr, syms: &S
             | CoreExpr::BigIntLit { .. }
             | CoreExpr::FloatLit(_)
             | CoreExpr::UnitLit
-            | CoreExpr::Erased => {}
+            | CoreExpr::Erased
+            | CoreExpr::MakeEffectWitness { .. } => {}
         }
     }
     false
@@ -1633,7 +1637,8 @@ fn collect_cyclic_closure_candidates(
             | CoreExpr::BigIntLit { .. }
             | CoreExpr::FloatLit(_)
             | CoreExpr::UnitLit
-            | CoreExpr::Erased => {}
+            | CoreExpr::Erased
+            | CoreExpr::MakeEffectWitness { .. } => {}
         }
     }
     found

@@ -83,6 +83,7 @@ fn places(e: &E) -> Vec<(&'static str, E)> {
         body,
         handlers: vec![FrontendHandler {
             op: "op".to_owned(),
+            effect_match: None,
             params: Vec::new(),
             kind: HandlerKind::TailResumptive,
             body: arm,
@@ -220,6 +221,7 @@ fn places(e: &E) -> Vec<(&'static str, E)> {
             E::Perform {
                 eff: None,
                 op: x(),
+                effect_key: None,
                 args: vec![e.clone()],
             },
         ),

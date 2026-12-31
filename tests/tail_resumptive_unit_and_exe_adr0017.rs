@@ -170,6 +170,7 @@ fn adr0017_i1_unit_arg_tail_resumptive_in_same_fn_and_cross_fn() {
                     FrontendExpr::Perform {
                         eff: Some("State".to_owned()),
                         op: "get".to_owned(),
+                        effect_key: None,
                         args: vec![FrontendExpr::UnitLit],
                     },
                     FrontendExpr::IntLit(10),
@@ -177,6 +178,7 @@ fn adr0017_i1_unit_arg_tail_resumptive_in_same_fn_and_cross_fn() {
             }),
             handlers: vec![FrontendHandler {
                 op: "get".to_owned(),
+                effect_match: None,
                 params: vec![],
                 kind: HandlerKind::TailResumptive,
                 body: FrontendExpr::Resume(Box::new(FrontendExpr::IntLit(32))),
@@ -200,6 +202,7 @@ fn adr0017_i1_unit_arg_tail_resumptive_in_same_fn_and_cross_fn() {
             FrontendExpr::Perform {
                 eff: Some("State".to_owned()),
                 op: "get".to_owned(),
+                effect_key: None,
                 args: vec![FrontendExpr::UnitLit],
             },
         ),
@@ -209,6 +212,7 @@ fn adr0017_i1_unit_arg_tail_resumptive_in_same_fn_and_cross_fn() {
             FrontendExpr::Perform {
                 eff: Some("State".to_owned()),
                 op: "get".to_owned(),
+                effect_key: None,
                 args: vec![],
             },
         ),
@@ -218,6 +222,7 @@ fn adr0017_i1_unit_arg_tail_resumptive_in_same_fn_and_cross_fn() {
             FrontendExpr::Perform {
                 eff: Some("State".to_owned()),
                 op: "get".to_owned(),
+                effect_key: None,
                 args: vec![FrontendExpr::IntLit(1), FrontendExpr::IntLit(2)],
             },
         ),
@@ -252,6 +257,7 @@ fn adr0017_i1_unit_arg_tail_resumptive_in_same_fn_and_cross_fn() {
                 }),
                 handlers: vec![FrontendHandler {
                     op: "get".to_owned(),
+                    effect_match: None,
                     params: vec![],
                     kind: HandlerKind::TailResumptive,
                     body: FrontendExpr::Resume(Box::new(FrontendExpr::IntLit(14))),
@@ -285,21 +291,25 @@ fn adr0017_i1_extra_args_eval_order_and_missing_arg_rejected() {
                 body: Box::new(FrontendExpr::Perform {
                     eff: Some("Eff".to_owned()),
                     op: "Op".to_owned(),
+                    effect_key: None,
                     args: vec![
                         FrontendExpr::Perform {
                             eff: Some("Eff".to_owned()),
                             op: "Step".to_owned(),
+                            effect_key: None,
                             args: vec![FrontendExpr::IntLit(2)],
                         },
                         FrontendExpr::Perform {
                             eff: Some("Eff".to_owned()),
                             op: "Step".to_owned(),
+                            effect_key: None,
                             args: vec![FrontendExpr::IntLit(3)],
                         },
                     ],
                 }),
                 handlers: vec![FrontendHandler {
                     op: "Op".to_owned(),
+                    effect_match: None,
                     params: vec!["x".to_owned()],
                     kind: HandlerKind::TailResumptive,
                     body: FrontendExpr::Resume(Box::new(FrontendExpr::Prim {
@@ -311,6 +321,7 @@ fn adr0017_i1_extra_args_eval_order_and_missing_arg_rejected() {
             }),
             handlers: vec![FrontendHandler {
                 op: "Step".to_owned(),
+                effect_match: None,
                 params: vec!["n".to_owned()],
                 kind: HandlerKind::GeneralCont,
                 body: FrontendExpr::Prim {
@@ -344,6 +355,7 @@ fn adr0017_i1_extra_args_eval_order_and_missing_arg_rejected() {
             FrontendExpr::Perform {
                 eff: None,
                 op: "Op".to_owned(),
+                effect_key: None,
                 args: vec![FrontendExpr::IntLit(10), FrontendExpr::IntLit(99)],
             },
         ),
@@ -353,6 +365,7 @@ fn adr0017_i1_extra_args_eval_order_and_missing_arg_rejected() {
             FrontendExpr::Perform {
                 eff: None,
                 op: "Op".to_owned(),
+                effect_key: None,
                 args: vec![
                     FrontendExpr::IntLit(10),
                     // `Div` itself never stops (ADR 0170), so stop explicitly on 0.
@@ -390,6 +403,7 @@ fn adr0017_i1_extra_args_eval_order_and_missing_arg_rejected() {
                 }),
                 handlers: vec![FrontendHandler {
                     op: "Op".to_owned(),
+                    effect_match: None,
                     params: vec!["x".to_owned()],
                     kind: HandlerKind::TailResumptive,
                     body: FrontendExpr::Resume(Box::new(FrontendExpr::Prim {
@@ -411,6 +425,7 @@ fn adr0017_i1_extra_args_eval_order_and_missing_arg_rejected() {
                 }),
                 handlers: vec![FrontendHandler {
                     op: "Op".to_owned(),
+                    effect_match: None,
                     params: vec!["x".to_owned()],
                     kind: HandlerKind::TailResumptive,
                     body: FrontendExpr::Resume(Box::new(FrontendExpr::Prim {
@@ -489,10 +504,12 @@ fn adr0017_i1_extra_args_eval_order_and_missing_arg_rejected() {
             body: Box::new(FrontendExpr::Perform {
                 eff: None,
                 op: "NeedTwo".to_owned(),
+                effect_key: None,
                 args: vec![FrontendExpr::IntLit(10)],
             }),
             handlers: vec![FrontendHandler {
                 op: "NeedTwo".to_owned(),
+                effect_match: None,
                 params: vec!["x".to_owned(), "y".to_owned()],
                 kind: HandlerKind::TailResumptive,
                 body: FrontendExpr::Resume(Box::new(FrontendExpr::Var("x".to_owned()))),
@@ -516,6 +533,7 @@ fn adr0017_i1_extra_args_eval_order_and_missing_arg_rejected() {
             FrontendExpr::Perform {
                 eff: None,
                 op: "NeedTwo".to_owned(),
+                effect_key: None,
                 args: vec![FrontendExpr::IntLit(10)],
             },
         ),
@@ -530,6 +548,7 @@ fn adr0017_i1_extra_args_eval_order_and_missing_arg_rejected() {
                 }),
                 handlers: vec![FrontendHandler {
                     op: "NeedTwo".to_owned(),
+                    effect_match: None,
                     params: vec!["x".to_owned(), "y".to_owned()],
                     kind: HandlerKind::TailResumptive,
                     body: FrontendExpr::Resume(Box::new(FrontendExpr::Var("x".to_owned()))),
@@ -723,6 +742,7 @@ fn adr0017_i4_multi_shot_resume_and_uncaught_perform_still_rejected() {
                 cond: Box::new(FrontendExpr::Perform {
                     eff: Some("Choice".to_owned()),
                     op: "flip".to_owned(),
+                    effect_key: None,
                     args: vec![FrontendExpr::UnitLit],
                 }),
                 then_br: Box::new(FrontendExpr::IntLit(10)),
@@ -730,6 +750,7 @@ fn adr0017_i4_multi_shot_resume_and_uncaught_perform_still_rejected() {
             }),
             handlers: vec![FrontendHandler {
                 op: "flip".to_owned(),
+                effect_match: None,
                 params: vec![],
                 kind: HandlerKind::GeneralCont,
                 body: FrontendExpr::Prim {
@@ -757,6 +778,7 @@ fn adr0017_i4_multi_shot_resume_and_uncaught_perform_still_rejected() {
         FrontendExpr::Perform {
             eff: Some("State".to_owned()),
             op: "get".to_owned(),
+            effect_key: None,
             args: vec![FrontendExpr::UnitLit],
         },
     )]);

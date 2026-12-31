@@ -1188,9 +1188,10 @@ pub(super) fn infer_vreg_types_impl(
                 | ValType::TaggedImm63
                 | ValType::Simd128
                 | ValType::Simd256 => stats.scalar_vregs += 1,
-                ValType::HeapPtr | ValType::HostOpaque | ValType::Bytes => {
-                    stats.heap_ptr_vregs += 1
-                }
+                ValType::HeapPtr
+                | ValType::HostOpaque
+                | ValType::Bytes
+                | ValType::EffectWitness => stats.heap_ptr_vregs += 1,
                 ValType::SmallInt => stats.small_int_vregs += 1,
                 ValType::Unknown => stats.unknown_vregs += 1,
             }

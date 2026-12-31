@@ -253,6 +253,7 @@ fn adr0264_i2_host_calls_back_into_a_loop() {
     let host = FrontendExpr::Perform {
         eff: Some("Host".to_owned()),
         op: "back".to_owned(),
+        effect_key: None,
         args: vec![var("m")],
     };
     let mut funcs = nested(var("z"), host);

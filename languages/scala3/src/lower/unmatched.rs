@@ -225,11 +225,12 @@ impl LowerCtx {
     /// number or signs, and for the embedded classes that differ from those of Scala.
     fn jvm_class(&self, sym: &str) -> Option<String> {
         let meta = self.class_metas.get(sym)?;
-        if let Some(name) = sym.strip_prefix("scala__") {
+        let real_sym = &meta.symbol;
+        if let Some(name) = real_sym.strip_prefix("scala__") {
             return is_throwable(sym, &self.class_metas)
                 .then(|| format!("{}.{name}", jvm_package(name)));
         }
-        let name = symbol_name(sym);
+        let name = symbol_name(real_sym);
         // The symbol of an anonymous class is derived (ADR 0281).
         let is_plain = |s: &str| {
             s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')

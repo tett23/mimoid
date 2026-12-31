@@ -604,6 +604,7 @@ fn adr0022_i3_handle_trycatch_and_while_bounce() {
                                 FrontendExpr::Perform {
                                     eff: None,
                                     op: "Ask".to_owned(),
+                                    effect_key: None,
                                     args: Vec::new(),
                                 },
                                 FrontendExpr::If {
@@ -635,6 +636,7 @@ fn adr0022_i3_handle_trycatch_and_while_bounce() {
                     }),
                     handlers: vec![FrontendHandler {
                         op: "Ask".to_owned(),
+                        effect_match: None,
                         params: Vec::new(),
                         kind: HandlerKind::GeneralCont,
                         body: FrontendExpr::Resume(Box::new(FrontendExpr::IntLit(42))),
@@ -672,6 +674,7 @@ fn adr0022_i3_handle_trycatch_and_while_bounce() {
                                         FrontendExpr::Perform {
                                             eff: None,
                                             op: "Step".to_owned(),
+                                            effect_key: None,
                                             args: vec![prim(
                                                 PrimOp::RefGet,
                                                 vec![FrontendExpr::Var("i".to_owned())],
@@ -724,6 +727,7 @@ fn adr0022_i3_handle_trycatch_and_while_bounce() {
                     )),
                     handlers: vec![FrontendHandler {
                         op: "Step".to_owned(),
+                        effect_match: None,
                         params: vec!["x".to_owned()],
                         kind: HandlerKind::GeneralCont,
                         body: FrontendExpr::Resume(Box::new(prim(

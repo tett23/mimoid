@@ -4,8 +4,9 @@
 
 use super::exceptions::{INVALID_CAST, NULL_REFERENCE, raise};
 use super::{
-    Binding, LowerCtx, TAG_DECLARED, TAG_EXCEPTION, TAG_NONE, TAG_OBJECT, TypeMemberInfo,
-    TypedExpr, atomic_base_ident, case_expr, contains_ident, error_at, unsupported_type_test,
+    Binding, LowerCtx, TAG_DECLARED, TAG_EXCEPTION, TAG_NONE, TAG_OBJECT, TAG_VALUE_NONE,
+    TypeMemberInfo, TypedExpr, atomic_base_ident, case_expr, contains_ident, error_at,
+    unsupported_type_test,
 };
 use crate::typeck::{
     ARRAY, BIGINT, BOOL, CHAR, EXN, FLOAT, FLOAT32, INT, LAZY, LIST, OBJ, OPTION, REF, RESULT, SEQ,
@@ -13,6 +14,7 @@ use crate::typeck::{
 };
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, PrimOp as P};
 use mimoid_lang_common::ast_kit::Pat;
+use mimoid_lang_common::exact;
 use mimoid_lang_common::infer::{RuntimeKind, is_determined, place_of};
 use mimoid_lang_common::ir::{
     app, bool_lit, if_else, int, let_in, make_con, p1, p2, rt_putstr, str_lit, unit,
@@ -567,6 +569,69 @@ impl LowerCtx {
             Some(ty) => TypedExpr::scalar(null()).of_type(&ty),
             None => TypedExpr::scalar(int(0)), // default: `null`
         }
+    }
+
+    /// `Unchecked.defaultof<'T>` for the inferred type `ty`.
+    pub(super) fn default_value(&self, ty: Option<&Ty>) -> TypedExpr {
+        let Some(ty) = ty else {
+            return TypedExpr::scalar(int(0)); // default: zero or `null` for an unknown type
+        };
+        if is_object(ty) {
+            return TypedExpr::scalar(null()).of_type(ty);
+        }
+        if *ty == Ty::con(FLOAT) || *ty == Ty::con(FLOAT32) {
+            return TypedExpr::float(FrontendExpr::FloatLit(0.0)).of_type(ty);
+        }
+        if *ty == Ty::con(BIGINT) {
+            return TypedExpr::scalar(exact::lit(0)).of_type(ty);
+        }
+        if *ty == Ty::con(BOOL) {
+            return TypedExpr::scalar(bool_lit(false)).of_type(ty);
+        }
+        if *ty == Ty::con(UNIT) {
+            return TypedExpr::scalar(unit()).of_type(ty);
+        }
+        if *ty == Ty::con(STRING) {
+            return TypedExpr::string(int(0)).of_type(ty); // default: `null`
+        }
+        if argument_of(ty, OPTION).is_some() {
+            return TypedExpr::scalar(make_con(TAG_NONE, "None", Vec::new())).of_type(ty);
+        }
+        if argument_of(ty, VALUE_OPTION).is_some() {
+            return TypedExpr::scalar(make_con(TAG_VALUE_NONE, "ValueNone", Vec::new()))
+                .of_type(ty);
+        }
+        TypedExpr::scalar(int(0)).of_type(ty) // default: zero or `null`
+    }
+
+    /// `isNull x` (`Microsoft.FSharp.Core.Operators.isNull`).
+    pub(super) fn test_is_null(&mut self, x: TypedExpr) -> TypedExpr {
+        if x.ty.as_ref().is_some_and(is_object) {
+            let test = app(self.null_test(true, str_lit("")), vec![x.expr]);
+            return TypedExpr::scalar(test).of_type(&Ty::con(BOOL));
+        }
+        if x.ty
+            .as_ref()
+            .is_some_and(|t| argument_of(t, OPTION).is_some())
+        {
+            let none = FrontendAlt {
+                tag: TAG_NONE,
+                ctor_name: "None".to_owned(),
+                bindings: Vec::new(),
+                body: bool_lit(true),
+            };
+            return TypedExpr::scalar(case_expr(x.expr, vec![none], Some(bool_lit(false))))
+                .of_type(&Ty::con(BOOL));
+        }
+        let test = if self.may_have_objects() {
+            self.null_test(false, str_lit(""))
+        } else {
+            self.runtime("is_null", |ctx, name| {
+                let body = if_else(is_small("x"), p2(P::Eq, var("x"), int(0)), bool_lit(false));
+                ctx.define(name, &["x"], body);
+            })
+        };
+        TypedExpr::scalar(app(test, vec![x.expr])).of_type(&Ty::con(BOOL))
     }
 
     /// The pattern `null` at `node`.

@@ -1166,6 +1166,7 @@ pub(super) fn eval_expr_exc_fact<'a>(
             );
             (true, LocalExcFact::unknown())
         }
+        CoreExpr::MakeEffectWitness { .. } => (true, LocalExcFact::unknown()),
         CoreExpr::Perform { args, .. }
         | CoreExpr::HostCall { args, .. }
         | CoreExpr::BuiltinCall { args, .. } => {
@@ -3951,6 +3952,9 @@ pub(super) fn lower_val_expr(
         ))),
         CoreExpr::Handle { .. } | CoreExpr::Resume(_) => Err(LowerError::new(
             "unlowered algebraic effect handle/resume reached mSSA",
+        )),
+        CoreExpr::MakeEffectWitness { .. } => Err(LowerError::new(
+            "unlowered algebraic effect witness reached mSSA",
         )),
         CoreExpr::While { cond, body } => {
             let hdr_bb = b.new_block(Vec::new());

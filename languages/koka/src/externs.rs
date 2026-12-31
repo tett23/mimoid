@@ -1275,7 +1275,9 @@ pub(crate) fn lookup(full: &str) -> Option<Builder> {
         "std/core/types/@make-int32" | "std/core/char/int/char" => {
             |f, x| clamp_bits(f, a(x, 0), 32)
         }
-        "std/core/hnd/eq-marker" => |_, x| p2(P::Eq, a(x, 0), a(x, 1)),
+        "std/core/hnd/eq-marker" | "std/core/unsafe/unsafe-ptr-eq" => {
+            |_, x| p2(P::Eq, a(x, 0), a(x, 1))
+        }
         "std/core/hnd/@evv-index-mask" => |_, x| p2(P::Add, a(x, 0), a(x, 1)),
         // `kk_integer_*` on the exact integers (ADR 0065).
         "std/core/int/(==)" | "std/core/hnd/eq" => |f, x| exact::cmp(f, P::Eq, a(x, 0), a(x, 1)),

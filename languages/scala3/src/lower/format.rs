@@ -12,7 +12,7 @@ use mimoid_lang_common::types::Ty;
 /// A piece of an interpolated string.
 pub(super) enum Piece<'a> {
     Text(String, &'a CstNode),
-    Value(TypedExpr, &'a CstNode),
+    Value(Box<TypedExpr>, &'a CstNode),
 }
 
 /// The flags in the order of their bits in `scala.runtime.Format`.
@@ -163,7 +163,7 @@ impl LowerCtx {
                     parts.push(str_lit(text));
                     continue;
                 }
-                Piece::Value(value, node) => (value, node),
+                Piece::Value(value, node) => (*value, node),
             };
             let mut format = STRING;
             let mut written = "%s".to_owned();

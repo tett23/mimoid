@@ -3,7 +3,8 @@
 use super::syntax::constant;
 use super::{
     ARRAY, BIGINT, BOOL, CHAR, EXN, FLOAT, FLOAT32, INT, Infer, Kind, LAZY, LIST, OBJ, OPTION, REF,
-    RESULT, SEQ, STRING, Scheme, TESTED, UNIT, VALUE_OPTION, of, tuple,
+    RESULT, SEQ, STRING, STRING_COMPARISON, Scheme, TESTED, UNIT, VALUE_OPTION, of,
+    string_comparison_value, tuple,
 };
 use crate::lower::ActiveCase;
 use crate::lower::{
@@ -64,6 +65,7 @@ fn known_type(name: &str) -> Option<(&'static str, usize)> {
         "seq" | "IEnumerable" => (SEQ, 1),
         "ref" => (REF, 1),
         "Lazy" => (LAZY, 1),
+        "StringComparison" => (STRING_COMPARISON, 0),
         "Result" => (RESULT, 2),
         "Map" => ("Map", 2),
         "Set" => ("Set", 1),
@@ -541,7 +543,9 @@ impl Infer<'_> {
 
     /// The type of the literal or the enumeration case `path`.
     pub(super) fn literal(&mut self, path: &[String]) -> Option<Ty> {
-        let value = self.names.lookup_literal(path, true)?;
+        let Some(value) = self.names.lookup_literal(path, true) else {
+            return string_comparison_value(path).map(|_| Ty::con(STRING_COMPARISON));
+        };
         if let Some((_, qualifier)) = path.split_last()
             && let Some(p) = self.find_type(qualifier)
             && self

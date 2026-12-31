@@ -159,6 +159,7 @@ fn sample_non_emet_frontend_module() -> FrontendCoreModule {
                                             body: Box::new(FrontendExpr::Perform {
                                                 eff: Some("State".to_owned()),
                                                 op: "ask".to_owned(),
+                                                effect_key: None,
                                                 args: vec![FrontendExpr::CallClosure {
                                                     closure: Box::new(FrontendExpr::Closure {
                                                         func: "inc_closure".to_owned(),
@@ -189,6 +190,7 @@ fn sample_non_emet_frontend_module() -> FrontendCoreModule {
                             }),
                             handlers: vec![FrontendHandler {
                                 op: "ask".to_owned(),
+                                effect_match: None,
                                 params: vec!["v".to_owned()],
                                 kind: HandlerKind::TailResumptive,
                                 body: FrontendExpr::Resume(Box::new(FrontendExpr::Var(

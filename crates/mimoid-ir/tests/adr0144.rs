@@ -129,6 +129,7 @@ fn expr_contains_perform(expr: &CoreExpr) -> bool {
         | CoreExpr::BigIntLit { .. }
         | CoreExpr::FloatLit(_)
         | CoreExpr::UnitLit
+        | CoreExpr::MakeEffectWitness { .. }
         | CoreExpr::Erased => false,
     }
 }
@@ -219,10 +220,12 @@ fn adr0144_i1_program_has_effects_ignores_host_call_without_handle() {
                 body: Box::new(CoreExpr::Perform {
                     eff: None,
                     op: s_ask,
+                    effect_key: None,
                     args: vec![],
                 }),
                 handlers: vec![CoreHandler {
                     op: s_ask,
+                    effect_match: None,
                     params: vec![],
                     kind: HandlerKind::TailResumptive,
                     body: CoreExpr::Resume(Box::new(CoreExpr::IntLit(7))),
@@ -288,6 +291,7 @@ fn adr0144_i1_unhandled_perform_without_handle_errors_in_mssa() {
             body: CoreExpr::Perform {
                 eff: None,
                 op: s_missing,
+                effect_key: None,
                 args: vec![],
             },
         }],
@@ -353,6 +357,7 @@ fn adr0144_i3_bitset_effect_analysis_matches_legacy_for_higher_order_handles() {
                             FrontendExpr::Perform {
                                 eff: None,
                                 op: "ask".to_owned(),
+                                effect_key: None,
                                 args: vec![],
                             },
                         ],
@@ -369,6 +374,7 @@ fn adr0144_i3_bitset_effect_analysis_matches_legacy_for_higher_order_handles() {
                         FrontendExpr::Perform {
                             eff: None,
                             op: "abort".to_owned(),
+                            effect_key: None,
                             args: vec![FrontendExpr::IntLit(99)],
                         },
                     ],
@@ -394,6 +400,7 @@ fn adr0144_i3_bitset_effect_analysis_matches_legacy_for_higher_order_handles() {
                         }),
                         handlers: vec![FrontendHandler {
                             op: "ask".to_owned(),
+                            effect_match: None,
                             params: vec![],
                             kind: HandlerKind::TailResumptive,
                             body: FrontendExpr::Resume(Box::new(FrontendExpr::IntLit(10))),
@@ -417,6 +424,7 @@ fn adr0144_i3_bitset_effect_analysis_matches_legacy_for_higher_order_handles() {
                             }),
                             handlers: vec![FrontendHandler {
                                 op: "abort".to_owned(),
+                                effect_match: None,
                                 params: vec!["v".to_owned()],
                                 kind: HandlerKind::GeneralCont,
                                 body: FrontendExpr::Var("v".to_owned()),
@@ -529,6 +537,7 @@ fn adr0144_i5_legacy_perform_host_effect_migrates_to_host_call() {
             FrontendExpr::Perform {
                 eff: None,
                 op: "rt_putstr".to_owned(),
+                effect_key: None,
                 args: vec![FrontendExpr::StrLit("legacy\n".to_owned())],
             },
         )],
@@ -567,16 +576,19 @@ fn adr0144_i5_legacy_perform_host_effect_migrates_to_host_call() {
                 value: Box::new(FrontendExpr::Perform {
                     eff: None,
                     op: "rt_putstr".to_owned(),
+                    effect_key: None,
                     args: vec![FrontendExpr::StrLit("mixed\n".to_owned())],
                 }),
                 body: Box::new(FrontendExpr::Handle {
                     body: Box::new(FrontendExpr::Perform {
                         eff: None,
                         op: "ask".to_owned(),
+                        effect_key: None,
                         args: vec![],
                     }),
                     handlers: vec![FrontendHandler {
                         op: "ask".to_owned(),
+                        effect_match: None,
                         params: vec![],
                         kind: HandlerKind::TailResumptive,
                         body: FrontendExpr::Resume(Box::new(FrontendExpr::IntLit(3))),

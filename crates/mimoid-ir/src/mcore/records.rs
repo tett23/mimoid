@@ -246,7 +246,8 @@ pub(super) fn collect_record_labels(
             | CoreExpr::BigIntLit { .. }
             | CoreExpr::FloatLit(_)
             | CoreExpr::UnitLit
-            | CoreExpr::Erased => {}
+            | CoreExpr::Erased
+            | CoreExpr::MakeEffectWitness { .. } => {}
         }
     }
 }
