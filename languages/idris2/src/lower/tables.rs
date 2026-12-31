@@ -3113,9 +3113,16 @@ impl LowerCtx {
                 }
                 match (tail.child_rule("IOperator"), tail.child_rule("Expr")) {
                     (Some(op), Some(e)) => {
-                        let op = op.collect_text().trim().to_owned();
+                        let op = op.collect_text().trim().trim_matches('`').trim().to_owned();
                         let rhs = self.read_node_bound(e, t, depth, bound);
-                        Ty::apps(Ty::Con(op), vec![lhs, rhs])
+                        let head = if !bound.contains(&op)
+                            && let Some((canonical, _)) = self.lookup_type_def(&op, t)
+                        {
+                            Ty::Con(canonical)
+                        } else {
+                            Ty::Con(op)
+                        };
+                        Ty::apps(head, vec![lhs, rhs])
                     }
                     _ => Ty::Undetermined,
                 }
@@ -3844,8 +3851,46 @@ pub(super) fn tuple_ty(mut tys: Vec<Ty>) -> Ty {
 }
 
 fn returns_type(te: &CstNode) -> bool {
-    let txt = te.collect_text();
-    txt.rsplit("->").next().is_some_and(|r| r.trim() == "Type")
+    let mut cur = te;
+    loop {
+        if let Some(b) = cur.child_rule("Binder") {
+            let Some(pi) = b.children.iter().find(|c| !c.is_token) else {
+                return false;
+            };
+            if !matches!(
+                pi.kind.as_str(),
+                "Forall" | "ImplicitPi" | "DefaultImplicitPi" | "ExplicitPi" | "AutoImplicitPi"
+            ) {
+                return false;
+            }
+            let Some(rest) = pi
+                .child_rule("TypeExpr")
+                .or_else(|| pi.children.iter().rfind(|c| c.kind == "TypeExpr"))
+            else {
+                return false;
+            };
+            cur = rest;
+            continue;
+        }
+        if cur.child_rule("BindSymbol").is_some()
+            && let Some(rest) = cur.child_rule("TypeExpr")
+        {
+            cur = rest;
+            continue;
+        }
+        let inner = super::check::lazy::core(cur);
+        if !std::ptr::eq(inner, cur) {
+            cur = inner;
+            continue;
+        }
+        if cur.child_rule("PostfixProj").is_some() {
+            return false;
+        }
+        let Some(sre) = cur.child_rule("SimplerExpr") else {
+            return false;
+        };
+        return sre.child_rule("Atom").is_some_and(|a| a.has_token("Type"));
+    }
 }
 
 fn looks_like_list_type(te: &CstNode) -> bool {

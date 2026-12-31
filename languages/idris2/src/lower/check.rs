@@ -2334,7 +2334,7 @@ impl LowerCtx {
                         None => {
                             let (a, b) = (tc.fresh(), tc.fresh());
                             let pair = Ty::apps(Ty::con("Pair"), vec![a.clone(), b.clone()]);
-                            match unify(&mut tc.s, arg, &pair) {
+                            match unify(&mut tc.s, &found, &pair) {
                                 Ok(()) => (if *first { a } else { b }, Some("Pair")),
                                 Err(_) => (Ty::Undetermined, None),
                             }
@@ -3206,7 +3206,8 @@ impl LowerCtx {
                     doms.push(d);
                     cur = c;
                 }
-                if let Some(ref_ctx) = refine_gadt_branch(&mut tc.s, expected, &cur) {
+                let norm_expected = normalize_ty(&tc.t, &tc.s.apply(expected));
+                if let Some(ref_ctx) = refine_gadt_branch(&mut tc.s, &norm_expected, &cur) {
                     if !ref_ctx.subst.is_empty() {
                         tc.gadt_refined = true;
                     }
@@ -3266,7 +3267,9 @@ impl LowerCtx {
                                 return;
                             }
                             if let Some(cty) = self.pat_ctor_type(tc, node) {
-                                if let Some(ref_ctx) = refine_gadt_branch(&mut tc.s, expected, &cty)
+                                let norm_expected = normalize_ty(&tc.t, &tc.s.apply(expected));
+                                if let Some(ref_ctx) =
+                                    refine_gadt_branch(&mut tc.s, &norm_expected, &cty)
                                 {
                                     if !ref_ctx.subst.is_empty() {
                                         tc.gadt_refined = true;
@@ -3308,7 +3311,8 @@ impl LowerCtx {
                         return self.tc_pat(tc, items[0], expected, env);
                     }
                     let tys: Vec<Ty> = items.iter().map(|_| tc.fresh()).collect();
-                    if unify(&mut tc.s, expected, &tuple_ty(tys.clone())).is_err() {
+                    let norm_expected = normalize_ty(&tc.t, &tc.s.apply(expected));
+                    if unify(&mut tc.s, &norm_expected, &tuple_ty(tys.clone())).is_err() {
                         tc.gadt_refined = true;
                     }
                     for (i, t) in items.iter().zip(tys) {
@@ -3535,6 +3539,51 @@ impl LowerCtx {
 
     // ----- expressions -----
 
+    fn tc_type_tuple(
+        &mut self,
+        tc: &mut Tc,
+        node: &CstNode,
+        expected: &Ty,
+        env: &Env,
+    ) -> Result<bool, String> {
+        if tc.s.apply(expected) != Ty::con("Type") {
+            return Ok(false);
+        }
+        let core_node = core(node);
+        if core_node.child_rule("PostfixProj").is_some() {
+            return Ok(false);
+        }
+        let Some(sre) = core_node.child_rule("SimplerExpr") else {
+            return Ok(false);
+        };
+        let Some(be) = sre.child_rule("BracketedExpr") else {
+            return Ok(false);
+        };
+        if be.child_rule("DPairType").is_some()
+            || be.has_token("**")
+            || be.child_rule("IOperator").is_some()
+            || be.child_rule("Expr").is_some()
+        {
+            return Ok(false);
+        }
+        let mut items: Vec<&CstNode> = be.child_rules("TypeExpr");
+        if let Some(net) = be
+            .child_rule("Tuple")
+            .and_then(|t| t.child_rule("NonEmptyTuple"))
+            .or_else(|| be.child_rule("NonEmptyTuple"))
+        {
+            items.extend(net.child_rules("TypeExpr"));
+        }
+        if items.len() < 2 {
+            return Ok(false);
+        }
+        for item in items {
+            self.tc_check(tc, item, expected, env)?;
+        }
+        tc.exprs.push((extent(node), expected.clone()));
+        Ok(true)
+    }
+
     fn tc_check(
         &mut self,
         tc: &mut Tc,
@@ -3543,6 +3592,9 @@ impl LowerCtx {
         env: &Env,
     ) -> Result<(), String> {
         tc.want(node, expected);
+        if self.tc_type_tuple(tc, node, expected, env)? {
+            return Ok(());
+        }
         if let Some(sre) = core(node).child_rule("SimplerExpr")
             && let Some(list) = sre.child_rule("ListExpr")
             && super::plain_list(sre).is_some()
@@ -3852,14 +3904,20 @@ impl LowerCtx {
                     continue;
                 }
                 let ann = (tes.len() > 1).then(|| self.read_ty(tes[0], &t));
-                if let Some(ann) = &ann {
-                    tc.want(rhs, ann);
-                }
-                let mut rty = self.tc_infer(tc, rhs, &env)?;
-                if let Some(ann) = ann {
-                    tc.supply(rhs, &ann, &rty)?;
-                    rty = tc.wanted(core(rhs)).unwrap_or(rty);
-                }
+                let rty = match &ann {
+                    Some(ann) if self.tc_type_tuple(tc, rhs, ann, &env)? => ann.clone(),
+                    _ => {
+                        if let Some(ann) = &ann {
+                            tc.want(rhs, ann);
+                        }
+                        let mut rty = self.tc_infer(tc, rhs, &env)?;
+                        if let Some(ann) = ann {
+                            tc.supply(rhs, &ann, &rty)?;
+                            rty = tc.wanted(core(rhs)).unwrap_or(rty);
+                        }
+                        rty
+                    }
+                };
                 self.tc_case_alts(tc, &super::alternatives(binder), (&rty, None), result, &env)?;
                 let was_erased = super::erased::is_zero(binder);
                 let prev_ids = tc.local_ids.clone();
