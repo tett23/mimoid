@@ -372,3 +372,35 @@ object Probe {
     let mods = compile_files(&[("Probe.scala", main)]);
     assert_e2e_without_and_with_optimization(&mods, "alpha\nmissing\n");
 }
+
+#[test]
+fn local_recursive_def_capturing_this_called_from_closure() {
+    let main = r#"
+trait Runner {
+  def lookup(s: String): Option[Int] =
+    if s == "1" then Some(10) else if s == "2" then Some(20) else None
+
+  def run(items: List[String]): Int = {
+    def parse(xs: List[String], acc: Int, skipped: List[String]): Int = xs match {
+      case Nil => acc + skipped.length
+      case a1 :: a2 :: rest =>
+        lookup(a1).map(v => parse(rest, acc + v + a2.length, skipped))
+          .getOrElse(parse(a2 :: rest, acc, skipped :+ a1))
+      case a1 :: rest =>
+        parse(rest, acc, skipped :+ a1)
+    }
+    parse(items, 0, Nil)
+  }
+}
+
+object Impl extends Runner
+
+object Probe {
+  def main(args: Array[String]): Unit = {
+    println(Impl.run(List("1", "hi", "x", "2", "bye")))
+  }
+}
+"#;
+    let mods = compile_files(&[("Probe.scala", main)]);
+    assert_e2e_without_and_with_optimization(&mods, "36\n");
+}

@@ -5912,6 +5912,8 @@ impl LowerCtx {
                 let Some(body_n) = dd.child_rule("Body") else {
                     return self.reject_expr(dd);
                 };
+                let saved_funcs = self.funcs.len();
+                let saved_type_functions = self.type_functions.borrow().clone();
                 let tmp_body = self.lower_def_body(body_n, &inner_env, &inner_scope)?;
 
                 let mut body_bound = BTreeSet::new();
@@ -5922,10 +5924,13 @@ impl LowerCtx {
                 collect_free_vars(&tmp_body, &body_bound, &mut fvs);
                 let caps: Vec<String> = fvs.into_iter().filter(|v| scope.contains(v)).collect();
 
-                // Re-lower with actual `caps` if non-empty so recursive calls forward captures!
+                // Re-lower with actual `caps` if non-empty so recursive calls forward captures,
+                // dropping any orphaned closures/helpers emitted during the discovery pass.
                 let final_body = if caps.is_empty() {
                     tmp_body
                 } else {
+                    self.funcs.truncate(saved_funcs);
+                    *self.type_functions.borrow_mut() = saved_type_functions;
                     inner_env.insert(
                         raw_name.clone(),
                         Binding::LocalFn {
