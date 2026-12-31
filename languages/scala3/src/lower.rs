@@ -1,12 +1,12 @@
 //! CST -> `FrontendCoreModule` lowering for Scala 3 via `libpeghs` (`Scala3.hpeg`).
 
 use crate::classes::{
-    BY_NAME, ClassFieldMeta, ClassKind, ClassMethodMeta, OBJ_INST_SUFFIX, ScalaClassMeta,
-    ScalaValKind, TAG_INST, VAL_INIT_SUFFIX, VAL_META_PREFIX, VAL_SET_OP_SUFFIX, VT_CLASS, VT_IS,
-    VT_UNCAUGHT, collect_pattern_vars, env_class_metas, env_val_metas, field_cell_name,
-    is_throwable, library_exception, linearized_ancestors, obj_meta_key, parent_constr_apps,
-    resolve_parent, resolve_parent_symbol, vt_call, vt_call_or, vt_key_field_get, vt_key_field_set,
-    vt_key_method, vt_key_setter, vt_key_super,
+    ANON_MEMBER_PREFIX, BY_NAME, ClassFieldMeta, ClassKind, ClassMethodMeta, OBJ_INST_SUFFIX,
+    ScalaClassMeta, ScalaValKind, TAG_INST, VAL_INIT_SUFFIX, VAL_META_PREFIX, VAL_SET_OP_SUFFIX,
+    VT_CLASS, VT_IS, VT_UNCAUGHT, collect_pattern_vars, env_anon_members, env_class_metas,
+    env_val_metas, field_cell_name, is_throwable, library_exception, linearized_ancestors,
+    obj_meta_key, parent_constr_apps, resolve_parent, resolve_parent_symbol, vt_call, vt_call_or,
+    vt_key_field_get, vt_key_field_set, vt_key_method, vt_key_setter, vt_key_super,
 };
 use crate::runtime::{double_text, equals_null, float_text, string_equals, string_text};
 use crate::typeck::infer::{BIG_INT, RANGE, VECTOR, element_of, flat_map_class, parameters_of};
@@ -267,7 +267,35 @@ fn interface_modules(cst: &CstNode) -> InterfaceModules {
         .map(|k| (ModulePath(package.0[..k].to_vec()), Vec::new()))
         .collect();
     collect_stats(&package, &stats, &mut out);
+    let anon_members = collect_anon_member_exports(cst);
+    if !anon_members.is_empty()
+        && let Some((_, names)) = out.iter_mut().rfind(|(m, _)| *m == package)
+    {
+        names.extend(anon_members);
+    }
     out
+}
+
+fn collect_anon_member_exports(cst: &CstNode) -> Vec<ExportedName> {
+    let mut seen = BTreeSet::new();
+    for nb in cst.find_all("NewBody") {
+        let tstats = template_stats_from_body_container(nb);
+        let (fields, methods, _) = collect_template_members(&tstats);
+        for f in fields {
+            seen.insert(f.name);
+        }
+        for m in methods {
+            seen.insert(m.name);
+        }
+    }
+    seen.into_iter()
+        .map(|name| ExportedName {
+            name: format!("{ANON_MEMBER_PREFIX}{name}"),
+            symbol: name,
+            kind: NameKind::Value,
+            public: false,
+        })
+        .collect()
 }
 
 /// The names of the top statements `stats` of the package `module`, and of the modules
@@ -2037,6 +2065,7 @@ impl LowerCtx {
                 }
             }
         }
+        all_class_members.extend(env_anon_members(&env));
         for m in class_metas.values() {
             if m.kind == ClassKind::Enum {
                 for (csym, tag, arity) in &m.enum_cases {
@@ -8428,7 +8457,8 @@ impl LowerCtx {
         {
             return self.lower_property(recv, method, node);
         }
-        if args.is_empty() && matches!(method, exceptions::GET_MESSAGE | "toString") {
+        if args.is_empty() && matches!(method, exceptions::GET_MESSAGE | "toString" | "toUpperCase")
+        {
             return self.lower_property(recv, method, node);
         }
         if method == "equals"
@@ -8791,6 +8821,11 @@ impl LowerCtx {
             if scalar {
                 return Ok(TypedExpr::text(to_text(recv)));
             }
+        }
+        if prop == "toUpperCase" && recv.is_text() {
+            let module = ModulePath::from_dotted("scala.runtime.StringOrder");
+            let upper = app(qualified_symbol(&module, "toUpperCase"), vec![recv.expr]);
+            return Ok(TypedExpr::text(upper));
         }
         if library.is_some() {
             return match self.try_lower_extension_call(&recv, prop, &[]) {
