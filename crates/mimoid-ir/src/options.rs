@@ -312,6 +312,10 @@ pub struct CompileOptions {
     /// When frames move to the heap (ADR 0301). For tests; programs keep the default.
     #[doc(hidden)]
     pub wasm_suspend: WasmSuspendSettings,
+    /// Uses the 15-word safepoint thread state (`MASK`, `HOLD`, `THREAD`, `EXC_ASYNC` after the
+    /// default 11 words) plus a shared non-swapped request mark word at the end of the native data
+    /// section (root ADR 0250, 0459).
+    pub safepoints: bool,
 }
 
 impl Default for CompileOptions {
@@ -336,6 +340,7 @@ impl Default for CompileOptions {
             exit_on_runtime_failure: false,
             wasm_stack: WasmStackMode::Host,
             wasm_suspend: WasmSuspendSettings::DEFAULT,
+            safepoints: false,
         }
     }
 }

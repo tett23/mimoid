@@ -2,16 +2,38 @@
    that has the turn runs the code of the program and touches its heap. The others wait in the
    queue, or outside: in a call of the system, or for something that only another thread can do.
    Only a program that can start a thread has this code. */
-extern void __mimoid_swap_thread_state(int64_t *save, const int64_t *load);
+/* The number of words of the thread state swap routine (root ADR 0216, 0459).
+   Default is 11; safepoints add MASK, HOLD, THREAD, EXC_ASYNC for 15. */
+#ifndef T_STATE_WORDS
+#if defined(H_SAFEPOINTS) && H_SAFEPOINTS
+#define T_STATE_WORDS 15
+#else
+#define T_STATE_WORDS 11
+#endif
+#endif
+
+#if defined(H_SAFEPOINTS) && H_SAFEPOINTS && T_STATE_WORDS != 15
+#error "H_SAFEPOINTS requires T_STATE_WORDS == 15"
+#endif
+#if defined(H_SAFEPOINTS) && !H_SAFEPOINTS && T_STATE_WORDS != 11
+#error "T_STATE_WORDS must be 11 when H_SAFEPOINTS is 0"
+#endif
+
+#if T_STATE_WORDS == 11
+#define T_SWAP_THREAD_STATE __mimoid_swap_thread_state
+#elif T_STATE_WORDS == 15
+#define T_SWAP_THREAD_STATE __mimoid_swap_thread_state_15
+#else
+#error "unsupported T_STATE_WORDS (expected 11 or 15)"
+#endif
+
+extern void T_SWAP_THREAD_STATE(int64_t *save, const int64_t *load);
 extern void __mimoid_set_thunk_wait(int64_t (*wait)(int64_t thunk, int64_t again));
 extern void __mimoid_release_run_stack(void);
 extern void __mimoid_dup(int64_t value);
 extern void __mimoid_drop(int64_t value);
 extern int64_t __mimoid_last_error(void);
 extern int64_t _hs_run_thread(int64_t action);
-
-/* The number of words of `__mimoid_swap_thread_state`. */
-enum { T_STATE_WORDS = 11 };
 
 enum t_place {
     T_RUNS,    /* has the turn */
@@ -86,14 +108,14 @@ static void t_pass(void) {
 /* Leaves the turn. The threads that wait for a value look at it again. */
 static void t_leave(void) {
     t_enqueue_all(T_THUNK, 1);
-    __mimoid_swap_thread_state(t_self->state, NULL);
+    T_SWAP_THREAD_STATE(t_self->state, NULL);
 }
 
 /* Waits for the turn, and returns the answer to the wait that ended. */
 static int64_t t_come_back(void) {
     while (t_now != t_self) pthread_cond_wait(&t_self->turn, &t_lock);
     t_self->place = T_RUNS;
-    __mimoid_swap_thread_state(NULL, t_self->state);
+    T_SWAP_THREAD_STATE(NULL, t_self->state);
     return t_self->answer;
 }
 
@@ -152,7 +174,7 @@ static int64_t t_wait_for_thunk(int64_t thunk, int64_t again) {
     (void)thunk;
     t_check_turn();
     pthread_mutex_lock(&t_lock);
-    if (again) __mimoid_swap_thread_state(t_self->state, NULL);
+    if (again) T_SWAP_THREAD_STATE(t_self->state, NULL);
     else t_leave();
     int64_t answer = t_wait_at(T_THUNK);
     pthread_mutex_unlock(&t_lock);
@@ -192,8 +214,8 @@ static int64_t t_fork(const int64_t *argv) {
     t->action = argv[0];
     /* The state of a new thread. */
     int64_t own[T_STATE_WORDS];
-    __mimoid_swap_thread_state(own, NULL);
-    __mimoid_swap_thread_state(t->state, own);
+    T_SWAP_THREAD_STATE(own, NULL);
+    T_SWAP_THREAD_STATE(t->state, own);
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
