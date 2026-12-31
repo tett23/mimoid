@@ -3002,10 +3002,15 @@ impl LowerCtx {
         let (Ty::Con(name), None) = (ty.spine().0, split_qualified(raw)) else {
             return;
         };
-        let Some(chosen) = tc.t.data_defs.get(name).and_then(|d| {
-            let c = d.ctors.iter().find(|c| c.name == raw)?;
-            Some((c.sym.clone(), c.tag))
-        }) else {
+        let chosen = match (name.as_str(), raw) {
+            ("List", "::") => Some(("Cons".to_owned(), super::TAG_CONS)),
+            ("List", "Nil") => Some(("Nil".to_owned(), super::TAG_NIL)),
+            _ => tc.t.data_defs.get(name).and_then(|d| {
+                let c = d.ctors.iter().find(|c| c.name == raw)?;
+                Some((c.sym.clone(), c.tag))
+            }),
+        };
+        let Some(chosen) = chosen else {
             return;
         };
         if !matches!(self.resolve_pat_ctor(nm, raw), Ok(Some((sym, _))) if sym == chosen.0) {
@@ -3332,6 +3337,17 @@ impl LowerCtx {
                     return;
                 }
                 if let Some(le) = node.child_rule("ListExpr") {
+                    let norm_exp = normalize_ty(&tc.t, &tc.s.apply(expected));
+                    if let Ty::Con(name) = &norm_exp
+                        && name != "List"
+                        && let Some((nil, cons, elem_ty)) = self.nullary_list_ctors(tc, name)
+                    {
+                        tc.decided.push((key(node), Decision::ListOf { nil, cons }));
+                        for e in le.child_rules("Expr") {
+                            self.tc_pat(tc, e, &elem_ty, env);
+                        }
+                        return;
+                    }
                     let elem = tc.fresh();
                     let lst = tc.listy(elem.clone());
                     tc.list_lits.push((key(node), lst.clone()));
@@ -3448,6 +3464,61 @@ impl LowerCtx {
             };
             tc.decided.push((key, decision));
         }
+    }
+
+    /// Constructors for a nullary user-defined type that declares `Nil` and `(::)` (so list
+    /// literals like `[]` and `[x]` can be checked against it without a `f a` container meta).
+    fn nullary_list_ctors(
+        &self,
+        tc: &mut Tc,
+        name: &str,
+    ) -> Option<((String, u32), (String, u32), Ty)> {
+        let data = tc.t.data_defs.get(name)?;
+        let nil = data
+            .ctors
+            .iter()
+            .find(|c| c.name == "Nil" && c.arg_tys.is_empty())
+            .map(|c| (c.sym.clone(), c.tag))?;
+        let cons_ctor = data
+            .ctors
+            .iter()
+            .find(|c| c.name == "::" && c.arg_tys.len() == 2)?;
+        let cons = (cons_ctor.sym.clone(), cons_ctor.tag);
+        let elem_ty = match tc.t.ctor_types.get(&cons.0).cloned() {
+            Some(f) => {
+                let (ty, _) = tc.instantiate(&f);
+                tc.split_arrow(&ty).0
+            }
+            None => Ty::Undetermined,
+        };
+        Some((nil, cons, elem_ty))
+    }
+
+    fn tc_nullary_list(
+        &mut self,
+        tc: &mut Tc,
+        syntax: &CstNode,
+        list: &CstNode,
+        expected: &Ty,
+        env: &Env,
+    ) -> Result<bool, String> {
+        let norm_exp = normalize_ty(&tc.t, &tc.s.apply(expected));
+        let Ty::Con(name) = norm_exp else {
+            return Ok(false);
+        };
+        if name == "List" {
+            return Ok(false);
+        }
+        let Some((nil, cons, elem_ty)) = self.nullary_list_ctors(tc, &name) else {
+            return Ok(false);
+        };
+        for entry in list.child_rules("Expr") {
+            let elem_ty = normalize_ty(&tc.t, &tc.s.apply(&elem_ty));
+            self.tc_check(tc, entry, &elem_ty, env)?;
+        }
+        tc.decided
+            .push((key(syntax), Decision::ListOf { nil, cons }));
+        Ok(true)
     }
 
     /// Checks each cell against the index of the expected container at that position
@@ -3598,10 +3669,26 @@ impl LowerCtx {
         if let Some(sre) = core(node).child_rule("SimplerExpr")
             && let Some(list) = sre.child_rule("ListExpr")
             && super::plain_list(sre).is_some()
-            && self.tc_indexed_list(tc, sre, list, expected, env)?
+            && (self.tc_indexed_list(tc, sre, list, expected, env)?
+                || self.tc_nullary_list(tc, sre, list, expected, env)?)
         {
             tc.exprs.push((extent(node), expected.clone()));
             return Ok(());
+        }
+        let inner = core(node);
+        if inner.kind == "OpExprBase"
+            && let Some(tree) = split_op_expr_base(inner, &self.fixities)
+            && matches!(&tree, OpTree::BinOp { op, .. } if op == "::")
+        {
+            if let Some(want) = tc.wanted(inner) {
+                tc.want_elements(&tree, &want);
+            }
+            let actual = self.tc_op_tree_expected(tc, &tree, Some(expected), env)?;
+            tc.exprs.push((extent(inner), actual.clone()));
+            if !std::ptr::eq(inner, node) {
+                tc.exprs.push((extent(node), actual.clone()));
+            }
+            return tc.check_ty_at(node, expected, &actual);
         }
         let actual = self.tc_infer(tc, node, env)?;
         tc.check_ty_at(node, expected, &actual)
@@ -4041,8 +4128,24 @@ impl LowerCtx {
     }
 
     fn tc_op_tree(&mut self, tc: &mut Tc, tree: &OpTree<'_>, env: &Env) -> Result<Ty, String> {
+        self.tc_op_tree_expected(tc, tree, None, env)
+    }
+
+    fn tc_op_tree_expected(
+        &mut self,
+        tc: &mut Tc,
+        tree: &OpTree<'_>,
+        expected: Option<&Ty>,
+        env: &Env,
+    ) -> Result<Ty, String> {
         match tree {
-            OpTree::Atom(n) => self.tc_infer(tc, n, env),
+            OpTree::Atom(n) => match expected {
+                Some(exp) => {
+                    self.tc_check(tc, n, exp, env)?;
+                    Ok(exp.clone())
+                }
+                None => self.tc_infer(tc, n, env),
+            },
             OpTree::Prefix { op, .. } if op.collect_text().trim() != "-" => Ok(Ty::Undetermined),
             OpTree::Prefix { op, operand, .. } => self.tc_negation(tc, op, operand, env),
             OpTree::BinOp {
@@ -4052,7 +4155,16 @@ impl LowerCtx {
                 rhs,
             } => {
                 let mut lt = self.tc_op_tree(tc, lhs, env)?;
-                let mut rt = self.tc_op_tree(tc, rhs, env)?;
+                let rhs_expected = if op == "::" {
+                    expected.filter(|exp| {
+                        let norm = normalize_ty(&tc.t, &tc.s.apply(exp));
+                        let (head, args) = norm.spine();
+                        matches!(head, Ty::Con(c) if c == "List" || args.is_empty())
+                    })
+                } else {
+                    None
+                };
+                let mut rt = self.tc_op_tree_expected(tc, rhs, rhs_expected, env)?;
                 let at = [operand_place(lhs), operand_place(rhs)];
                 if op == "::" {
                     lt = tc.element(op_node, lhs, lt)?;
@@ -4060,7 +4172,7 @@ impl LowerCtx {
                     lt = tc.forced_at(at[0], lt);
                     rt = tc.forced_at(at[1], rt);
                 }
-                let res = self.op_ty(tc, op_node, op, &lt, &rt, at.map(Some))?;
+                let res = self.op_ty(tc, op_node, op, &lt, &rt, at.map(Some), expected)?;
                 tc.operands.push((key(op_node), lt, res.clone()));
                 Ok(res)
             }
@@ -4488,9 +4600,7 @@ impl LowerCtx {
                 continue;
             }
             let (d, c) = tc.split_arrow(&fty);
-            tc.want(a, &d);
-            let aty = self.tc_infer(tc, a, env)?;
-            tc.check_ty_at(a, &d, &aty)?;
+            self.tc_check(tc, a, &d, env)?;
             fty = c;
         }
         Ok(fty)
@@ -4716,7 +4826,15 @@ impl LowerCtx {
                     operand = tc.forced(e, operand);
                 }
                 let l = tc.fresh();
-                let res = self.op_ty(tc, op, sym, &l, &operand, [None, Some(extent(core(e)))])?;
+                let res = self.op_ty(
+                    tc,
+                    op,
+                    sym,
+                    &l,
+                    &operand,
+                    [None, Some(extent(core(e)))],
+                    None,
+                )?;
                 tc.operands.push((key(op), l.clone(), res.clone()));
                 return Ok(Ty::arrow(l, res));
             }
@@ -4739,7 +4857,7 @@ impl LowerCtx {
                     l = tc.forced(item, l);
                 }
                 let at = [Some(extent(core(item))), None];
-                let res = self.op_ty(tc, op, &sym, &l, &r, at)?;
+                let res = self.op_ty(tc, op, &sym, &l, &r, at, None)?;
                 tc.operands.push((key(op), l, res.clone()));
                 return Ok(Ty::arrow(r, res));
             }
@@ -5081,6 +5199,51 @@ impl LowerCtx {
         })
     }
 
+    /// When a user-defined `(::)` constructor is in scope, return `true` if the operands or
+    /// expected type fit only the built-in `List`/`Vect` `(::)` constructor.
+    fn prefer_builtin_cons(
+        &self,
+        tc: &Tc,
+        user_ctor: &FnType,
+        l: &Ty,
+        r: &Ty,
+        expected: Option<&Ty>,
+    ) -> bool {
+        let user_fits = {
+            let mut probe = tc.clone_subst_only();
+            let ty = probe.instantiate(user_ctor).0;
+            let (d1, c1) = probe.split_arrow(&ty);
+            let (d2, res) = probe.split_arrow(&c1);
+            let res = probe.skip_implicits(res);
+            unify(&mut probe.s, &d1, l).is_ok()
+                && unify(&mut probe.s, &d2, r).is_ok()
+                && expected.is_none_or(|exp| unify(&mut probe.s, exp, &res).is_ok())
+        };
+        if user_fits {
+            return false;
+        }
+        let mut probe = tc.clone_subst_only();
+        let exp_ok = expected.is_none_or(|exp| {
+            let exp = normalize_ty(&probe.t, &probe.s.apply(exp));
+            match exp.spine().0 {
+                Ty::Con(c) => matches!(c.as_str(), "List" | "Vect"),
+                _ => true,
+            }
+        });
+        let r_norm = normalize_ty(&probe.t, &probe.s.apply(r));
+        let r_ok = match r_norm.spine().0 {
+            Ty::Con(c) => matches!(c.as_str(), "List" | "Vect"),
+            _ => true,
+        };
+        let elem_ok = match r_norm {
+            Ty::App(ref f, ref elem) if matches!(f.spine().0, Ty::Con(c) if c == "List" || c == "Vect") => {
+                unify(&mut probe.s, elem, l).is_ok()
+            }
+            _ => true,
+        };
+        exp_ok && r_ok && elem_ok
+    }
+
     fn op_ty(
         &mut self,
         tc: &mut Tc,
@@ -5089,6 +5252,7 @@ impl LowerCtx {
         l: &Ty,
         r: &Ty,
         at: [Option<Place>; 2],
+        expected: Option<&Ty>,
     ) -> Result<Ty, String> {
         let rn = op_node;
         // The operand that a section leaves out has no place.
@@ -5102,9 +5266,24 @@ impl LowerCtx {
             match resolved {
                 Resolved::Ctor { sym, .. } => {
                     if let Some(f) = tc.t.ctor_types.get(&sym).cloned() {
+                        if op == "::" && self.prefer_builtin_cons(tc, &f, l, r, expected) {
+                            self.typed_ctors.borrow_mut().insert(
+                                op_node.span.start.offset,
+                                ("Cons".to_owned(), super::TAG_CONS),
+                            );
+                            let (tail, whole) = tc.cons_types(l);
+                            supply(tc, 1, &tail, r)?;
+                            tc.link_conses();
+                            return Ok(whole);
+                        }
                         let ty = self.inst_listy(tc, &sym, &f);
                         let (d1, c1) = tc.split_arrow(&ty);
                         let (d2, res) = tc.split_arrow(&c1);
+                        let res = if op == "::" {
+                            tc.skip_implicits(res)
+                        } else {
+                            res
+                        };
                         supply(tc, 0, &d1, l)?;
                         supply(tc, 1, &d2, r)?;
                         return Ok(res);

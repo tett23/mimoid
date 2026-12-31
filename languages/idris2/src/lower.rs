@@ -2285,6 +2285,22 @@ impl LowerCtx {
         } else {
             (l, r)
         };
+        let chosen_cons = (op == "::")
+            .then(|| {
+                self.typed_ctors
+                    .borrow()
+                    .get(&op_node.span.start.offset)
+                    .cloned()
+            })
+            .flatten();
+        if let Some((sym, tag)) = chosen_cons {
+            if sym == "Cons" && tag == TAG_CONS {
+                return Ok(self.combine_builtin_idr_op(l, op, r, None));
+            }
+            let res =
+                self.lower_idr_call(op_node, Resolved::Ctor { sym, tag, arity: 2 }, vec![l, r])?;
+            return Ok(with_prim(result, res));
+        }
         let is_str_append = op == "++" && (l.is_str || r.is_str);
         if !is_str_append
             && let Ok(resolved) = self.resolve(op_node, op, &BTreeMap::new())
