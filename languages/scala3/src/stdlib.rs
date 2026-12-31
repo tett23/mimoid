@@ -45,6 +45,10 @@ pub const EMBEDDED: &[(&str, &str)] = &[
         "scala/StringOrder.scala",
         include_str!("../lib/scala/StringOrder.scala"),
     ),
+    (
+        "scala/ByteArrayOutputStream.scala",
+        include_str!("../lib/scala/ByteArrayOutputStream.scala"),
+    ),
 ];
 
 pub(crate) const STDLIB_INPUT_BASE: usize = 10_000;

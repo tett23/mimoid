@@ -73,6 +73,22 @@ const TAG_SOME: u32 = 103;
 const TAG_TUPLE2: u32 = 104;
 const TAG_TUPLE3: u32 = 105;
 const TAG_TUPLE4: u32 = 106;
+const BAOS: &str = "scala__runtime__ByteArrayOutputStream";
+
+fn stdlib_constant(path: &str) -> Option<TypedExpr> {
+    match path {
+        "java.io.File.separatorChar" => {
+            let ch = Ty::Con("Char".to_owned());
+            let value = TypedExpr::scalar(int('/' as i64)).with_ty(ch.clone());
+            Some(TypedExpr { full: ch, ..value })
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn stdlib_constant_type(path: &str) -> Option<Ty> {
+    stdlib_constant(path).map(|e| e.known_type())
+}
 
 /// Standard-library roots whose `import`s are skipped instead of reported as an unknown
 /// module until a later ADR adds the standard library (ADR 0052). Scala imports `scala.*`
@@ -2958,6 +2974,24 @@ impl LowerCtx {
         }
     }
 
+    pub(crate) fn expand_stdlib_candidates(&self, parts: &[String]) -> Vec<Vec<String>> {
+        let norm = strip_root_prefix(parts);
+        let mut out = vec![norm.to_vec()];
+        if let Some(first) = norm.first()
+            && let Some(full_prefix) = self.stdlib_named_imports.get(first)
+        {
+            let mut v = full_prefix.clone();
+            v.extend(norm[1..].iter().cloned());
+            out.push(v);
+        }
+        for wc in &self.stdlib_wildcard_imports {
+            let mut v = wc.clone();
+            v.extend(norm.iter().cloned());
+            out.push(v);
+        }
+        out
+    }
+
     fn classify_stdlib_or_macro_err(&self, parts: &[String], node: &CstNode) -> Option<String> {
         let norm = strip_root_prefix(parts);
         let expanded: Vec<String> = if let Some(first) = norm.first()
@@ -3035,9 +3069,14 @@ impl LowerCtx {
             _ => {}
         }
         if self.resolve_module_ref(&parts[..1]).is_none() {
-            // `Char.MaxValue.toInt`
+            // `Char.MaxValue.toInt`, `java.io.File.separatorChar.toInt`
             for used in (2..=parts.len()).rev() {
-                let Some(mut value) = numbers::constant(&parts[..used].join(".")) else {
+                let found = numbers::constant(&parts[..used].join(".")).or_else(|| {
+                    self.expand_stdlib_candidates(&parts[..used])
+                        .into_iter()
+                        .find_map(|cand| stdlib_constant(&cand.join(".")))
+                });
+                let Some(mut value) = found else {
                     continue;
                 };
                 for (i, name) in parts.iter().enumerate().skip(used) {
@@ -3898,6 +3937,14 @@ impl LowerCtx {
         library_exception(parts, &self.class_metas)
     }
 
+    fn resolve_baos(&self, parts: &[String]) -> Option<String> {
+        let hit = self
+            .expand_stdlib_candidates(parts)
+            .into_iter()
+            .any(|p| p.join(".") == "java.io.ByteArrayOutputStream");
+        (hit && self.class_metas.contains_key(BAOS)).then(|| BAOS.to_owned())
+    }
+
     /// The class that a parent reference names.
     pub(crate) fn parent_class(&self, parts: &[String]) -> Option<String> {
         self.resolve_class_by_parts(parts)
@@ -3918,6 +3965,7 @@ impl LowerCtx {
             .collect();
         self.resolve_class_by_parts(&parts)
             .or_else(|| self.library_exception(&parts))
+            .or_else(|| self.resolve_baos(&parts))
     }
 
     fn extract_def_param_classes(&self, dpc: &CstNode) -> Vec<Option<String>> {
@@ -7367,6 +7415,7 @@ impl LowerCtx {
                 if let Some(csym) = self
                     .resolve_class_by_parts(&ty_parts)
                     .or_else(|| self.library_exception(&ty_parts))
+                    .or_else(|| self.resolve_baos(&ty_parts))
                     && let Some(meta) = self.class_metas.get(&csym)
                     && meta.emits_class_runtime()
                 {
@@ -7376,6 +7425,13 @@ impl LowerCtx {
                             return self.reject_expr(nb);
                         };
                         return Ok(self.made_match_error(value, ca, scope));
+                    }
+                    if csym == BAOS {
+                        if args.is_empty() {
+                            args.push(TypedExpr::scalar(int(32)));
+                        } else if args.len() > 1 {
+                            return self.reject_expr(nb);
+                        }
                     }
                     if self.is_library_exception(&csym) {
                         if args.is_empty() {
@@ -8122,8 +8178,17 @@ impl LowerCtx {
             }
         }
         let joined = parts.join(".");
-        if let Some(te) = self.lower_builtin_call(&joined, args) {
-            return Ok(te);
+        let cands = self.expand_stdlib_candidates(parts);
+        if cands.len() == 1 {
+            if let Some(te) = self.lower_builtin_call(&joined, args) {
+                return Ok(te);
+            }
+        } else {
+            for cand in &cands {
+                if let Some(te) = self.lower_builtin_call(&cand.join("."), args.clone()) {
+                    return Ok(te);
+                }
+            }
         }
         if let Some(err) = self.classify_stdlib_or_macro_err(parts, node) {
             return Err(err);
@@ -8136,12 +8201,25 @@ impl LowerCtx {
         match joined {
             "println"
             | "Console.println"
+            | "Console.out.println"
             | "Predef.println"
             | "scala.Console.println"
+            | "scala.Console.out.println"
             | "scala.Predef.println" => {
                 let arg = args.into_iter().next();
                 let arg_e = arg.map_or_else(|| str_lit(""), |a| self.text(a));
                 Some(TypedExpr::scalar(rt_println(arg_e, &mut self.fresh)))
+            }
+            "sys.error" | "scala.sys.error" if args.len() == 1 => {
+                let msg = args.into_iter().next()?;
+                let class = ["scala", "RuntimeException"].map(str::to_owned);
+                let exception = match self.resolve_class_by_parts(&class) {
+                    Some(csym) => app(format!("{csym}__new"), vec![msg.expr]),
+                    None => msg.expr,
+                };
+                Some(
+                    TypedExpr::scalar(throw_expr(exception)).with_ty(Ty::Con("Nothing".to_owned())),
+                )
             }
             "List" | "scala.List" | "scala.collection.immutable.List" => {
                 let elem_ty = args
@@ -8456,6 +8534,39 @@ impl LowerCtx {
             )
         {
             return self.lower_property(recv, method, node);
+        }
+        if recv.class_sym.as_deref() == Some(BAOS) {
+            match (method, args.as_slice()) {
+                ("write", [arg]) => {
+                    let target = if arg.is_array || arg.ty.head_con() == Some("Array") {
+                        "writeBytes"
+                    } else {
+                        "writeByte"
+                    };
+                    return Ok(self.call_direct_member(
+                        &format!("{BAOS}__{target}"),
+                        vec![recv.expr, arg.expr.clone()],
+                    ));
+                }
+                ("size" | "toByteArray" | "reset" | "toString", []) => {
+                    let out =
+                        self.call_direct_member(&format!("{BAOS}__{method}"), vec![recv.expr]);
+                    return Ok(match method {
+                        "toByteArray" => TypedExpr {
+                            is_array: true,
+                            ty: Ty::app(Ty::Con("Array".to_owned()), Ty::Con("Byte".to_owned())),
+                            ..out
+                        },
+                        "toString" => TypedExpr::text(out.expr),
+                        "size" => TypedExpr {
+                            ty: Ty::Con("Int".to_owned()),
+                            ..out
+                        },
+                        _ => out,
+                    });
+                }
+                _ => {}
+            }
         }
         if args.is_empty() && matches!(method, exceptions::GET_MESSAGE | "toString" | "toUpperCase")
         {
@@ -8821,6 +8932,24 @@ impl LowerCtx {
             if scalar {
                 return Ok(TypedExpr::text(to_text(recv)));
             }
+        }
+        if recv.class_sym.as_deref() == Some(BAOS)
+            && matches!(prop, "size" | "toByteArray" | "reset" | "toString")
+        {
+            let out = self.call_direct_member(&format!("{BAOS}__{prop}"), vec![recv.expr]);
+            return Ok(match prop {
+                "toByteArray" => TypedExpr {
+                    is_array: true,
+                    ty: Ty::app(Ty::Con("Array".to_owned()), Ty::Con("Byte".to_owned())),
+                    ..out
+                },
+                "toString" => TypedExpr::text(out.expr),
+                "size" => TypedExpr {
+                    ty: Ty::Con("Int".to_owned()),
+                    ..out
+                },
+                _ => out,
+            });
         }
         if prop == "toUpperCase" && recv.is_text() {
             let module = ModulePath::from_dotted("scala.runtime.StringOrder");
