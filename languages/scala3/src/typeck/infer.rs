@@ -2182,6 +2182,7 @@ impl Infer {
                 };
                 return Ty::app(con("List"), self.shared(l.clone(), element));
             }
+            "->" => return tuple(vec![l.clone(), r.clone()]),
             "==" | "!=" | "&&" | "||" | "eq" | "ne" => return con("Boolean"),
             "+" if is(l, "String") || is(r, "String") => return con("String"),
             _ => {}

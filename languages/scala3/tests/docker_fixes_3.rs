@@ -271,3 +271,27 @@ object Probe {
         "Some(hi)\nNone\nNone\nSome(Box(7))\nNone\nSome(0)\nSome(false)\nSome(0.0)\n",
     );
 }
+
+#[test]
+fn arrow_assoc_builds_tuple2() {
+    let main = r#"
+object Probe {
+  def main(args: Array[String]): Unit = {
+    val p1 = "k" -> 42
+    val p2 = "opt" -> Option("v")
+    println(p1)
+    println(p1._1)
+    println(p1._2)
+    println(p2)
+    println(p2._1)
+    println(p2._2)
+    println(1 -> "a" -> true)
+  }
+}
+"#;
+    let mods = compile_files(&[("Probe.scala", main)]);
+    assert_e2e_without_and_with_optimization(
+        &mods,
+        "(k,42)\nk\n42\n(opt,Some(v))\nopt\nSome(v)\n((1,a),true)\n",
+    );
+}

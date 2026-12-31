@@ -10164,7 +10164,7 @@ fn combine_infix(l: TypedExpr, op: &str, r: TypedExpr) -> Option<TypedExpr> {
     }
     let numeric = match op {
         "+" => !l.is_text() && !r.is_text(),
-        "&&" | "||" | "::" | "==" | "!=" => false,
+        "&&" | "||" | "::" | "->" | "==" | "!=" => false,
         _ => true,
     };
     if numeric && (is_not_scalar(&l) || is_not_scalar(&r)) {
@@ -10187,6 +10187,8 @@ fn combine_infix(l: TypedExpr, op: &str, r: TypedExpr) -> Option<TypedExpr> {
         "||" => TypedExpr::boolean(if_else(l.expr, bool_lit(true), r.expr)),
         "::" => TypedExpr::scalar(make_con(TAG_CONS, "_Cons", vec![l.expr, r.expr]))
             .with_ty(Ty::app(Ty::Con("List".to_owned()), l.ty)),
+        "->" => TypedExpr::scalar(make_con(TAG_TUPLE2, "_Tuple2", vec![l.expr, r.expr]))
+            .with_ty(Ty::apps(Ty::Con("_Tuple2".to_owned()), vec![l.ty, r.ty])),
         "+" if l.is_text() || r.is_text() => {
             TypedExpr::text(prim(PrimOp::Append, vec![to_text(l), to_text(r)]))
         }
