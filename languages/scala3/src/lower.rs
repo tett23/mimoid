@@ -512,6 +512,30 @@ fn collect_tmpl(
                 }
             }
             names.push(meta.to_exported());
+            let nested_path = module.child(&name);
+            let mut nested_names = Vec::new();
+            let mut nested_given = 0usize;
+            let mut nested_ext = 0usize;
+            for ts in template_stats(cd) {
+                if let Some(def) = ts.child_rule("Def")
+                    && let Some(nested_tmpl) = def.child_rule("TmplDef")
+                    && nested_tmpl.child_rule("ClassDef").is_some()
+                {
+                    collect_tmpl(
+                        &nested_path,
+                        nested_tmpl,
+                        !is_private(ts),
+                        stat_has_keyword(ts, "implicit"),
+                        &mut nested_given,
+                        &mut nested_ext,
+                        &mut nested_names,
+                        out,
+                    );
+                }
+            }
+            if !nested_names.is_empty() {
+                out.push((nested_path, nested_names));
+            }
         }
     } else if let Some(ed) = tmpl.child_rule("EnumDef")
         && let Some((path, cases)) = enum_cases(module, ed)
@@ -3058,6 +3082,13 @@ impl LowerCtx {
                     ));
                 }
             }
+            if let Some(value) = self
+                .expand_stdlib_candidates(parts)
+                .into_iter()
+                .find_map(|cand| stdlib_constant(&cand.join(".")))
+            {
+                return Ok(value);
+            }
             if let Some(err) = self.classify_stdlib_or_macro_err(parts, node) {
                 return Err(err);
             }
@@ -4464,6 +4495,22 @@ impl LowerCtx {
         let Some(meta) = self.class_metas.get(&sym).cloned() else {
             return Ok(());
         };
+        let nested_classes: Vec<(&CstNode, &CstNode)> = template_stats(cd)
+            .into_iter()
+            .filter_map(|ts| {
+                let tmpl = ts.child_rule("Def")?.child_rule("TmplDef")?;
+                Some((tmpl.child_rule("ClassDef")?, tmpl))
+            })
+            .collect();
+        let nested_path = self.module_path.child(&name);
+        if !nested_classes.is_empty() {
+            let saved = self.enter_module(nested_path.clone(), false);
+            for (ncd, ntmpl) in &nested_classes {
+                self.register_case_class(ncd);
+                self.lower_class_decl(ncd, ntmpl)?;
+            }
+            self.leave_module(saved);
+        }
         if meta.kind == ClassKind::CaseClass && meta.has_body_defs {
             self.lower_case_class_methods(&meta, cd)?;
         }
@@ -4475,7 +4522,17 @@ impl LowerCtx {
             return Ok(());
         }
         let lin = linearized_ancestors(&sym, &self.class_metas);
-        self.lower_template_impl(&meta, &lin, cd, &[])
+        if !nested_classes.is_empty() {
+            self.scopes.push(Scope {
+                path: nested_path,
+                package: false,
+            });
+        }
+        let res = self.lower_template_impl(&meta, &lin, cd, &[]);
+        if !nested_classes.is_empty() {
+            self.scopes.pop();
+        }
+        res
     }
 
     fn lower_case_class_methods(
@@ -8909,6 +8966,24 @@ impl LowerCtx {
                 // A string, an array and a list have different lengths (ADR 0307).
                 return self.unknown_member(&recv, prop, node);
             }
+        }
+        if prop == "isEmpty" && recv.is_text() {
+            let empty = prim(
+                PrimOp::Eq,
+                vec![prim(PrimOp::StrLen, vec![recv.expr]), int(0)], // default: empty string length
+            );
+            return Ok(TypedExpr::boolean(empty));
+        }
+        if prop == "last" && recv.is_text() {
+            let s = self.fresh.fresh("_s");
+            let idx = prim(
+                PrimOp::Sub,
+                vec![prim(PrimOp::StrLen, vec![var(&s)]), int(1)], // default: last byte offset
+            );
+            let read = self.char_at(var(&s), idx);
+            return Ok(
+                TypedExpr::scalar(let_in(&s, recv.expr, read)).with_ty(Ty::Con("Char".to_owned()))
+            );
         }
         // A value of an unknown type is still taken as an integer (ADR 0305).
         let scalar = recv.class_sym.is_none() && !is_not_scalar(&recv);

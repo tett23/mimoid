@@ -995,6 +995,8 @@ impl Infer {
             (_, "hashCode") => return value(con("Int")),
             (_, "equals") => return Some(Sig::function(vec![Ty::Undetermined], con("Boolean"))),
             ("String" | "Array", "length") => return value(con("Int")),
+            ("String", "isEmpty") => return value(con("Boolean")),
+            ("String", "last") => return value(con("Char")),
             ("String", "charAt") => return Some(Sig::function(vec![con("Int")], con("Char"))),
             ("String", "compareTo") => {
                 return Some(Sig::function(vec![con("String")], con("Int")));
@@ -1137,6 +1139,15 @@ impl Infer {
             && let Ok(Some(n)) = self.ctx.resolve_name(&parts[0], any_kind, node)
         {
             return (definition(&n.symbol), 1);
+        }
+        if parts.len() == 1
+            && let Some(ty) = self
+                .ctx
+                .expand_stdlib_candidates(parts)
+                .into_iter()
+                .find_map(|c| crate::lower::stdlib_constant_type(&c.join(".")))
+        {
+            return (Callee::value(ty), 1);
         }
         for used in 2..parts.len() {
             let found = crate::lower::constant_type(&parts[..used].join(".")).or_else(|| {

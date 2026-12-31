@@ -158,3 +158,89 @@ object Probe {
         "3\n3\nABC\nABC\n3\n65\n67\nABC\n0\n0\n\n16\n0123456789é😀\n",
     );
 }
+
+#[test]
+fn import_file_separator_char_direct_member() {
+    let main = r#"
+import java.io.File.separatorChar
+
+object Probe {
+  def sanitizePath(path: String): String =
+    if (path.isEmpty) path
+    else if (path.last != separatorChar) path + separatorChar
+    else path
+
+  def main(args: Array[String]): Unit = {
+    println(separatorChar)
+    println(sanitizePath(""))
+    println(sanitizePath("a/b"))
+    println(sanitizePath("a/b/"))
+  }
+}
+"#;
+    let mods = compile_files(&[("Probe.scala", main)]);
+    assert_e2e_without_and_with_optimization(&mods, "/\n\na/b/\na/b/\n");
+}
+
+#[test]
+fn typed_pattern_interrupt_throwables() {
+    let main = r#"
+import java.nio.channels.ClosedByInterruptException
+
+object Probe {
+  def isInterrupt(t: Throwable): Boolean = t match {
+    case _: InterruptedException => true
+    case _: ClosedByInterruptException => true
+    case _ => false
+  }
+
+  def main(args: Array[String]): Unit = {
+    println(isInterrupt(new InterruptedException("stop")))
+    println(isInterrupt(new ClosedByInterruptException()))
+    println(isInterrupt(new RuntimeException("other")))
+  }
+}
+"#;
+    let mods = compile_files(&[("Probe.scala", main)]);
+    assert_e2e_without_and_with_optimization(&mods, "true\ntrue\nfalse\n");
+}
+
+#[test]
+fn typed_pattern_some_nested_trait() {
+    let main = r#"
+trait CmdLineParser {
+  sealed trait Opt[+T]
+  trait Flag extends Opt[Unit]
+  case class StrOpt(name: String) extends Opt[String]
+
+  val helpFlag: Opt[Unit] = new Flag {}
+  val nameOpt: Opt[String] = StrOpt("name")
+
+  def getOpt(s: String): Option[Opt[Any]] = s match {
+    case "help" => Some(helpFlag)
+    case "name" => Some(nameOpt)
+    case _ => None
+  }
+
+  def parse(args: List[String]): String = args match {
+    case a1 :: a2 :: as => getOpt(a1) match {
+      case Some(o: Flag) => "flag:" + a2 + "," + parse(as)
+      case Some(o: StrOpt) => "str:" + o.name + "=" + a2 + "," + parse(as)
+      case _ => "unknown:" + a1
+    }
+    case _ => "done"
+  }
+}
+
+object Parser extends CmdLineParser
+
+object Probe {
+  def main(args: Array[String]): Unit = {
+    println(Parser.parse(List("help", "1", "name", "alice")))
+    println(Parser.parse(List("other", "x")))
+  }
+}
+"#;
+    let mods = compile_files(&[("Probe.scala", main)]);
+    assert_e2e_without_and_with_optimization(&mods, "flag:1,str:name=alice,done\nunknown:other\n");
+}
