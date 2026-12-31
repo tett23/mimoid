@@ -323,7 +323,7 @@ PowExpr <- PrefixExpr(m, im) (Infix(im) PowOp PowExpr(m, im))?
 
 PrefixExpr(m :: Int, im :: Int) :: ()
 PrefixExpr <- PrefixOp PrefixExpr(m, im)
-            / KeywordExpr(m)
+            / KeywordExpr(m, _col)
             / AppExpr(m, im)
 
 # The operators. An operator is the longest run of operator characters
@@ -375,7 +375,7 @@ Offside <- &{ _col >= m }
 Ctx(k :: Int, m :: Int) :: ()
 Ctx <- &{ _col >= k } / &{ _col + 1 >= m }
 
-KeywordExpr(m :: Int) :: ()
+KeywordExpr(m :: Int, k :: Int) :: ()
 KeywordExpr <- IfExpr(m, _col)
              / MatchExpr(m)
              / K<'function'> Clauses(m)
@@ -383,7 +383,7 @@ KeywordExpr <- IfExpr(m, _col)
              / TryExpr(m, _col)
              / K<'while'> BlockAt(_col, _col + 1, _col + 1) K<'do'> BlockAt(_col, _col + 1, _col + 1) K<'done'>?
              / ForExpr(m)
-             / LetAt(_col) K<'in'> BlockAt(_col, _col + 1, _col + 1)
+             / LetAt(k) (K<'in'> BlockAt(_col, _col + 1, _col + 1) / &{ _col >= k } BlockAt(_col, _col + 1, _col + 1))
              / K<'fixed'> TypedExpr(m, m)
 
 IfExpr(m :: Int, k :: Int) :: ()
@@ -432,6 +432,7 @@ AppExpr <- AppHead(m, im) (Offside(m) ArgExpr(m, im))*
 
 AppHead(m :: Int, im :: Int) :: ()
 AppHead <- K<'lazy'> AppExpr(m, im)
+         / K<'lazy'> &{ _col >= m } KeywordExpr(m, _col)
          / K<'assert'> AppExpr(m, im)
          / K<'upcast'> AppExpr(m, im)
          / K<'downcast'> AppExpr(m, im)
