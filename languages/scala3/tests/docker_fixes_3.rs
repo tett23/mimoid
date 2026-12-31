@@ -312,3 +312,38 @@ object Probe {
     let mods = compile_files(&[("Probe.scala", main)]);
     assert_e2e_without_and_with_optimization(&mods, "a,b\n1-2-3\nx:y\n");
 }
+
+#[test]
+fn cmdline_parser_nested_optmap_overloaded_apply_links_cleanly() {
+    let parser = r#"
+package org.scalacheck.util
+
+trait CmdLineParser {
+  sealed trait Opt[+T]
+  trait Flag extends Opt[Unit]
+  trait IntOpt extends Opt[Int]
+
+  class OptMap(val flagVal: Boolean, val intVal: Int) {
+    def apply(opt: Flag): Boolean = flagVal
+    def apply(opt: IntOpt): Int = intVal
+    def apply[T](opt: Opt[T], default: T): T = default
+  }
+
+  case class OptMapCase(val flagVal: Boolean, val intVal: Int) {
+    def apply(opt: Flag): Boolean = flagVal
+    def apply(opt: IntOpt): Int = intVal
+  }
+}
+"#;
+    let main = r#"
+import org.scalacheck.util.CmdLineParser
+
+object DummyMain {
+  def main(args: Array[String]): Unit = {
+    println("linked")
+  }
+}
+"#;
+    let mods = compile_files(&[("DummyMain.scala", main), ("CmdLineParser.scala", parser)]);
+    assert_e2e_without_and_with_optimization(&mods, "linked\n");
+}

@@ -4547,6 +4547,7 @@ impl LowerCtx {
             .map(|(t, _)| *t)
             .unwrap_or_else(|| ctor_hash(&meta.symbol));
         let fields = cases::layout(meta).map_or_else(Vec::new, |l| l.fields);
+        let mut seen_methods: BTreeMap<String, usize> = BTreeMap::new();
         for ts in template_stats(cd) {
             let Some(def) = ts.child_rule("Def") else {
                 continue;
@@ -4605,7 +4606,18 @@ impl LowerCtx {
                 pnames.push(pv);
             }
             self.note_by_name_params(dd, &pnames[1..]);
-            let symbol = format!("{}__{mname}", meta.symbol);
+            let base_symbol = format!("{}__{mname}", meta.symbol);
+            let count = seen_methods.entry(mname.clone()).or_insert(0);
+            let mut symbol = if *count == 0 {
+                base_symbol.clone()
+            } else {
+                format!("{base_symbol}__overload{}", *count)
+            };
+            while self.funcs.iter().any(|f| f.name == symbol) {
+                *count += 1;
+                symbol = format!("{base_symbol}__overload{}", *count);
+            }
+            *count += 1;
             let types = self.bind_types(&symbol, &type_params_of(dd), &mut env, &mut scope);
             let prev_cls = self.current_class.replace(meta.symbol.clone());
             let prev_this = self.current_this.replace(this_v.clone());
@@ -5049,6 +5061,7 @@ impl LowerCtx {
         self_alias: Option<&str>,
         extra_env: &[(String, Binding)],
     ) -> Result<(), String> {
+        let mut seen_methods: BTreeMap<String, usize> = BTreeMap::new();
         for ts in tstats {
             let Some(def) = ts.child_rule("Def") else {
                 continue;
@@ -5124,7 +5137,18 @@ impl LowerCtx {
             }
             let prev_cls = self.current_class.replace(meta.symbol.clone());
             let prev_this = self.current_this.replace(this_v);
-            let symbol = format!("{}__{mname}", meta.symbol);
+            let base_symbol = format!("{}__{mname}", meta.symbol);
+            let count = seen_methods.entry(mname.clone()).or_insert(0);
+            let mut symbol = if *count == 0 {
+                base_symbol.clone()
+            } else {
+                format!("{base_symbol}__overload{}", *count)
+            };
+            while self.funcs.iter().any(|f| f.name == symbol) {
+                *count += 1;
+                symbol = format!("{base_symbol}__overload{}", *count);
+            }
+            *count += 1;
             if !self.env.inference.classes.contains_key(&meta.symbol) {
                 let key = format!("{}@{}", self.input_index, dd.span.start.offset);
                 self.type_keys.insert(symbol.clone(), key);
