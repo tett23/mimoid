@@ -295,3 +295,20 @@ object Probe {
         "(k,42)\nk\n42\n(opt,Some(v))\nopt\nSome(v)\n((1,a),true)\n",
     );
 }
+
+#[test]
+fn list_append_operator_colon_plus() {
+    let main = r#"
+object Probe {
+  def main(args: Array[String]): Unit = {
+    val xs: List[String] = Nil
+    val ys = xs :+ "a" :+ "b"
+    println(ys.mkString(","))
+    println((List(1, 2) :+ 3).mkString("-"))
+    println(List("x").:+("y").mkString(":"))
+  }
+}
+"#;
+    let mods = compile_files(&[("Probe.scala", main)]);
+    assert_e2e_without_and_with_optimization(&mods, "a,b\n1-2-3\nx:y\n");
+}

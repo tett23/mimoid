@@ -2182,6 +2182,13 @@ impl Infer {
                 };
                 return Ty::app(con("List"), self.shared(l.clone(), element));
             }
+            ":+" => {
+                let element = match l.spine() {
+                    (Ty::Con(list), args) if list == "List" && args.len() == 1 => args[0].clone(),
+                    _ => return Ty::Undetermined,
+                };
+                return Ty::app(con("List"), self.shared(element, r.clone()));
+            }
             "->" => return tuple(vec![l.clone(), r.clone()]),
             "==" | "!=" | "&&" | "||" | "eq" | "ne" => return con("Boolean"),
             "+" if is(l, "String") || is(r, "String") => return con("String"),
