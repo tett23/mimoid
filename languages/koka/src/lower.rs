@@ -715,6 +715,7 @@ impl SubCtx {
             cctx_emitted: false,
             reads_environment: false,
             hole: None,
+            wildcards: BTreeMap::new(),
             scope: self.scope,
             plans: self.plans,
             places: self.places,
@@ -757,6 +758,8 @@ struct LowerCtx {
     reads_environment: bool,
     /// The variable for the `hole` of the `ctx` that is being lowered.
     hole: Option<String>,
+    /// Unbound `_` atoms mapped to their implicit lambda parameters.
+    wildcards: BTreeMap<typeck::Key, String>,
     scope: Rc<Scope>,
     /// The overloads and implicit arguments the type checker selected (ADR 0061).
     plans: Rc<BTreeMap<typeck::Key, Plan>>,
@@ -795,6 +798,7 @@ impl LowerCtx {
             cctx_emitted: false,
             reads_environment: false,
             hole: None,
+            wildcards: BTreeMap::new(),
             scope,
             plans,
             places,
@@ -2106,6 +2110,48 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
+        if typeck::is_bare_wildcard(node) {
+            return self.lower_expr_inner(node, env, scope);
+        }
+        let wilds = typeck::collect_wildcards(node);
+        if !wilds.is_empty()
+            && !wilds
+                .iter()
+                .all(|w| self.wildcards.contains_key(&typeck::key(w)))
+        {
+            let mut inner_scope = scope.clone();
+            let mut params = Vec::with_capacity(wilds.len());
+            let mut saved = Vec::with_capacity(wilds.len());
+            for w in wilds {
+                let p = self.fresh.fresh("_wild");
+                let k = typeck::key(w);
+                saved.push((k, self.wildcards.insert(k, p.clone())));
+                inner_scope.insert(p.clone());
+                params.push(p);
+            }
+            let body = self.lower_expr_inner(node, env, &inner_scope);
+            for (k, prev) in saved {
+                match prev {
+                    Some(v) => {
+                        self.wildcards.insert(k, v);
+                    }
+                    None => {
+                        self.wildcards.remove(&k);
+                    }
+                }
+            }
+            let body = self.function_body(body?.expr)?;
+            return Ok(TypedExpr::scalar(self.lift_closure(params, body, scope)));
+        }
+        self.lower_expr_inner(node, env, scope)
+    }
+
+    fn lower_expr_inner(
+        &mut self,
+        node: &CstNode,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<TypedExpr, String> {
         if let Some(we) = node.child_rule("WithExpr")
             && let Some(ws) = we.child_rule("WithStat")
             && let Some(ble) = we.child_rule("BlockExpr")
@@ -3069,6 +3115,7 @@ impl LowerCtx {
             // A block argument `{ ... }` is a function of no parameters (ADR 0058).
             let value = match e.child_rule("Block") {
                 Some(blk) => self.lower_trailing(&[blk], env, scope)?.remove(0),
+                None if typeck::is_bare_wildcard(e) => self.lower_expr_inner(e, env, scope)?,
                 None => self.lower_expr(e, env, scope)?,
             };
             let named = arg.child_rule("Expr").is_some();
@@ -3298,6 +3345,11 @@ impl LowerCtx {
                 Some(context) => Ok(TypedExpr::scalar(context)),
                 None => self.stop_or_error(ill_formed_context(at)),
             };
+        }
+        if typeck::is_wildcard_atom(atom)
+            && let Some(name) = self.wildcards.get(&typeck::key(atom))
+        {
+            return Ok(TypedExpr::scalar(var(name)));
         }
         // `_`.
         self.stop_expression(atom)

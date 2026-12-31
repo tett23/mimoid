@@ -1067,6 +1067,8 @@ struct Checker<'a> {
     /// Where the `ctx` starts whose value is being checked.
     context: Option<Pos>,
     hole_ty: Option<Ty>,
+    /// Unbound `_` atoms mapped to their implicit lambda parameter types.
+    wildcards: BTreeMap<Key, Ty>,
     s: Subst,
     plans: BTreeMap<Key, Plan>,
     /// The results of the functions around the expression, and whether a `return` gave one.
@@ -1302,6 +1304,7 @@ pub(crate) fn check_with(
         ctor_defaults,
         hole_ty: None,
         context: None,
+        wildcards: BTreeMap::new(),
         s: Subst::new(),
         plans: BTreeMap::new(),
         results: Vec::new(),
@@ -2603,7 +2606,9 @@ impl<'a> Checker<'a> {
             && pending.iter().any(|p| {
                 matches!(
                     p.kind,
-                    PendingKind::LambdaOrBlock(..) | PendingKind::Rest(_)
+                    PendingKind::LambdaOrBlock(..)
+                        | PendingKind::Rest(_)
+                        | PendingKind::WildcardLambda(..)
                 )
             });
         let mut out = Vec::with_capacity(slots.len());
@@ -3000,6 +3005,41 @@ impl<'a> Checker<'a> {
     }
 
     fn expr(&mut self, node: &CstNode, env: &Env, exp: Option<&Ty>) -> Ty {
+        if is_bare_wildcard(node) {
+            return self.expr_inner(node, env, exp);
+        }
+        let wilds = collect_wildcards(node);
+        if !wilds.is_empty() && !wilds.iter().all(|w| self.wildcards.contains_key(&key(w))) {
+            let params: Vec<(Key, Ty)> = wilds.iter().map(|w| (key(w), self.s.fresh())).collect();
+            let ps: Vec<Ty> = params.iter().map(|(_, t)| t.clone()).collect();
+            let ret = self.s.fresh();
+            let fun = fun_ty(ps, ret.clone());
+            if let Some(expected) = exp {
+                self.unify_at(node.span.start, expected, &fun);
+            }
+            let saved: Vec<_> = params
+                .into_iter()
+                .map(|(k, t)| (k, self.wildcards.insert(k, t)))
+                .collect();
+            let at = result_position(node);
+            let bt = self.function_body(at, ret.clone(), |ck| ck.expr_inner(node, env, Some(&ret)));
+            for (k, prev) in saved {
+                match prev {
+                    Some(t) => {
+                        self.wildcards.insert(k, t);
+                    }
+                    None => {
+                        self.wildcards.remove(&k);
+                    }
+                }
+            }
+            self.unify_at(at, &ret, &bt);
+            return fun;
+        }
+        self.expr_inner(node, env, exp)
+    }
+
+    fn expr_inner(&mut self, node: &CstNode, env: &Env, exp: Option<&Ty>) -> Ty {
         if let Some(we) = node.child_rule("WithExpr")
             && let Some(ws) = we.child_rule("WithStat")
             && let Some(ble) = we.child_rule("BlockExpr")
@@ -3977,6 +4017,22 @@ impl<'a> Checker<'a> {
         if let Some(n) = e.child_rule("Block").or(lam) {
             return self.defer(n, env, pending);
         }
+        if is_bare_wildcard(e) {
+            return self.expr_inner(e, env, None);
+        }
+        let wilds = collect_wildcards(e);
+        if !wilds.is_empty() {
+            let params: Vec<(Key, Ty)> = wilds.iter().map(|w| (key(w), self.s.fresh())).collect();
+            let ps: Vec<Ty> = params.iter().map(|(_, t)| t.clone()).collect();
+            let ret = self.s.fresh();
+            let t = fun_ty(ps, ret.clone());
+            pending.push(Pending {
+                kind: PendingKind::WildcardLambda(e, params),
+                ret,
+                env: env.clone(),
+            });
+            return t;
+        }
         if let Some(ic) = bare_idcon(e) {
             let raw = ic.collect_text().trim().to_owned();
             if !matches!(raw.as_str(), "True" | "true" | "False" | "false")
@@ -4097,6 +4153,27 @@ impl<'a> Checker<'a> {
                         ck.rest(rest.body, &p.env, Some(&p.ret))
                     });
                     self.unify_at(at, &p.ret, &t);
+                }
+                PendingKind::WildcardLambda(node, params) => {
+                    let saved: Vec<_> = params
+                        .into_iter()
+                        .map(|(k, t)| (k, self.wildcards.insert(k, t)))
+                        .collect();
+                    let at = result_position(node);
+                    let ret = p.ret.clone();
+                    let bt =
+                        self.function_body(at, ret, |ck| ck.expr_inner(node, &p.env, Some(&p.ret)));
+                    for (k, prev) in saved {
+                        match prev {
+                            Some(t) => {
+                                self.wildcards.insert(k, t);
+                            }
+                            None => {
+                                self.wildcards.remove(&k);
+                            }
+                        }
+                    }
+                    self.unify_at(at, &p.ret, &bt);
                 }
                 PendingKind::FuncVal { ic, raw } => {
                     let want = self.s.apply(&p.ret);
@@ -4619,6 +4696,13 @@ impl<'a> Checker<'a> {
                 }
             };
         }
+        if is_wildcard_atom(atom) {
+            return self
+                .wildcards
+                .get(&key(atom))
+                .cloned()
+                .unwrap_or(Ty::Undetermined);
+        }
         Ty::Undetermined
     }
 
@@ -4766,6 +4850,8 @@ enum PendingKind<'n> {
     LambdaOrBlock(&'n CstNode, Vec<(ParamInfo, Ty)>),
     /// The rest of a block after `with`. Its parameter is in the environment.
     Rest(Rest<'n>),
+    /// An expression containing unbound `_` wildcard parameters (e.g. `_.show.println`).
+    WildcardLambda(&'n CstNode, Vec<(Key, Ty)>),
     FuncVal {
         ic: &'n CstNode,
         raw: String,
@@ -4880,6 +4966,106 @@ fn is_literal_or_list(e: &CstNode) -> bool {
 
 fn bare_idcon(e: &CstNode) -> Option<&CstNode> {
     bare_atom(e, "IdCon")
+}
+
+/// Whether `atom` is a bare `_` wildcard in expression position (not `_foo`).
+pub(crate) fn is_wildcard_atom(atom: &CstNode) -> bool {
+    atom.kind == "Atom"
+        && atom
+            .children
+            .iter()
+            .any(|c| c.is_token && c.kind == "WildcardTok" && c.text == "_")
+}
+
+/// Whether `e` is just a bare `_` expression (with no operators or suffixes).
+pub(crate) fn is_bare_wildcard(e: &CstNode) -> bool {
+    let Some(oe) = e
+        .child_rule("BasicExpr")
+        .and_then(|b| b.child_rule("OpExpr"))
+    else {
+        return false;
+    };
+    if !oe.child_rules("OperatorVar").is_empty() {
+        return false;
+    }
+    let Some(pre) = oe.child_rule("PrefixExpr") else {
+        return false;
+    };
+    if !pre.child_rules("PrefixOp").is_empty() {
+        return false;
+    }
+    let Some(ae) = pre.child_rule("AppExpr") else {
+        return false;
+    };
+    if ae.children.iter().any(|c| {
+        !c.is_token
+            && matches!(
+                c.kind.as_str(),
+                "DotSuffix" | "Applier" | "Indexer" | "Block" | "Lambda" | "LambdaLine"
+            )
+    }) {
+        return false;
+    }
+    ae.child_rule("Atom").is_some_and(is_wildcard_atom)
+}
+
+/// Collect unbound `_` wildcard `Atom` nodes belonging to `node`'s implicit lambda, in
+/// left-to-right source order. Bare `_` arguments bubble up to the enclosing expression
+/// (`foo(_, 2)` -> `fn(x) foo(x, 2)`, `zipwith(_, _)` -> `fn(x, y) zipwith(x, y)`), while
+/// compound arguments (`_.show.println`, `_ + 1`, `inc(_)`) form their own lambdas.
+pub(crate) fn collect_wildcards<'n>(node: &'n CstNode) -> Vec<&'n CstNode> {
+    fn walk<'n>(node: &'n CstNode, out: &mut Vec<&'n CstNode>) {
+        if node.is_token {
+            return;
+        }
+        match node.kind.as_str() {
+            "Lambda" | "LambdaLine" | "Block" | "HandlerExpr" | "OpClauses" | "MatchRule"
+            | "WithStat" | "WithExpr" | "ValExpr" | "LocalFunDecl" | "LocalValDecl" | "VarDecl"
+            | "FunDef" | "Pattern" | "PatAtom" | "ParamId" | "Binder" | "PType" | "PTypeScheme"
+            | "TId" | "TLabel" | "DefaultExpr" | "OpParams" | "ReturnExpr" => {
+                return;
+            }
+            "Atom" if is_wildcard_atom(node) => {
+                out.push(node);
+                return;
+            }
+            "Atom" if node.has_token("ctx") => return,
+            "AppExpr" => {
+                // Keep `(_ + 1)(41)` scoped to the parenthesized expression rather than lifting
+                // `_` past the applier.
+                let skip_paren = node.child_rule("Atom").is_some_and(|a| {
+                    a.child_rule("TupleExpr")
+                        .is_some_and(|te| te.child_rules("AExpr").len() == 1)
+                }) && node.child_rule("Applier").is_some();
+                for c in &node.children {
+                    if skip_paren && c.kind == "Atom" {
+                        continue;
+                    }
+                    walk(c, out);
+                }
+                return;
+            }
+            "Argument" => {
+                let expr = node.child_rule("Expr").or_else(|| {
+                    node.child_rule("AExpr")
+                        .and_then(|ae| ae.child_rule("Expr"))
+                });
+                if let Some(e) = expr
+                    && is_bare_wildcard(e)
+                {
+                    walk(e, out);
+                }
+                return;
+            }
+            _ => {}
+        }
+        for c in &node.children {
+            walk(c, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(node, &mut out);
+    out
 }
 
 /// How a call fills one parameter.
