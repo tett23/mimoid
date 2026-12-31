@@ -20,8 +20,8 @@ use crate::lower::{
 use decls::is_private;
 use mimoid_lang_common::cli::SourceText;
 use mimoid_lang_common::infer::{
-    DataType, Display, Inference, RuntimeType, Scheme, TypeTable, UndeterminedPlace, free_metas,
-    is_determined, place_of,
+    DataType, Display, Inference, RuntimeKind, RuntimeType, Scheme, TypeTable, UndeterminedPlace,
+    free_metas, is_determined, place_of,
 };
 use mimoid_lang_common::names::{ModulePath, NameEnv};
 use mimoid_lang_common::peghs::CstNode;
@@ -55,6 +55,152 @@ pub(crate) fn is_lazy_create(path: &[String]) -> bool {
         .unwrap_or(path)
         .iter()
         .eq([LAZY, "Create"])
+}
+
+/// Whether `path` is `Unchecked.defaultof`.
+pub(crate) fn is_unchecked_defaultof(path: &[String]) -> bool {
+    let path = path
+        .strip_prefix(&[
+            "Microsoft".to_owned(),
+            "FSharp".to_owned(),
+            "Core".to_owned(),
+        ])
+        .unwrap_or(path);
+    let path = path.strip_prefix(&["Operators".to_owned()]).unwrap_or(path);
+    path.iter().eq(["Unchecked", "defaultof"])
+}
+
+/// Whether `path` is `String.Join` of .NET.
+pub(crate) fn is_string_join(path: &[String]) -> bool {
+    path.strip_prefix(&["System".to_owned()])
+        .unwrap_or(path)
+        .iter()
+        .eq(["String", "Join"])
+}
+
+/// Whether `path` is `String.Equals` of .NET.
+pub(crate) fn is_string_equals(path: &[String]) -> bool {
+    path.strip_prefix(&["System".to_owned()])
+        .unwrap_or(path)
+        .iter()
+        .eq(["String", "Equals"])
+}
+
+/// Whether `path` is `String.Concat` of .NET.
+pub(crate) fn is_string_concat(path: &[String]) -> bool {
+    path.strip_prefix(&["System".to_owned()])
+        .unwrap_or(path)
+        .iter()
+        .eq(["String", "Concat"])
+}
+
+pub(crate) const STRING_BUILDER: &str = "System.Text.StringBuilder";
+
+/// Whether `path` is `StringBuilder`, `Text.StringBuilder`, or `System.Text.StringBuilder`.
+pub(crate) fn is_string_builder(path: &[String]) -> bool {
+    let path = path.strip_prefix(&["System".to_owned()]).unwrap_or(path);
+    let path = path.strip_prefix(&["Text".to_owned()]).unwrap_or(path);
+    path.iter().eq(["StringBuilder"])
+}
+
+pub(crate) const STRING_COMPARISON: &str = "StringComparison";
+
+/// The integer value of a `System.StringComparison` member.
+pub(crate) fn string_comparison_value(path: &[String]) -> Option<i64> {
+    let [ty, member] = path.strip_prefix(&["System".to_owned()]).unwrap_or(path) else {
+        return None;
+    };
+    if ty != STRING_COMPARISON {
+        return None;
+    }
+    Some(match member.as_str() {
+        "CurrentCulture" => 0,
+        "CurrentCultureIgnoreCase" => 1,
+        "InvariantCulture" => 2,
+        "InvariantCultureIgnoreCase" => 3,
+        "Ordinal" => 4,
+        "OrdinalIgnoreCase" => 5,
+        _ => return None,
+    })
+}
+
+pub(crate) const STRING_SPLIT_OPTIONS: &str = "StringSplitOptions";
+
+/// The integer value of a `System.StringSplitOptions` member.
+pub(crate) fn string_split_options_value(path: &[String]) -> Option<i64> {
+    let [ty, member] = path.strip_prefix(&["System".to_owned()]).unwrap_or(path) else {
+        return None;
+    };
+    if ty != STRING_SPLIT_OPTIONS {
+        return None;
+    }
+    Some(match member.as_str() {
+        "None" => 0,
+        "RemoveEmptyEntries" => 1,
+        "TrimEntries" => 2,
+        _ => return None,
+    })
+}
+
+/// Whether `path` is `Char.ToUpperInvariant` / `Char.ToLowerInvariant` of .NET.
+pub(crate) fn char_change_case(path: &[String]) -> Option<bool> {
+    let [ty, member] = path.strip_prefix(&["System".to_owned()]).unwrap_or(path) else {
+        return None;
+    };
+    if ty != "Char" {
+        return None;
+    }
+    match member.as_str() {
+        "ToUpperInvariant" => Some(true),
+        "ToLowerInvariant" => Some(false),
+        _ => None,
+    }
+}
+
+/// The predicate name of `Double.IsNaN` / `Double.IsInfinity` / `Double.IsPositiveInfinity` /
+/// `Double.IsNegativeInfinity` (with optional `System.`).
+pub(crate) fn double_predicate(path: &[String]) -> Option<&'static str> {
+    let [ty, member] = path.strip_prefix(&["System".to_owned()]).unwrap_or(path) else {
+        return None;
+    };
+    if ty != "Double" {
+        return None;
+    }
+    match member.as_str() {
+        "IsNaN" => Some("IsNaN"),
+        "IsInfinity" => Some("IsInfinity"),
+        "IsPositiveInfinity" => Some("IsPositiveInfinity"),
+        "IsNegativeInfinity" => Some("IsNegativeInfinity"),
+        _ => None,
+    }
+}
+
+/// The predicate name of `Char.IsLetterOrDigit` / `IsLetter` / `IsDigit` / `IsUpper` / `IsLower` /
+/// `IsWhiteSpace` (with optional `System.`).
+pub(crate) fn char_predicate(path: &[String]) -> Option<&'static str> {
+    let [ty, member] = path.strip_prefix(&["System".to_owned()]).unwrap_or(path) else {
+        return None;
+    };
+    if ty != "Char" {
+        return None;
+    }
+    match member.as_str() {
+        "IsLetterOrDigit" => Some("IsLetterOrDigit"),
+        "IsLetter" => Some("IsLetter"),
+        "IsDigit" => Some("IsDigit"),
+        "IsUpper" => Some("IsUpper"),
+        "IsLower" => Some("IsLower"),
+        "IsWhiteSpace" => Some("IsWhiteSpace"),
+        _ => None,
+    }
+}
+
+/// Whether `path` is `Boolean.TryParse` or `System.Boolean.TryParse`.
+pub(crate) fn is_boolean_try_parse(path: &[String]) -> bool {
+    path.strip_prefix(&["System".to_owned()])
+        .unwrap_or(path)
+        .iter()
+        .eq(["Boolean", "TryParse"])
 }
 pub(crate) const RESULT: &str = "Result";
 /// The type of the values that `ref` makes, and its declaration in the library.
@@ -828,7 +974,47 @@ fn infer_program(
     }
     let mut data = library_data;
     data.extend(inputs.data);
-    let runtime_types = inputs.runtime_types;
+    let mut runtime_types = inputs.runtime_types;
+    if sources
+        .iter()
+        .any(|s| contains_ident(&s.text, STRING_COMPARISON))
+        && !data.contains_key(STRING_COMPARISON)
+    {
+        data.insert(
+            STRING_COMPARISON.to_owned(),
+            DataType {
+                params: Vec::new(),
+                cases: Vec::new(),
+                display: Display::default(),
+            },
+        );
+        runtime_types
+            .entry(STRING_COMPARISON.to_owned())
+            .or_insert_with(|| RuntimeType {
+                name: "System.StringComparison".to_owned(),
+                kind: RuntimeKind::Enum { is_int: true },
+            });
+    }
+    if sources
+        .iter()
+        .any(|s| contains_ident(&s.text, STRING_SPLIT_OPTIONS))
+        && !data.contains_key(STRING_SPLIT_OPTIONS)
+    {
+        data.insert(
+            STRING_SPLIT_OPTIONS.to_owned(),
+            DataType {
+                params: Vec::new(),
+                cases: Vec::new(),
+                display: Display::default(),
+            },
+        );
+        runtime_types
+            .entry(STRING_SPLIT_OPTIONS.to_owned())
+            .or_insert_with(|| RuntimeType {
+                name: "System.StringSplitOptions".to_owned(),
+                kind: RuntimeKind::Enum { is_int: true },
+            });
+    }
     // A signature file may hide the constructors of a type.
     for (src, modules) in sources.iter().zip(&paths) {
         for module in modules.iter().filter(|_| is_signature(src)) {

@@ -428,7 +428,8 @@ Clause <- Pattern (K<'when'> TypedExpr(0, 0))? '->' Sp BlockAt(_col, _col + 1, _
 Bar <- '|' !OpChar ![\])}] Sp
 
 AppExpr(m :: Int, im :: Int) :: ()
-AppExpr <- AppHead(m, im) (Offside(m) ArgExpr(m, im))*
+AppExpr <- &(AtomicNoSp(m, im) AdjacentPrefixOp) AppHead(m, im)
+         / AppHead(m, im) (Offside(m) !(ArgExprNoSp(m, im) AdjacentPrefixOp) ArgExpr(m, im))* (Offside(m) ArgExpr(m, im))?
 
 AppHead(m :: Int, im :: Int) :: ()
 AppHead <- K<'lazy'> AppExpr(m, im)
@@ -452,6 +453,13 @@ AdjacentPrefixOp <- ('-' !'>' / '+' / '%' '%'? / '&' '&'? / '!' !'=' / '~' '~'? 
 # after it, since f<int>, f(x) and xs[i] need the next token to be adjacent.
 Atomic(m :: Int, im :: Int) :: ()
 Atomic <- AtomCore PostFix(m, im)* Sp
+
+AtomicNoSp(m :: Int, im :: Int) :: ()
+AtomicNoSp <- AtomCore PostFix(m, im)*
+
+ArgExprNoSp(m :: Int, im :: Int) :: ()
+ArgExprNoSp <- AdjacentPrefixOp AtomicNoSp(m, im)
+             / AtomicNoSp(m, im)
 
 PostFix(m :: Int, im :: Int) :: ()
 PostFix <- TypeArgsAdj

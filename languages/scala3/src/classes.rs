@@ -13,11 +13,19 @@ use mimoid_lang_common::peghs::CstNode;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const CLASS_META_PREFIX: &str = "%class:";
+pub const ANON_MEMBER_PREFIX: &str = "%anon_member:";
 pub const VAL_META_PREFIX: &str = "%val:";
 pub const VAL_INIT_SUFFIX: &str = "%init";
 pub const VAL_GET_OP_SUFFIX: &str = "%get";
 pub const VAL_SET_OP_SUFFIX: &str = "%set";
 pub const OBJ_INST_SUFFIX: &str = "__instance";
+pub const OBJ_META_SUFFIX: &str = "__obj";
+
+/// Key used for `ClassKind::Object` entries in `class_metas` and emitted runtime helpers so a
+/// companion `object` never collides with a `class` or `trait` sharing the same symbol.
+pub fn obj_meta_key(sym: &str) -> String {
+    format!("{sym}{OBJ_META_SUFFIX}")
+}
 
 pub const TAG_NONE: u32 = 102;
 pub const TAG_SOME: u32 = 103;
@@ -144,9 +152,17 @@ pub struct ScalaClassMeta {
 }
 
 impl ScalaClassMeta {
+    pub fn runtime_sym(&self) -> String {
+        if self.kind == ClassKind::Object {
+            obj_meta_key(&self.symbol)
+        } else {
+            self.symbol.clone()
+        }
+    }
+
     pub fn to_exported(&self) -> ExportedName {
         ExportedName {
-            name: format!("{CLASS_META_PREFIX}{}", self.symbol),
+            name: format!("{CLASS_META_PREFIX}{}", self.runtime_sym()),
             symbol: self.encode(),
             kind: NameKind::Value,
             public: false,
@@ -345,10 +361,18 @@ pub fn env_class_metas(env: &NameEnv) -> BTreeMap<String, ScalaClassMeta> {
         .values()
         .flat_map(|m| m.names.iter())
         .filter_map(|n| {
-            n.name.strip_prefix(CLASS_META_PREFIX)?;
+            let key = n.name.strip_prefix(CLASS_META_PREFIX)?;
             let meta = ScalaClassMeta::decode(&n.symbol)?;
-            Some((meta.symbol.clone(), meta))
+            Some((key.to_owned(), meta))
         })
+        .collect()
+}
+
+pub fn env_anon_members(env: &NameEnv) -> BTreeSet<String> {
+    env.modules
+        .values()
+        .flat_map(|m| m.names.iter())
+        .filter_map(|n| n.name.strip_prefix(ANON_MEMBER_PREFIX).map(str::to_owned))
         .collect()
 }
 
@@ -507,8 +531,15 @@ pub fn linearize_class(
 }
 
 pub fn linearized_ancestors(sym: &str, metas: &BTreeMap<String, ScalaClassMeta>) -> Vec<String> {
+    let key = if metas.contains_key(sym) {
+        sym.to_owned()
+    } else if metas.contains_key(&obj_meta_key(sym)) {
+        obj_meta_key(sym)
+    } else {
+        sym.to_owned()
+    };
     let mut visiting = BTreeSet::new();
-    linearize_class(sym, metas, &mut visiting)
+    linearize_class(&key, metas, &mut visiting)
 }
 
 pub fn field_cell_name(owner_sym: &str, field: &str) -> String {

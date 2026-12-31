@@ -687,9 +687,19 @@ impl LowerCtx {
             });
             let (kind, body) = if let Some(context) = context {
                 let raw = self.fresh.fresh("_raw_resume");
-                let pair = self.wrap_raw_context(&raw, &marker);
-                params.push(raw);
-                (HandlerKind::CaptureCont, let_in(context, pair, body))
+                let mut body = body;
+                let (rc_ctor, _) = self.resume_context_ctor();
+                self.rewrite_tail_rcontext_resume(&mut body, &context, &raw, &rc_ctor);
+                let mut free = BTreeSet::new();
+                collect_free_vars(&body, &BTreeSet::new(), &mut free);
+                params.push(raw.clone());
+                let body = if free.contains(&context) {
+                    let pair = self.wrap_raw_context(&raw, &marker);
+                    let_in(context, pair, body)
+                } else {
+                    body
+                };
+                (HandlerKind::CaptureCont, body)
             } else if let Some(resume_var) = captured_resume {
                 let raw = self.fresh.fresh("_raw_resume");
                 let clo = self.wrap_raw_resume(&raw, &marker);
@@ -1094,6 +1104,100 @@ impl LowerCtx {
                 triple,
             ),
         )
+    }
+
+    /// Rewrites tail-position `rcontext.resume(arg)` calls directly to `deep(Exit::Resumed(arg))`
+    /// when no prior expression on the path can touch `context`, avoiding redundant per-call
+    /// `receive(marker, ...)` frames and `@ResumeContext` wrappers.
+    fn rewrite_tail_rcontext_resume(
+        &mut self,
+        expr: &mut FrontendExpr,
+        context: &str,
+        raw: &str,
+        rc_ctor: &str,
+    ) {
+        let free_contains = |e: &FrontendExpr, name: &str| {
+            let mut free = BTreeSet::new();
+            collect_free_vars(e, &BTreeSet::new(), &mut free);
+            free.contains(name)
+        };
+        match expr {
+            FrontendExpr::Let {
+                name, value, body, ..
+            } => {
+                if name != context && !free_contains(value, context) {
+                    self.rewrite_tail_rcontext_resume(body, context, raw, rc_ctor);
+                }
+            }
+            FrontendExpr::If {
+                cond,
+                then_br,
+                else_br,
+            } => {
+                if !free_contains(cond, context) {
+                    self.rewrite_tail_rcontext_resume(then_br, context, raw, rc_ctor);
+                    self.rewrite_tail_rcontext_resume(else_br, context, raw, rc_ctor);
+                }
+            }
+            FrontendExpr::Case {
+                scrutinee,
+                alts,
+                default,
+            } => {
+                let direct_resume = matches!(scrutinee.as_ref(), FrontendExpr::Var(v) if v == context)
+                    && default.is_none()
+                    && alts.len() == 1
+                    && alts[0].ctor_name == rc_ctor
+                    && alts[0].bindings.len() == 3
+                    && match &alts[0].body {
+                        FrontendExpr::CallClosure { closure, args, .. } => {
+                            matches!(closure.as_ref(), FrontendExpr::Var(v) if v == &alts[0].bindings[0])
+                                && args.len() == 1
+                                && !free_contains(&args[0], context)
+                        }
+                        _ => false,
+                    };
+                if direct_resume {
+                    let arg = match &mut alts[0].body {
+                        FrontendExpr::CallClosure { args, .. } => {
+                            std::mem::replace(&mut args[0], unit())
+                        }
+                        _ => unreachable!(),
+                    };
+                    self.ctors.register_fixed(
+                        "__EffRawCtx".to_owned(),
+                        mimoid::mcore::TAG_EFF_RAW_CTX,
+                        2,
+                    );
+                    let deep = self.fresh.fresh("_raw_deep");
+                    let shallow = self.fresh.fresh("_raw_shallow");
+                    let resumed = self.exit(Exit::Resumed, vec![arg]);
+                    let body = call_clo(var(&deep), vec![resumed]);
+                    *expr = case_expr(
+                        var(raw),
+                        vec![FrontendAlt {
+                            tag: mimoid::mcore::TAG_EFF_RAW_CTX,
+                            ctor_name: "__EffRawCtx".to_owned(),
+                            bindings: vec![deep, shallow],
+                            body,
+                        }],
+                        None,
+                    );
+                    return;
+                }
+                if !free_contains(scrutinee, context) {
+                    for alt in alts {
+                        if !alt.bindings.iter().any(|b| b == context) {
+                            self.rewrite_tail_rcontext_resume(&mut alt.body, context, raw, rc_ctor);
+                        }
+                    }
+                    if let Some(d) = default {
+                        self.rewrite_tail_rcontext_resume(d, context, raw, rc_ctor);
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 
     /// The constructor for a `raw ctl` clause's `(resume, resume_shallow, finalize)` triple.

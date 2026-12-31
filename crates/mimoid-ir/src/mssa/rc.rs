@@ -1027,51 +1027,6 @@ pub(super) fn finalize_reuse_sites(
     }
 }
 
-pub(super) fn vreg_aliases(blocks: &[SsaBlock], reg: VReg) -> BTreeSet<VReg> {
-    let mut visited = BTreeSet::new();
-    let mut worklist = vec![reg];
-    while let Some(v) = worklist.pop() {
-        if !visited.insert(v) {
-            continue;
-        }
-        for b in blocks {
-            for inst in &b.insts {
-                if let SsaInst::Copy { dst, src } = inst
-                    && *src == v
-                {
-                    worklist.push(*dst);
-                }
-            }
-            let mut forward = |target: BlockId, args: &[VReg]| {
-                if let Some(tb) = blocks.get(target) {
-                    for (idx, &a) in args.iter().enumerate() {
-                        if a == v
-                            && let Some(&param) = tb.params.get(idx)
-                        {
-                            worklist.push(param);
-                        }
-                    }
-                }
-            };
-            match &b.term {
-                SsaTerm::Br { target, args } => forward(*target, args),
-                SsaTerm::CondBr {
-                    then_target,
-                    then_args,
-                    else_target,
-                    else_args,
-                    ..
-                } => {
-                    forward(*then_target, then_args);
-                    forward(*else_target, else_args);
-                }
-                _ => {}
-            }
-        }
-    }
-    visited
-}
-
 /// Inserts general Perceus `Dup` and `Drop` instructions across all RC-managed values
 /// (`HeapPtr`, `Bytes`, `HostOpaque`, `Unknown`) using the unified ownership summary and
 /// reuse plans (root ADR 0104, ADR 0146).

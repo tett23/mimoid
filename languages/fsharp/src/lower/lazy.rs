@@ -2,7 +2,7 @@
 //! the pattern `Lazy p`. A lazy value remembers its value, or the exception of its computation.
 
 use super::{Binding, LowerCtx, TypedExpr, atomic_base_ident, dot_target_name};
-use crate::typeck::{LAZY, argument_of, is_lazy_create};
+use crate::typeck::{LAZY, argument_of, is_lazy_create, is_unchecked_defaultof};
 use mimoid::frontend_ir::{CycleMode, FrontendCoreModule, FrontendExpr, OriginId, RuntimeOrigin};
 use mimoid_lang_common::ast_kit::Pat;
 use mimoid_lang_common::infer::place_of;
@@ -39,6 +39,9 @@ impl LowerCtx {
         atomic: &CstNode,
         env: &BTreeMap<String, Binding>,
     ) -> Result<Option<(TypedExpr, usize)>, String> {
+        if let Some(default) = self.unchecked_defaultof(atomic, env) {
+            return Ok(Some(default));
+        }
         match self.lazy_create(atomic, env) {
             None => match self.object_function_at(atomic, env)? {
                 None => self.library_function(atomic, env),
@@ -46,6 +49,37 @@ impl LowerCtx {
             },
             create => Ok(create),
         }
+    }
+
+    /// `Unchecked.defaultof<'T>` at the start of `atomic`, and the number of postfixes that its
+    /// name takes.
+    fn unchecked_defaultof(
+        &mut self,
+        atomic: &CstNode,
+        env: &BTreeMap<String, Binding>,
+    ) -> Option<(TypedExpr, usize)> {
+        let base = atomic_base_ident(atomic.child_rule("AtomCore")?)?;
+        if env.contains_key(&base) {
+            return None;
+        }
+        let mut path = vec![base];
+        for (i, pf) in atomic.child_rules("PostFix").into_iter().enumerate() {
+            if let Some(target) = pf.child_rule("DotTarget") {
+                path.push(dot_target_name(target));
+            } else if pf.child_rule("TypeArgsAdj").is_none() {
+                return None;
+            }
+            if is_unchecked_defaultof(&path) {
+                if self.resolve_name(&path).is_some() {
+                    return None;
+                }
+                let place = (place_of(atomic).0, place_of(pf).1);
+                let table = self.env.inference.tables.get(self.input_index);
+                let ty = table.and_then(|t| t.get(place)).cloned();
+                return Some((self.default_value(ty.as_ref()), i + 1));
+            }
+        }
+        None
     }
 
     /// Whether `atomic` is the member `Force` of a lazy value.
