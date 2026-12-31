@@ -347,3 +347,28 @@ object DummyMain {
     let mods = compile_files(&[("DummyMain.scala", main), ("CmdLineParser.scala", parser)]);
     assert_e2e_without_and_with_optimization(&mods, "linked\n");
 }
+
+#[test]
+fn method_get_with_one_arg_does_not_dispatch_to_zero_arg_try_get() {
+    let main = r#"
+class SimpleMap(val k: String, val v: String) {
+  def get(key: String): Option[String] =
+    if key == k then Some(v) else None
+}
+
+object Probe {
+  def lookup(m: SimpleMap, key: String): String = m.get(key) match {
+    case Some(x) => x
+    case None => "missing"
+  }
+
+  def main(args: Array[String]): Unit = {
+    val m = new SimpleMap("a", "alpha")
+    println(lookup(m, "a"))
+    println(lookup(m, "b"))
+  }
+}
+"#;
+    let mods = compile_files(&[("Probe.scala", main)]);
+    assert_e2e_without_and_with_optimization(&mods, "alpha\nmissing\n");
+}

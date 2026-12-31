@@ -8615,6 +8615,13 @@ impl LowerCtx {
         Some(self.of_type(TypedExpr::scalar(sum), &item))
     }
 
+    fn enum_method_matches_arity(&self, esym: &str, method: &str, arg_count: usize) -> bool {
+        self.class_metas
+            .get(esym)
+            .and_then(|m| m.methods.iter().find(|d| d.name == method))
+            .is_none_or(|d| d.arity == arg_count)
+    }
+
     fn lower_method_call(
         &mut self,
         recv: TypedExpr,
@@ -8752,6 +8759,9 @@ impl LowerCtx {
             let mut extra_alts = Vec::new();
             if let Some(ecands) = self.enum_by_method.get(method) {
                 for (esym, csym, tag, arity) in ecands {
+                    if !self.enum_method_matches_arity(esym, method, arg_exprs.len()) {
+                        continue;
+                    }
                     let binds: Vec<String> = (0..*arity).map(|_| self.fresh.fresh("_ef")).collect();
                     let scrut_var = self.fresh.fresh("_escr");
                     let recon = make_con(*tag, csym.clone(), binds.iter().map(var).collect());
@@ -8786,6 +8796,9 @@ impl LowerCtx {
             let mut extra_alts = Vec::new();
             if let Some(ecands) = self.enum_by_method.get(method) {
                 for (esym, csym, tag, arity) in ecands {
+                    if !self.enum_method_matches_arity(esym, method, arg_exprs.len()) {
+                        continue;
+                    }
                     let binds: Vec<String> = (0..*arity).map(|_| self.fresh.fresh("_ef")).collect();
                     let scrut_var = self.fresh.fresh("_escr");
                     let recon = make_con(*tag, csym.clone(), binds.iter().map(var).collect());
@@ -9160,6 +9173,9 @@ impl LowerCtx {
         // Enum methods when receiver static type is not tracked
         if let Some(ecands) = self.enum_by_method.get(prop) {
             for (esym, csym, tag, arity) in ecands {
+                if !self.enum_method_matches_arity(esym, prop, 0) {
+                    continue;
+                }
                 let binds: Vec<String> = (0..*arity).map(|_| self.fresh.fresh("_ef")).collect();
                 let scrut_var = self.fresh.fresh("_escr");
                 let recon = make_con(*tag, csym.clone(), binds.iter().map(var).collect());
