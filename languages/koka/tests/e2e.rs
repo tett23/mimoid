@@ -933,7 +933,7 @@ fn adr0052_i6_ambiguous_name_used_qualified_is_accepted() {
 
 #[test]
 fn adr0052_i7_non_pub_names_are_not_visible_to_other_modules() {
-    let util = "type tc\n  T(x : int)\n\nfun g(x : int) : int\n  x\n";
+    let util = "module util\n\ntype tc\n  T(x : int)\n\nfun g(x : int) : int\n  x\n";
     adr0052_assert_error(
         &[
             ("main.kk", "import util\n\nfun main()\n  println(g(1))\n"),

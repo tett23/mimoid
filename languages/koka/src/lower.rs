@@ -160,9 +160,17 @@ fn file_module_parts(path: &Path) -> Vec<String> {
 }
 
 /// `pub` and `public` export a declaration; no visibility and `private` do not.
-fn is_pub(decl: &CstNode) -> bool {
+pub(crate) fn default_pub(root: &CstNode) -> bool {
+    root.child_rule("ModuleHead").is_none()
+}
+
+pub(crate) fn is_pub_in(decl: &CstNode, default: bool) -> bool {
     decl.child_rule("Visibility")
-        .is_some_and(|v| v.collect_text().trim() != "private")
+        .map_or(default, |v| v.collect_text().trim() != "private")
+}
+
+fn is_pub(decl: &CstNode) -> bool {
+    is_pub_in(decl, false)
 }
 
 pub(crate) fn top_decls(root: &CstNode) -> Vec<&CstNode> {
@@ -176,6 +184,7 @@ pub(crate) fn top_decls(root: &CstNode) -> Vec<&CstNode> {
 /// `NameKind::Value` whose symbol is the qualified operation label used by `perform` and the
 /// handlers. A `val` is a function of no parameters (ADR 0058).
 fn declared_names(root: &CstNode, module: &ModulePath) -> Vec<ExportedName> {
+    let default = default_pub(root);
     let mut out = Vec::new();
     let mut syms = SymGen::default();
     let mut func = |name: String, arity: usize, public: bool| {
@@ -196,13 +205,21 @@ fn declared_names(root: &CstNode, module: &ModulePath) -> Vec<ExportedName> {
                     .and_then(|d| d.child_rule("Parameters"))
                     .map(|p| extract_koka_params(p).len())
                     .unwrap_or(0);
-                func(qi.collect_text().trim().to_owned(), arity, is_pub(pd));
+                func(
+                    qi.collect_text().trim().to_owned(),
+                    arity,
+                    is_pub_in(pd, default),
+                );
             } else if let Some(qi) = pd
                 .child_rule("ValDecl")
                 .and_then(|vd| vd.child_rule("Binder"))
                 .and_then(|b| b.child_rule("QIdentifier"))
             {
-                func(qi.collect_text().trim().to_owned(), 0, is_pub(pd));
+                func(
+                    qi.collect_text().trim().to_owned(),
+                    0,
+                    is_pub_in(pd, default),
+                );
             }
         } else if let Some(ed) = td.child_rule("ExternDecl")
             && let Some(qi) = ed.child_rule("QIdentifier")
@@ -210,7 +227,7 @@ fn declared_names(root: &CstNode, module: &ModulePath) -> Vec<ExportedName> {
             func(
                 qi.collect_text().trim().to_owned(),
                 extern_arity(ed),
-                is_pub(ed),
+                is_pub_in(ed, default),
             );
         }
     }
@@ -268,7 +285,7 @@ fn declared_names(root: &CstNode, module: &ModulePath) -> Vec<ExportedName> {
     }
     for td in top_decls(root) {
         if let Some(ed) = td.child_rule("EffectDecl") {
-            let public = is_pub(ed);
+            let public = is_pub_in(ed, default);
             let eff_sym = mask::effect_decl_name(ed).map(|eff_name| {
                 let sym = qualified_symbol(module, &eff_name);
                 out.push(ExportedName {
@@ -699,6 +716,7 @@ impl SubCtx {
             reads_environment: false,
             ensures_directory: false,
             hole: None,
+            wildcards: BTreeMap::new(),
             scope: self.scope,
             plans: self.plans,
             places: self.places,
@@ -742,6 +760,8 @@ struct LowerCtx {
     ensures_directory: bool,
     /// The variable for the `hole` of the `ctx` that is being lowered.
     hole: Option<String>,
+    /// Unbound `_` atoms mapped to their implicit lambda parameters.
+    wildcards: BTreeMap<typeck::Key, String>,
     scope: Rc<Scope>,
     /// The overloads and implicit arguments the type checker selected (ADR 0061).
     plans: Rc<BTreeMap<typeck::Key, Plan>>,
@@ -781,6 +801,7 @@ impl LowerCtx {
             reads_environment: false,
             ensures_directory: false,
             hole: None,
+            wildcards: BTreeMap::new(),
             scope,
             plans,
             places,
@@ -2106,6 +2127,48 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
+        if typeck::is_bare_wildcard(node) {
+            return self.lower_expr_inner(node, env, scope);
+        }
+        let wilds = typeck::collect_wildcards(node);
+        if !wilds.is_empty()
+            && !wilds
+                .iter()
+                .all(|w| self.wildcards.contains_key(&typeck::key(w)))
+        {
+            let mut inner_scope = scope.clone();
+            let mut params = Vec::with_capacity(wilds.len());
+            let mut saved = Vec::with_capacity(wilds.len());
+            for w in wilds {
+                let p = self.fresh.fresh("_wild");
+                let k = typeck::key(w);
+                saved.push((k, self.wildcards.insert(k, p.clone())));
+                inner_scope.insert(p.clone());
+                params.push(p);
+            }
+            let body = self.lower_expr_inner(node, env, &inner_scope);
+            for (k, prev) in saved {
+                match prev {
+                    Some(v) => {
+                        self.wildcards.insert(k, v);
+                    }
+                    None => {
+                        self.wildcards.remove(&k);
+                    }
+                }
+            }
+            let body = self.function_body(body?.expr)?;
+            return Ok(TypedExpr::scalar(self.lift_closure(params, body, scope)));
+        }
+        self.lower_expr_inner(node, env, scope)
+    }
+
+    fn lower_expr_inner(
+        &mut self,
+        node: &CstNode,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<TypedExpr, String> {
         if let Some(we) = node.child_rule("WithExpr")
             && let Some(ws) = we.child_rule("WithStat")
             && let Some(ble) = we.child_rule("BlockExpr")
@@ -2542,26 +2605,37 @@ impl LowerCtx {
                     }
                 }
                 "Applier" => {
-                    let mut args = self.extract_applier_args(s, env, scope)?;
-                    args.extend(self.lower_trailing(&st.trailing, env, scope)?);
-                    if let Some(rest) = with {
-                        args.push(self.rest_function(rest, env, scope)?);
-                    }
-                    // `s(k = 3)`: the copy of a structure (ADR 0316).
-                    if matches!(self.plans.get(&typeck::key(s)), Some(Plan::Call { .. })) {
-                        args.insert(0, cur);
-                        cur = self.lower_koka_call(s, COPY_NAME, args, env)?;
-                        continue;
-                    }
-                    cur = TypedExpr::scalar(call_clo(
-                        cur.expr,
-                        args.into_iter().map(|a| a.expr).collect(),
-                    ));
+                    cur = self.apply_applier(cur, s, &st.trailing, with, env, scope)?;
                 }
                 _ => return Err(unsupported_expression(s)),
             }
         }
         Ok(cur)
+    }
+
+    fn apply_applier(
+        &mut self,
+        cur: TypedExpr,
+        ap: &CstNode,
+        trailing: &[&CstNode],
+        with: Option<Rest<'_>>,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<TypedExpr, String> {
+        let mut args = self.extract_applier_args(ap, env, scope)?;
+        args.extend(self.lower_trailing(trailing, env, scope)?);
+        if let Some(rest) = with {
+            args.push(self.rest_function(rest, env, scope)?);
+        }
+        // `s(k = 3)`: the copy of a structure (ADR 0316).
+        if matches!(self.plans.get(&typeck::key(ap)), Some(Plan::Call { .. })) {
+            args.insert(0, cur);
+            return self.lower_koka_call(ap, COPY_NAME, args, env);
+        }
+        Ok(TypedExpr::scalar(call_clo(
+            cur.expr,
+            args.into_iter().map(|a| a.expr).collect(),
+        )))
     }
 
     fn apply_dot_suffix(
@@ -2573,7 +2647,13 @@ impl LowerCtx {
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
         let ds = step.node;
-        let method_node = ds.child_rule("IdCon").unwrap_or(ds);
+        let Some(method_node) = ds.child_rule("IdCon") else {
+            // `f.(args)`: dot-call application of the receiver expression.
+            if let Some(ap) = ds.child_rule("Applier") {
+                return self.apply_applier(recv, ap, &step.trailing, with, env, scope);
+            }
+            return Err(unsupported_expression(ds));
+        };
         let method = method_node.collect_text().trim().to_owned();
         let mut all_args = vec![recv];
         if let Some(ap) = ds.child_rule("Applier") {
@@ -2935,11 +3015,14 @@ impl LowerCtx {
                             }
                         }
                     }
+                    if self.is_effect_op_sym(sym) {
+                        return Ok(self.operate(sym.clone(), eval_args));
+                    }
                     return Ok(app(sym, eval_args));
                 }
                 let direct = args.len() == *arity
                     && args.iter().enumerate().all(|(i, a)| *a == Arg::Given(i));
-                if direct && *arity > 0 {
+                if direct && *arity > 0 && !self.is_effect_op_sym(sym) {
                     return Ok(mimoid_lang_common::ir::closure(sym, Vec::new()));
                 }
                 let f = LocalFn {
@@ -3001,8 +3084,12 @@ impl LowerCtx {
         full.extend(params);
         let mut all: Vec<FrontendExpr> = f.caps.iter().map(var).collect();
         all.extend(call_args);
-        self.funcs
-            .push(simple_fn(&wrapper, false, full, app(&f.sym, all)));
+        let call = if self.is_effect_op_sym(&f.sym) {
+            self.operate(f.sym.clone(), all)
+        } else {
+            app(&f.sym, all)
+        };
+        self.funcs.push(simple_fn(&wrapper, false, full, call));
         Ok(mimoid_lang_common::ir::closure(wrapper, cap_vals))
     }
 
@@ -3045,6 +3132,7 @@ impl LowerCtx {
             // A block argument `{ ... }` is a function of no parameters (ADR 0058).
             let value = match e.child_rule("Block") {
                 Some(blk) => self.lower_trailing(&[blk], env, scope)?.remove(0),
+                None if typeck::is_bare_wildcard(e) => self.lower_expr_inner(e, env, scope)?,
                 None => self.lower_expr(e, env, scope)?,
             };
             let named = arg.child_rule("Expr").is_some();
@@ -3274,6 +3362,11 @@ impl LowerCtx {
                 Some(context) => Ok(TypedExpr::scalar(context)),
                 None => self.stop_or_error(ill_formed_context(at)),
             };
+        }
+        if typeck::is_wildcard_atom(atom)
+            && let Some(name) = self.wildcards.get(&typeck::key(atom))
+        {
+            return Ok(TypedExpr::scalar(var(name)));
         }
         // `_`.
         self.stop_expression(atom)
@@ -4265,7 +4358,7 @@ pub(crate) fn ctor_decls(root: &CstNode) -> Vec<CtorDecl<'_>> {
                 .child_rule("TypeKindParams")
                 .map(binders)
                 .unwrap_or_default();
-            let type_pub = is_pub(dt);
+            let type_pub = is_pub_in(dt, default_pub(root));
             let cons = dt.find_all("Constructor");
             let single = cons.len() == 1;
             for con in cons {
@@ -4307,7 +4400,7 @@ pub(crate) fn ctor_decls(root: &CstNode) -> Vec<CtorDecl<'_>> {
                         .unwrap_or_default()
                 })
                 .collect();
-            let type_pub = is_pub(sd);
+            let type_pub = is_pub_in(sd, default_pub(root));
             let alias = (dashed != name).then_some(dashed);
             out.push(CtorDecl {
                 name,
