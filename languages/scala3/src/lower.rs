@@ -4941,7 +4941,7 @@ impl LowerCtx {
             .child_rule("Id")
             .map(node_id_text)
             .ok_or("def missing Id")?;
-        let name = if let Some(meta) = self.class_metas.get(obj_sym) {
+        let name = if let Some(meta) = self.class_metas.get(&obj_meta_key(obj_sym)) {
             declared_method_name(meta, &name, dd)?
         } else {
             name
