@@ -1,6 +1,6 @@
 # ADR 0198: Haskell の `Data.Text` と `Data.ByteString` を、遅延の型も含めて GHC に合わせる
 
-Status: accepted-pending
+Status: superseded-pending {"changes":[{"part":"「実装しないこと」の `Data.ByteString.Builder.Prim` と `Data.ByteString.Builder.Extra`","by":["docs/adr/0341-support-the-haskell-extensions-that-golem-packages-need.md"],"kind":"replace"}]}
 
 ## 文脈
 

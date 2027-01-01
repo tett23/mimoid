@@ -12,7 +12,7 @@ mod tailrec;
 mod thunk;
 
 pub use analysis::{collect_free_vars, collect_free_vars_and_calls};
-pub use effects::{TAG_EVIDENCE_VEC, program_has_effects};
+pub use effects::{TAG_EFF_RAW_CTX, TAG_EVIDENCE_VEC, program_has_effects};
 pub use inline::{InlineBudget, inline_small_funcs, inline_small_funcs_with_budget};
 pub use ir::{
     CafDecl, ConstraintPred, CoreAlt, CoreExpr, CoreFunc, CoreHandler, CoreHostEffect, CoreProgram,

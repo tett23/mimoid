@@ -929,7 +929,6 @@ impl LowerCtx {
 }
 
 /// The labels of the values of one module, by their names.
-#[cfg(test)]
 type ModuleLabels = (ModulePath, BTreeMap<String, LabelType>);
 
 /// The types that the `.mli` `text` of the library module `top` declares: those of the values of
@@ -941,20 +940,34 @@ pub(crate) fn signature_labels(
     text: &str,
     input_index: usize,
 ) -> Result<Vec<ModuleLabels>, String> {
+    Ok(labels_from_signature(
+        top,
+        &parse_signature(text)?,
+        input_index,
+    ))
+}
+
+pub(super) fn parse_signature(text: &str) -> Result<CstNode, String> {
     use mimoid_lang_common::peghs::PeghsGrammar;
     static GRAMMAR: std::sync::OnceLock<PeghsGrammar> = std::sync::OnceLock::new();
     let grammar = GRAMMAR.get_or_init(|| {
         PeghsGrammar::load(super::OCAML_GRAMMAR, Some("Interface")).expect("the grammar loads")
     });
-    let cst = grammar.parse_cst(text, super::OCAML_TRIVIA)?.cst;
+    Ok(grammar.parse_cst(text, super::OCAML_TRIVIA)?.cst)
+}
+
+pub(super) fn labels_from_signature(
+    top: &ModulePath,
+    cst: &CstNode,
+    input_index: usize,
+) -> Vec<ModuleLabels> {
     let mut out = Vec::new();
     if let Some(signature) = cst.child_rule("Signature") {
         read_signature(top, signature, input_index, &mut out);
     }
-    Ok(out)
+    out
 }
 
-#[cfg(test)]
 fn read_signature(
     module: &ModulePath,
     signature: &CstNode,
@@ -1020,7 +1033,6 @@ fn read_signature(
 }
 
 /// The signature that a module type writes, after the parameters of a functor.
-#[cfg(test)]
 fn signature_of(node: &CstNode) -> Option<&CstNode> {
     let inside = [
         "ModuleDeclBody",
@@ -1039,7 +1051,6 @@ fn signature_of(node: &CstNode) -> Option<&CstNode> {
 }
 
 /// The name of the module type that a declaration ends with.
-#[cfg(test)]
 fn result_name(node: &CstNode) -> Option<String> {
     if let Some(name) = node.child_rule("MtyLongident") {
         return Some(name.collect_text().trim().to_owned());
@@ -1054,7 +1065,6 @@ fn result_name(node: &CstNode) -> Option<String> {
 
 /// `ty` where a parameter whose type is a function without labels is not known. A function with
 /// labels is an error there: the lowering has no types to say that OCaml would drop them.
-#[cfg(test)]
 fn without_plain_functions(ty: LabelType) -> LabelType {
     let LabelType::Fn(mut params, end) = ty else {
         return ty;

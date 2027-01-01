@@ -1453,11 +1453,10 @@ fun main()
     );
 }
 
-/// Skipping the innermost handler of an effect is not supported.
+/// Multi-effect masks that include a handled effect and `mask behind` are not supported.
 #[test]
 fn a_mask_of_a_handled_effect_is_an_error() {
     for (body, at) in [
-        ("mask<ask>{ ask() }", "7:5"),
         ("mask<div,ask>(fn() ask())", "7:5"),
         ("mask behind<exn>{ ask() }", "7:5"),
     ] {
@@ -1468,6 +1467,74 @@ fn a_mask_of_a_handled_effect_is_an_error() {
         let expected = format!("{at}: unsupported expression `InjectExpr`");
         assert!(error.contains(&expected), "{src}\n{error}");
     }
+}
+
+/// Overloaded constructors imported from different modules pick the matching arity and tag.
+#[test]
+fn overloaded_imported_constructors_resolve_by_arity_and_type() {
+    assert_program_prints(
+        &[
+            (
+                "main.kk",
+                r#"import wrap
+fun main()
+  val e = std/core/exn/Exception("oops", ExnError)
+  val r = Exception(e)
+  match r
+    Exception(inner) -> println(inner.message)
+"#,
+            ),
+            (
+                "wrap.kk",
+                r#"pub type wrap-result
+  Exception(error : exception)
+"#,
+            ),
+        ],
+        "oops\n",
+    );
+}
+
+/// Module-qualified + locally-qualified names (`pkg/mod/ns/name`) resolve properly.
+#[test]
+fn module_and_locally_qualified_name_resolves() {
+    assert_program_prints(
+        &[
+            (
+                "main.kk",
+                r#"import pkg/inner
+fun main()
+  println(pkg/inner/ns/greet(21))
+"#,
+            ),
+            (
+                "pkg/inner.kk",
+                r#"pub fun ns/greet(n : int) : int
+  n * 2
+"#,
+            ),
+        ],
+        "42\n",
+    );
+}
+
+/// Multi-constructor types expose accessors for fields shared by all constructors.
+#[test]
+fn shared_field_accessor_across_constructors() {
+    assert_program_prints(
+        &[(
+            "main.kk",
+            r#"type cmd
+  Start(revision : int, label : string)
+  Stop(revision : int)
+fun main()
+  val a = Start(7, "go")
+  val b = Stop(11)
+  println(a.revision + b.revision)
+"#,
+        )],
+        "18\n",
+    );
 }
 
 /// A function that reaches its call through another function, a list, a field or a reference
@@ -1560,5 +1627,135 @@ fun main()
 "#,
         )],
         "[2,3]\n[3,12]\n12\n12\n4\n5\n[4,10,18]\n[1,2]\n[3,8]\na-b\n3\n[27,9]\n",
+    );
+}
+
+#[test]
+fn list_argument_disambiguates_overloaded_calls_from_parameter_type() {
+    assert_program_prints(
+        &[(
+            "list_arg_overload.kk",
+            r#"type attr
+  Attr(name : string, value : string)
+
+fun id(value : string) : attr
+  Attr("id", value)
+
+fun render(label : string, attrs : list<attr> = []) : string
+  val body = attrs.map(fn(Attr(k, v)) k ++ "=" ++ v).join(",")
+  label ++ ":" ++ body
+
+fun main()
+  println(render("loading", attrs=[id("state")]))
+  println(render("ready", [id("ok")]))
+"#,
+        )],
+        "loading:id=state\nready:id=ok\n",
+    );
+}
+
+#[test]
+fn unsafe_ptr_eq_compares_ref_identity() {
+    assert_program_prints(
+        &[(
+            "ptr_eq.kk",
+            r#"import std/core/unsafe
+
+fun main()
+  val a = ref(1)
+  val b = ref(1)
+  println(unsafe-ptr-eq(a, a))
+  println(unsafe-ptr-eq(a, b))
+"#,
+        )],
+        "True\nFalse\n",
+    );
+}
+
+#[test]
+fn identity_inline_extern_returns_argument() {
+    assert_program_prints(
+        &[(
+            "id_extern.kk",
+            r##"extern box-val(x : a) : any
+  inline "#1"
+
+extern unbox-val(x : any) : a
+  inline "#1"
+
+fun main()
+  val v : int = unbox-val(box-val(42))
+  println(v)
+"##,
+        )],
+        "42\n",
+    );
+}
+
+#[test]
+fn dot_call_distinguishes_same_named_types_across_modules() {
+    assert_program_prints(
+        &[
+            (
+                "main.kk",
+                r#"import inner
+
+abstract type wrap
+  Public-wrap(v : inner/wrap)
+
+fun unwrap(w : wrap) : inner/wrap
+  match w
+    Public-wrap(x) -> x
+
+pub fun wrap/value(w : wrap) : int
+  w.unwrap.value + 1
+
+fun main()
+  val w = Public-wrap(inner/make(41))
+  println(w.value)
+"#,
+            ),
+            (
+                "inner.kk",
+                r#"module inner
+
+abstract type wrap
+  Inner-wrap(n : int)
+
+pub fun make(n : int) : wrap
+  Inner-wrap(n)
+
+pub fun wrap/value(w : wrap) : int
+  match w
+    Inner-wrap(n) -> n
+"#,
+            ),
+        ],
+        "42\n",
+    );
+}
+
+#[test]
+fn fun_effect_op_exception_runs_inner_finally() {
+    assert_program_prints(
+        &[(
+            "fun_op_finally.kk",
+            r#"effect ask
+  fun boom() : int
+
+fun main()
+  val r = mask<exn>
+    error/try fn()
+      with fun boom()
+        throw("kaboom")
+      finally(fn() println("fin"), fn()
+        boom()
+      )
+  match r
+    Ok(v) -> println("Ok=" ++ v.show)
+    Error(e) -> println("Err=" ++ e.message)
+"#,
+        )],
+        "fin\nErr=kaboom\n",
     );
 }

@@ -19,9 +19,9 @@ fn the_forms_have_the_values_of_the_specification() {
 
 #[test]
 fn a_class_that_the_inputs_do_not_define_is_an_error() {
-    let source = "module Main\nlet f () = new StringBuilder(1)\n";
+    let source = "module Main\nlet f () = new WebClient(1)\n";
     let error = compile(source).expect_err("a class of .NET");
-    assert_eq!(error, "Main.fs:2:12: unresolved name `StringBuilder`");
+    assert_eq!(error, "Main.fs:2:12: unresolved name `WebClient`");
 }
 
 /// `A.B` is the field `B` of the type `A` or that of the field `A`.

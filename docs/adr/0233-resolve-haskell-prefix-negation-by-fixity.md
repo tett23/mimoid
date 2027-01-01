@@ -1,6 +1,6 @@
 # ADR 0233: Haskell の単項の `-` を、優先順位 6 の演算子として解く
 
-Status: accepted {"depends":["docs/adr/0197-complete-the-general-haskell-modules.md"]}
+Status: superseded {"depends":["docs/adr/0197-complete-the-general-haskell-modules.md"],"changes":[{"part":"`NegativeLiterals` に対応しないこと","by":["docs/adr/0341-support-the-haskell-extensions-that-golem-packages-need.md"],"kind":"replace"}]}
 
 ## 文脈
 

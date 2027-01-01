@@ -338,3 +338,22 @@ fn adr0314_i6_calls_without_labels_do_not_change() {
     assert_files_print(&[("main.ml", plain)], "48");
     assert_files_print(&[("main.ml", labelled)], "48");
 }
+
+#[test]
+fn adr0314_i1_nested_interface_gives_labels() {
+    let files = [
+        (
+            "main.ml",
+            "let () = print_int (Geo.Arithmetic.sub ~b:1 ~a:5)\n",
+        ),
+        (
+            "geo.ml",
+            "module Arithmetic = struct let sub = fun ~a ~b -> a - b end\n",
+        ),
+        (
+            "geo.mli",
+            "module Arithmetic : sig val sub : a:int -> b:int -> int end\n",
+        ),
+    ];
+    assert_files_print(&files, "4");
+}

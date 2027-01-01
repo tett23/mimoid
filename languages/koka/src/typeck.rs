@@ -15,17 +15,20 @@
 //! which unifies with every type, so only the selection of a function reports errors.
 
 use crate::lower::{
-    COPY_NAME, CtorDecl, DefKind, Rest, RestBody, Scope, ambiguous_name, atom_literal,
+    COPY_NAME, CtorDecl, DefKind, Import, Rest, RestBody, Scope, ambiguous_name, atom_literal,
     clause_block, collect_stmt_seqs, ctor_decls, ctor_symbol, declaration, field_name,
     find_token_kind, group_suffixes, handler_ops, ill_formed_context, included_modules,
-    is_list_pattern, is_return_clause, is_stdlib_module, op_key, op_of_key, op_prec, runs_the_rest,
-    split_qualified, top_decls, top_defs, with_binder, with_callee, with_handler,
+    is_context_hole, is_list_pattern, is_return_clause, is_stdlib_module, op_key, op_of_key,
+    op_prec, runs_the_rest, shared_fields, signature_imports, split_qualified, top_decls, top_defs,
+    with_binder, with_callee, with_handler,
 };
 use mimoid_lang_common::ast_kit::fold_infix;
 use mimoid_lang_common::names::{ExportedName, ModulePath, NameKind};
 use mimoid_lang_common::peghs::{CstNode, Pos};
 use mimoid_lang_common::types::{Subst, Ty, unify};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 /// The deepest chain of implicit arguments the checker fills: an implicit argument whose own
 /// implicit parameters need another level counts one more.
@@ -36,6 +39,9 @@ pub(crate) const TYPE_PREFIX: &str = "%ty:";
 
 /// The prefix of the hidden names that carry a public type alias between inputs.
 const ALIAS_PREFIX: &str = "%alias:";
+
+/// The prefix of the hidden names that record a declared type's defining module.
+const TYPEDEF_PREFIX: &str = "%typedef:";
 
 /// Prefix of the hidden names that mark the symbols that are values, not functions (ADR 0309).
 const VAL_PREFIX: &str = "%val:";
@@ -89,10 +95,11 @@ pub(crate) enum ImplicitVal {
     },
 }
 
-/// Action selected on a `raw ctl` clause's `rcontext` binding (ADR 0463).
+/// Action selected on a `raw ctl` clause's `rcontext` binding (ADR 0463, ADR 0464).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ResumeContextAction {
     Resume,
+    ResumeShallow,
     Finalize,
 }
 
@@ -136,6 +143,11 @@ pub(crate) enum Plan {
     /// A constructor pattern whose arguments are not one for each field in their order: the
     /// argument for each field, if any (ADR 0327).
     Fields(Vec<Option<usize>>),
+    /// An overloaded constructor pattern disambiguated by the scrutinee type.
+    PatCtor {
+        sym: String,
+        slots: Option<Vec<Option<usize>>>,
+    },
     /// A builtin operator on operands of this type: `int`, `float64`, `bool`, `char`, `string`
     /// or `ssize_t`. Any other type at the end of the check, and an operator without a plan,
     /// is an error (ADR 0225, ADR 0309).
@@ -440,6 +452,14 @@ fn accessors(root: &CstNode) -> Vec<Accessor> {
                 public: c.type_pub || is_pub_decl(f),
             });
         }
+    }
+    for sf in shared_fields(root) {
+        let owner = ctor_result(&sf.owner_ctor);
+        out.push(Accessor {
+            owner,
+            field: bind_type_vars(&field_type(sf.field_node), &sf.owner_ctor.type_params),
+            public: sf.public,
+        });
     }
     out
 }
@@ -1039,6 +1059,8 @@ struct Checker<'a> {
     schemes: BTreeMap<String, Ty>,
     ctors: BTreeMap<String, Ty>,
     local_aliases: BTreeMap<String, AliasDef>,
+    local_types: BTreeSet<String>,
+    signature_imports: RefCell<BTreeMap<ModulePath, Rc<[Import]>>>,
     effect_ops: BTreeMap<String, String>,
     ctor_defaults: Vec<Vec<(String, Ty, Option<&'a CstNode>)>>,
     /// Where the `ctx` starts whose value is being checked.
@@ -1064,6 +1086,22 @@ struct AliasDef {
     params: Vec<String>,
     body: Ty,
     public: bool,
+}
+
+// Module path components may contain dots from real file paths, such as ".wip".
+fn encode_origin(module: &ModulePath, encoded: &str) -> String {
+    format!("{}\0{encoded}", module.0.join("/"))
+}
+
+fn decode_origin(encoded: &str) -> Option<(ModulePath, &str)> {
+    let (path, encoded) = encoded.split_once('\0')?;
+    let module = ModulePath(
+        path.split('/')
+            .filter(|p| !p.is_empty())
+            .map(str::to_owned)
+            .collect(),
+    );
+    Some((module, encoded))
 }
 
 fn encode_alias(def: &AliasDef) -> String {
@@ -1132,6 +1170,31 @@ fn bind_type_vars_in(t: &Ty, map: &BTreeMap<String, Ty>) -> Ty {
         },
         _ => t.clone(),
     }
+}
+
+fn collect_local_types(root: &CstNode) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for td in top_decls(root) {
+        let Some(tyd) = td.child_rule("TypeDecl") else {
+            continue;
+        };
+        if let Some(dt) = tyd.child_rule("DataTypeDecl")
+            && let Some(n) = dt.child_rule("TypeName")
+        {
+            let name = n.collect_text().trim().to_owned();
+            if !name.is_empty() {
+                out.insert(name);
+            }
+        } else if let Some(sd) = tyd.child_rule("StructDecl")
+            && let Some(n) = sd.child_rule("TypeId")
+        {
+            let name = n.collect_text().trim().to_owned();
+            if !name.is_empty() {
+                out.insert(name);
+            }
+        }
+    }
+    out
 }
 
 fn collect_aliases(root: &CstNode) -> BTreeMap<String, AliasDef> {
@@ -1228,6 +1291,8 @@ pub(crate) fn check_with(
         fns,
         ctors: ctor_types(root),
         local_aliases: collect_aliases(root),
+        local_types: collect_local_types(root),
+        signature_imports: RefCell::default(),
         effect_ops,
         ctor_defaults,
         hole_ty: None,
@@ -1296,28 +1361,32 @@ pub(crate) fn type_names(root: &CstNode, module: &ModulePath) -> Vec<ExportedNam
             public: f.public,
         });
     let aliases = collect_aliases(root);
-    let alias_names = aliases.into_iter().filter_map(|(name, def)| {
-        if !def.public {
-            return None;
-        }
-        Some(ExportedName {
-            name: format!("{ALIAS_PREFIX}{name}"),
-            symbol: encode_alias(&def),
+    let alias_names = aliases.into_iter().map(|(name, def)| ExportedName {
+        name: format!("{ALIAS_PREFIX}{name}"),
+        symbol: encode_origin(module, &encode_alias(&def)),
+        kind: NameKind::Value,
+        public: def.public,
+    });
+    let typedef_names = collect_local_types(root)
+        .into_iter()
+        .map(|name| ExportedName {
+            name: format!("{TYPEDEF_PREFIX}{name}"),
+            symbol: name,
             kind: NameKind::Value,
             public: true,
-        })
-    });
+        });
     checked
         .schemes
         .into_iter()
         .chain(ctor_schemes)
         .map(|(sym, t, public)| ExportedName {
             name: format!("{TYPE_PREFIX}{sym}"),
-            symbol: t.encode(),
+            symbol: encode_origin(module, &t.encode()),
             kind: NameKind::Value,
             public,
         })
         .chain(alias_names)
+        .chain(typedef_names)
         .chain(val_names)
         .collect()
 }
@@ -1423,58 +1492,97 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn resolve_alias(&self, raw: &str) -> Option<AliasDef> {
-        let lookup_exported = |m: &ModulePath, base: &str| {
-            self.scope
-                .env
-                .lookup_public(m, &format!("{ALIAS_PREFIX}{base}"))
-                .and_then(|n| decode_alias(&n.symbol))
+    fn imports_of(&self, defining_module: &ModulePath) -> Rc<[Import]> {
+        if defining_module == &self.scope.module {
+            return Rc::from(&self.scope.imports[..]);
+        }
+        self.signature_imports
+            .borrow_mut()
+            .entry(defining_module.clone())
+            .or_insert_with(|| signature_imports(&self.scope.env, defining_module).into())
+            .clone()
+    }
+
+    fn resolve_type_owner(&self, defining_module: &ModulePath, base: &str) -> Option<ModulePath> {
+        let hidden = format!("{TYPEDEF_PREFIX}{base}");
+        let defines = |m: &ModulePath| {
+            if m == &self.scope.module {
+                self.local_types.contains(base)
+            } else {
+                self.scope.env.lookup(m, &hidden).is_some()
+            }
+        };
+        if defines(defining_module) {
+            return Some(defining_module.clone());
+        }
+        let imports = self.imports_of(defining_module);
+        for imp in imports.iter().filter(|i| !i.skipped) {
+            if defines(&imp.module) {
+                return Some(imp.module.clone());
+            }
+        }
+        None
+    }
+
+    fn resolve_alias(
+        &self,
+        defining_module: &ModulePath,
+        raw: &str,
+    ) -> Option<(AliasDef, ModulePath)> {
+        let local = defining_module == &self.scope.module;
+        let imports = self.imports_of(defining_module);
+        let lookup = |module: &ModulePath, base: &str| {
+            if local && module == defining_module {
+                return self
+                    .local_aliases
+                    .get(base)
+                    .cloned()
+                    .map(|alias| (alias, defining_module.clone()));
+            }
+            let hidden_name = format!("{ALIAS_PREFIX}{base}");
+            let name = if module == defining_module {
+                self.scope.env.lookup(module, &hidden_name)?
+            } else {
+                self.scope.env.lookup_public(module, &hidden_name)?
+            };
+            let (owner, encoded) = decode_origin(&name.symbol)?;
+            Some((decode_alias(encoded)?, owner))
         };
         match split_qualified(raw) {
-            None => self.local_aliases.get(raw).cloned().or_else(|| {
-                self.scope
-                    .imports
+            None => lookup(defining_module, raw).or_else(|| {
+                imports
                     .iter()
                     .filter(|i| !i.skipped)
-                    .find_map(|imp| lookup_exported(&imp.module, raw))
+                    .find_map(|i| lookup(&i.module, raw))
             }),
             Some((qual, base)) => {
                 let qpath = ModulePath::from_dotted(qual);
                 let ends_with = |m: &ModulePath| m.0.ends_with(&qpath.0);
-                let stages: [Vec<(ModulePath, bool)>; 3] = [
-                    if self.scope.env.has_module(&qpath) || qpath == self.scope.module {
-                        vec![(qpath.clone(), false)]
+                let stages: [Vec<(&ModulePath, bool)>; 3] = [
+                    if self.scope.env.has_module(&qpath) || &qpath == defining_module {
+                        vec![(&qpath, false)]
                     } else {
                         Vec::new()
                     },
-                    self.scope
-                        .imports
+                    imports
                         .iter()
                         .filter(|i| i.alias == qpath)
-                        .map(|i| (i.module.clone(), i.skipped))
+                        .map(|i| (&i.module, i.skipped))
                         .collect(),
-                    self.scope
-                        .imports
+                    imports
                         .iter()
                         .filter(|i| ends_with(&i.module))
-                        .map(|i| (i.module.clone(), i.skipped))
-                        .chain(
-                            ends_with(&self.scope.module)
-                                .then(|| (self.scope.module.clone(), false)),
-                        )
+                        .map(|i| (&i.module, i.skipped))
+                        .chain(ends_with(defining_module).then_some((defining_module, false)))
                         .collect(),
                 ];
                 let cands = stages.into_iter().find(|c| !c.is_empty())?;
                 if cands.iter().any(|(_, skipped)| *skipped) {
                     return None;
                 }
-                cands.into_iter().find_map(|(m, _)| {
-                    if m == self.scope.module {
-                        self.local_aliases.get(base).cloned()
-                    } else {
-                        lookup_exported(&m, base)
-                    }
-                })
+                cands
+                    .into_iter()
+                    .find_map(|(module, _)| lookup(module, base))
             }
         }
     }
@@ -1484,46 +1592,112 @@ impl<'a> Checker<'a> {
         t: &Ty,
         depth: usize,
         normalize_unexpanded: bool,
+        defining_module: &ModulePath,
     ) -> Result<Ty, String> {
+        let expand = |t| self.expand_type_at(t, depth, normalize_unexpanded, defining_module);
         let (head, args) = t.spine();
         match head {
             Ty::Con(raw) => {
-                if let Some(def) = self.resolve_alias(raw)
+                if let Some((def, alias_module)) = self.resolve_alias(defining_module, raw)
                     && args.len() >= def.params.len()
                 {
                     if depth >= MAX_ALIAS_DEPTH {
                         return Err(format!("cyclic type alias `{raw}`"));
                     }
-                    let mut sub = BTreeMap::new();
-                    for (p, &arg) in def.params.iter().zip(args.iter()) {
-                        sub.insert(p.clone(), arg.clone());
+                    if alias_module != *defining_module {
+                        // Expand the right-hand side in its declaration's scope and the
+                        // arguments in the scope where the alias was applied.
+                        let body = self.expand_type_at(
+                            &def.body,
+                            depth + 1,
+                            normalize_unexpanded,
+                            &alias_module,
+                        )?;
+                        let args = args
+                            .into_iter()
+                            .map(expand)
+                            .collect::<Result<Vec<_>, _>>()?;
+                        let sub = def
+                            .params
+                            .iter()
+                            .cloned()
+                            .zip(args.iter().cloned())
+                            .collect();
+                        let rest: Vec<Ty> = args.into_iter().skip(def.params.len()).collect();
+                        return Ok(Ty::apps(body.subst_vars(&sub), rest));
                     }
-                    let instantiated = def.body.subst_vars(&sub);
+                    let sub = def
+                        .params
+                        .iter()
+                        .cloned()
+                        .zip(args.iter().map(|&a| a.clone()))
+                        .collect();
                     let rest: Vec<Ty> = args[def.params.len()..]
                         .iter()
-                        .map(|&a| (*a).clone())
+                        .map(|&a| a.clone())
                         .collect();
-                    let next = Ty::apps(instantiated, rest);
-                    return self.expand_type_at(&next, depth + 1, normalize_unexpanded);
+                    let next = Ty::apps(def.body.subst_vars(&sub), rest);
+                    return self.expand_type_at(
+                        &next,
+                        depth + 1,
+                        normalize_unexpanded,
+                        defining_module,
+                    );
                 }
-                let head_ty =
-                    if normalize_unexpanded && !raw.starts_with('?') && !raw.starts_with("->") {
-                        let base = raw.rsplit('/').next().unwrap_or(raw);
-                        Ty::Con(norm_type_con(base).to_owned())
+                let head_ty = if normalize_unexpanded
+                    && !raw.starts_with('?')
+                    && !raw.starts_with("->")
+                {
+                    let base = raw.rsplit('/').next().unwrap_or(raw);
+                    if self.local_types.contains(base) {
+                        if let Some((qual, _)) = raw.rsplit_once('/') {
+                            let qpath = ModulePath::from_dotted(qual);
+                            let resolved = if self.scope.env.has_module(&qpath)
+                                || qpath == self.scope.module
+                            {
+                                Some(qpath)
+                            } else {
+                                let imports = self.imports_of(defining_module);
+                                imports
+                                    .iter()
+                                    .filter(|i| {
+                                        !i.skipped
+                                            && (i.alias == qpath || i.module.0.ends_with(&qpath.0))
+                                    })
+                                    .map(|i| i.module.clone())
+                                    .next()
+                            };
+                            match resolved {
+                                Some(owner) if owner == self.scope.module => {
+                                    Ty::Con(norm_type_con(base).to_owned())
+                                }
+                                Some(owner) => Ty::Con(format!("{}/{}", owner.0.join("/"), base)),
+                                None => Ty::Con(raw.clone()),
+                            }
+                        } else if *defining_module != self.scope.module {
+                            match self.resolve_type_owner(defining_module, base) {
+                                Some(owner) if owner != self.scope.module => {
+                                    Ty::Con(format!("{}/{}", owner.0.join("/"), base))
+                                }
+                                _ => Ty::Con(norm_type_con(base).to_owned()),
+                            }
+                        } else {
+                            Ty::Con(norm_type_con(base).to_owned())
+                        }
                     } else {
-                        Ty::Con(raw.clone())
-                    };
-                let mut exp_args = Vec::with_capacity(args.len());
-                for &a in &args {
-                    exp_args.push(self.expand_type_at(a, depth, normalize_unexpanded)?);
-                }
-                Ok(Ty::apps(head_ty, exp_args))
+                        Ty::Con(norm_type_con(base).to_owned())
+                    }
+                } else {
+                    Ty::Con(raw.clone())
+                };
+                let args = args
+                    .into_iter()
+                    .map(expand)
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(Ty::apps(head_ty, args))
             }
             _ => match t {
-                Ty::App(f, a) => Ok(Ty::app(
-                    self.expand_type_at(f, depth, normalize_unexpanded)?,
-                    self.expand_type_at(a, depth, normalize_unexpanded)?,
-                )),
+                Ty::App(f, a) => Ok(Ty::app(expand(f)?, expand(a)?)),
                 Ty::Pi {
                     name,
                     implicit,
@@ -1534,8 +1708,8 @@ impl<'a> Checker<'a> {
                     name: name.clone(),
                     implicit: *implicit,
                     quantity: *quantity,
-                    dom: Box::new(self.expand_type_at(dom, depth, normalize_unexpanded)?),
-                    cod: Box::new(self.expand_type_at(cod, depth, normalize_unexpanded)?),
+                    dom: Box::new(expand(dom)?),
+                    cod: Box::new(expand(cod)?),
                 }),
                 _ => Ok(t.clone()),
             },
@@ -1543,8 +1717,7 @@ impl<'a> Checker<'a> {
     }
 
     fn expand_ty_checked(&mut self, t: &Ty) -> Ty {
-        let normalize = self.bodies;
-        match self.expand_type_at(t, 0, normalize) {
+        match self.expand_type_at(t, 0, self.bodies, &self.scope.module) {
             Ok(expanded) => expanded,
             Err(err) => {
                 if self.bodies {
@@ -1766,6 +1939,15 @@ impl<'a> Checker<'a> {
 
     // ---- name resolution (ADR 0052 order, with overloads) ----------------------------
 
+    fn expand_signature(&self, encoded: &str) -> Option<Ty> {
+        let (owner, encoded) = decode_origin(encoded)?;
+        let ty = Ty::decode(encoded)?;
+        Some(
+            self.expand_type_at(&ty, 0, self.bodies, &owner)
+                .unwrap_or(ty),
+        )
+    }
+
     fn cand_type(&self, module: &ModulePath, sym: &str) -> Option<Ty> {
         if *module == self.scope.module
             && let Some(t) = self.schemes.get(sym)
@@ -1775,8 +1957,7 @@ impl<'a> Checker<'a> {
         self.scope
             .env
             .lookup(module, &format!("{TYPE_PREFIX}{sym}"))
-            .and_then(|n| Ty::decode(&n.symbol))
-            .map(|t| self.expand_type_at(&t, 0, self.bodies).unwrap_or(t))
+            .and_then(|n| self.expand_signature(&n.symbol))
     }
 
     /// The functions of `module` whose name is `name` or ends with `/name`.
@@ -1855,6 +2036,12 @@ impl<'a> Checker<'a> {
 
     /// The symbol and type of a constructor of an imported module, or of a builtin constructor.
     fn imported_ctor_type(&self, raw: &str) -> Option<(String, Ty)> {
+        self.imported_ctor_types(raw).into_iter().next()
+    }
+
+    /// All matching constructor symbols and types from imported modules (or builtin).
+    fn imported_ctor_types(&self, raw: &str) -> Vec<(String, Ty)> {
+        let mut out = Vec::new();
         // `a/T`: the constructor `T` of the imports whose path ends with `a`.
         let (qual, base) = match split_qualified(raw) {
             Some((q, b)) => (Some(ModulePath::from_dotted(q)), b),
@@ -1863,7 +2050,7 @@ impl<'a> Checker<'a> {
         if qual.is_some()
             && let Some(t) = self.ctors.get(base)
         {
-            return Some((ctor_symbol(&self.scope.module, base).0, t.clone()));
+            out.push((ctor_symbol(&self.scope.module, base).0, t.clone()));
         }
         let raw = base;
         for imp in self.scope.imports.iter().filter(|i| !i.skipped) {
@@ -1878,13 +2065,16 @@ impl<'a> Checker<'a> {
                     .scope
                     .env
                     .lookup(&imp.module, &format!("{TYPE_PREFIX}{}", n.symbol))
-                    .and_then(|t| Ty::decode(&t.symbol))
-                    .map(|t| self.expand_type_at(&t, 0, self.bodies).unwrap_or(t))
+                    .and_then(|t| self.expand_signature(&t.symbol))
+                && !out.iter().any(|(sym, _)| sym == &n.symbol)
             {
-                return Some((n.symbol.clone(), t));
+                out.push((n.symbol.clone(), t));
             }
         }
-        builtin_ctor_type(raw).map(|t| (raw.to_owned(), t))
+        if let Some(t) = builtin_ctor_type(raw) {
+            out.push((raw.to_owned(), t));
+        }
+        out
     }
 
     fn env_cands(&self, raw: &str, env: &Env, qualified: bool) -> Vec<Cand> {
@@ -2025,6 +2215,39 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+        // Module-qualified + locally qualified name: e.g. `pkg/mod/ns/name`.
+        if funcs.is_empty()
+            && let Some((mod_qual, local_name)) = split_qualified(qual)
+        {
+            let mpath = ModulePath::from_dotted(mod_qual);
+            let local_full = format!("{local_name}/{base}");
+            let m_ends = |m: &ModulePath| m.0.ends_with(&mpath.0);
+            let m_stages: [Vec<ModulePath>; 3] = [
+                if scope.env.has_module(&mpath) || mpath == scope.module {
+                    vec![mpath.clone()]
+                } else {
+                    Vec::new()
+                },
+                scope
+                    .imports
+                    .iter()
+                    .filter(|i| !i.skipped && i.alias == mpath)
+                    .map(|i| i.module.clone())
+                    .collect(),
+                scope
+                    .imports
+                    .iter()
+                    .filter(|i| !i.skipped && m_ends(&i.module))
+                    .map(|i| i.module.clone())
+                    .chain(m_ends(&scope.module).then(|| scope.module.clone()))
+                    .collect(),
+            ];
+            if let Some(mcands) = m_stages.into_iter().find(|c| !c.is_empty()) {
+                for m in mcands {
+                    self.module_funcs(&m, &local_full, m != scope.module, &mut funcs);
+                }
+            }
+        }
         if funcs.is_empty() {
             if let Some((sym, t)) = self.imported_ctor_type(raw) {
                 Found::Ctor(sym, t)
@@ -2093,7 +2316,65 @@ impl<'a> Checker<'a> {
                 self.call_local(node, raw, &t, &args, env, pending)
             }
             Found::Ctor(sym, t) => {
-                self.call_ctor((node, raw, &sym), &t, &args, expected, env, pending)
+                let cands = if self.ctors.contains_key(raw) {
+                    vec![(sym, t)]
+                } else {
+                    let all = self.imported_ctor_types(raw);
+                    if all.is_empty() { vec![(sym, t)] } else { all }
+                };
+                if cands.len() == 1 {
+                    let (sym, t) = &cands[0];
+                    return self.call_ctor((node, raw, sym), t, &args, expected, env, pending);
+                }
+                let mut fits = Vec::new();
+                for (cand_sym, cand_t) in &cands {
+                    let saved_s = self.s.clone();
+                    let saved_pending = pending.len();
+                    let saved_trial = self.trial;
+                    let saved_failed = self.trial_failed;
+                    let saved_quiet = self.quiet;
+                    let saved_plan = self.plans.get(&key(node)).cloned();
+                    self.trial = true;
+                    self.trial_failed = false;
+                    self.quiet = false;
+                    let _ = self.call_ctor(
+                        (node, raw, cand_sym),
+                        cand_t,
+                        &args,
+                        expected,
+                        env,
+                        pending,
+                    );
+                    let ok = !self.trial_failed && self.plans.contains_key(&key(node));
+                    self.s = saved_s;
+                    pending.truncate(saved_pending);
+                    self.trial = saved_trial;
+                    self.trial_failed = saved_failed;
+                    self.quiet = saved_quiet;
+                    match saved_plan {
+                        Some(p) => {
+                            self.plans.insert(key(node), p);
+                        }
+                        None => {
+                            self.plans.remove(&key(node));
+                        }
+                    }
+                    if ok {
+                        fits.push((cand_sym, cand_t));
+                    }
+                }
+                if let Some((win_sym, win_t)) = fits.first() {
+                    return self.call_ctor(
+                        (node, raw, win_sym),
+                        win_t,
+                        &args,
+                        expected,
+                        env,
+                        pending,
+                    );
+                }
+                let (sym, t) = &cands[0];
+                self.call_ctor((node, raw, sym), t, &args, expected, env, pending)
             }
             Found::Other => Ty::Undetermined,
             Found::Funcs(mut cands) => {
@@ -2961,11 +3242,14 @@ impl<'a> Checker<'a> {
                 .into_iter()
                 .chain(std::iter::repeat(Ty::Undetermined));
             for (p, t) in names.into_iter().zip(params) {
-                if let Some(ta) = p.child_rule("TypeAnnot") {
+                let t = if let Some(ta) = p.child_rule("TypeAnnot") {
                     let written = self.expand_ty_checked(&read_type(ta));
                     let written = instantiate(&written, &mut self.s);
                     self.unify_at(p.span.start, &t, &written);
-                }
+                    written
+                } else {
+                    t
+                };
                 if let Some(p) = p.child_rule("ParamId") {
                     env2.insert(p.collect_text().trim().to_owned(), t);
                 }
@@ -3627,6 +3911,20 @@ impl<'a> Checker<'a> {
                 return ret;
             }
         }
+        if let Some(le) = bare_atom(e, "ListExpr")
+            && le
+                .child_rules("AExpr")
+                .iter()
+                .any(|ae| !ae.child_rule("Expr").is_some_and(is_literal_or_list))
+        {
+            let elem = self.s.fresh();
+            pending.push(Pending {
+                kind: PendingKind::List(le),
+                ret: elem.clone(),
+                env: env.clone(),
+            });
+            return list_ty(elem);
+        }
         self.expr(e, env, None)
     }
 
@@ -3719,6 +4017,19 @@ impl<'a> Checker<'a> {
                     let want = self.s.apply(&p.ret);
                     if let Some(v) = self.function_value(ic, &raw, &want, &p.env, 1) {
                         self.plans.insert(key(ic), Plan::Value(v));
+                    }
+                }
+                PendingKind::List(le) => {
+                    let applied = self.s.apply(&p.ret);
+                    let elem_exp = (!matches!(applied, Ty::Var(_))).then_some(&applied);
+                    let mut elem = applied.clone();
+                    for ae in le.child_rules("AExpr") {
+                        if let Some(e) = ae.child_rule("Expr") {
+                            let t = self.expr(e, &p.env, elem_exp);
+                            if !self.unify_at(e.span.start, &elem, &t) {
+                                elem = Ty::Undetermined;
+                            }
+                        }
                     }
                 }
                 PendingKind::CallImplicit {
@@ -3914,7 +4225,9 @@ impl<'a> Checker<'a> {
     /// Whether `t` is a type a call copies (ADR 0316): a type constructor other than a function.
     fn is_structure(&self, t: &Ty) -> bool {
         let t = self.s.apply(t);
-        let t = self.expand_type_at(&t, 0, true).unwrap_or(t);
+        let t = self
+            .expand_type_at(&t, 0, true, &self.scope.module)
+            .unwrap_or(t);
         matches!(t.spine().0, Ty::Con(c) if !c.starts_with("->"))
     }
 
@@ -4019,13 +4332,16 @@ impl<'a> Checker<'a> {
         }
         if let Some(action) = match method.as_str() {
             "resume" => Some(ResumeContextAction::Resume),
+            "resume-shallow" => Some(ResumeContextAction::ResumeShallow),
             "finalize" => Some(ResumeContextAction::Finalize),
             _ => None,
         } && let Some((value_ty, result_ty)) =
             split_resume_context_ty(&self.s.apply(&args[0].ty))
         {
             let callee = match action {
-                ResumeContextAction::Resume => fun_ty(vec![value_ty], result_ty),
+                ResumeContextAction::Resume | ResumeContextAction::ResumeShallow => {
+                    fun_ty(vec![value_ty], result_ty)
+                }
                 ResumeContextAction::Finalize => fun_ty(vec![result_ty.clone()], result_ty),
             };
             let t = self.call_type(method_node, &callee, &args[1..]);
@@ -4082,10 +4398,14 @@ impl<'a> Checker<'a> {
             };
         }
         if let Some(le) = atom.child_rule("ListExpr") {
-            let mut elem = self.s.fresh();
+            let exp_elem = exp.and_then(|t| match self.s.apply(t) {
+                Ty::App(h, e) if *h == Ty::con("list") => Some((*e).clone()),
+                _ => None,
+            });
+            let mut elem = exp_elem.clone().unwrap_or_else(|| self.s.fresh());
             for ae in le.child_rules("AExpr") {
                 if let Some(e) = ae.child_rule("Expr") {
-                    let t = self.expr(e, env, None);
+                    let t = self.expr(e, env, exp_elem.as_ref());
                     if !self.unify_at(e.span.start, &elem, &t) {
                         elem = Ty::Undetermined;
                     }
@@ -4093,7 +4413,7 @@ impl<'a> Checker<'a> {
             }
             return list_ty(elem);
         }
-        if atom.children.iter().any(|c| c.is_token && c.text == "hole") {
+        if atom.children.iter().any(is_context_hole) {
             let h = self.s.fresh();
             if self.hole_ty.is_none() {
                 self.hole_ty = Some(h.clone());
@@ -4208,11 +4528,44 @@ impl<'a> Checker<'a> {
             .iter()
             .find(|c| c.is_token && c.kind == "ConTok")
         {
-            let ct = self
-                .ctors
-                .get(&tok.text)
-                .cloned()
-                .or_else(|| self.imported_ctor_type(&tok.text).map(|(_, t)| t));
+            let (chosen_sym, ct, disambiguated) = if let Some(ct) = self.ctors.get(&tok.text) {
+                (None, Some(ct.clone()), false)
+            } else {
+                let cands = self.imported_ctor_types(&tok.text);
+                if cands.len() > 1 {
+                    let picked = cands.iter().find(|(_, ct)| {
+                        let saved_s = self.s.clone();
+                        let saved_trial = self.trial;
+                        let saved_failed = self.trial_failed;
+                        let saved_quiet = self.quiet;
+                        self.trial = true;
+                        self.trial_failed = false;
+                        self.quiet = false;
+                        let inst = instantiate(ct, &mut self.s);
+                        let (fields, result) =
+                            split_fun(&inst).unwrap_or_else(|| (Vec::new(), inst));
+                        self.unify_at(pa.span.start, t, &result);
+                        let arity_ok = field_slots(pa, &tok.text, &fields, &nps).is_ok();
+                        let ok = !self.trial_failed && arity_ok;
+                        self.s = saved_s;
+                        self.trial = saved_trial;
+                        self.trial_failed = saved_failed;
+                        self.quiet = saved_quiet;
+                        ok
+                    });
+                    if let Some((sym, ct)) = picked {
+                        (Some(sym.clone()), Some(ct.clone()), true)
+                    } else {
+                        let (sym, ct) = &cands[0];
+                        (Some(sym.clone()), Some(ct.clone()), true)
+                    }
+                } else {
+                    match cands.into_iter().next() {
+                        Some((sym, ct)) => (Some(sym), Some(ct), false),
+                        None => (None, None, false),
+                    }
+                }
+            };
             let Some(ct) = ct.map(|ct| instantiate(&ct, &mut self.s)) else {
                 for p in nps.iter().filter_map(|np| np.child_rule("Pattern")) {
                     self.bind_pattern(p, &Ty::Undetermined, env);
@@ -4231,7 +4584,16 @@ impl<'a> Checker<'a> {
                 }
             }
             let named = nps.iter().any(|np| np.child_rule("Identifier").is_some());
-            if named || nps.len() < slots.len() {
+            let need_slots = named || nps.len() < slots.len();
+            if disambiguated && let Some(sym) = chosen_sym {
+                self.plans.insert(
+                    key(pa),
+                    Plan::PatCtor {
+                        sym,
+                        slots: need_slots.then_some(slots),
+                    },
+                );
+            } else if need_slots {
                 self.plans.insert(key(pa), Plan::Fields(slots));
             }
             return;
@@ -4294,6 +4656,7 @@ enum PendingKind<'n> {
         ic: &'n CstNode,
         raw: String,
     },
+    List(&'n CstNode),
     CallImplicit {
         node: &'n CstNode,
         arg_idx: usize,
@@ -4354,7 +4717,7 @@ fn field_slots(
 /// Whether the `hole` of the `ctx` around `node` is in it.
 fn has_hole(node: &CstNode) -> bool {
     if node.is_token {
-        return node.text == "hole";
+        return is_context_hole(node);
     }
     let context = node.kind == "Atom" && node.has_token("ctx");
     !context && node.children.iter().any(has_hole)
@@ -4368,7 +4731,7 @@ fn rest_position(ws: &CstNode, body: RestBody<'_>) -> Pos {
     }
 }
 
-fn bare_idcon(e: &CstNode) -> Option<&CstNode> {
+fn bare_atom<'n>(e: &'n CstNode, rule: &str) -> Option<&'n CstNode> {
     let oe = e.child_rule("BasicExpr")?.child_rule("OpExpr")?;
     if !oe.child_rules("OperatorVar").is_empty() {
         return None;
@@ -4387,7 +4750,22 @@ fn bare_idcon(e: &CstNode) -> Option<&CstNode> {
     }) {
         return None;
     }
-    ae.child_rule("Atom")?.child_rule("IdCon")
+    ae.child_rule("Atom")?.child_rule(rule)
+}
+
+fn is_literal_or_list(e: &CstNode) -> bool {
+    if bare_atom(e, "Literal").is_some() {
+        return true;
+    }
+    bare_atom(e, "ListExpr").is_some_and(|le| {
+        le.child_rules("AExpr")
+            .iter()
+            .all(|ae| ae.child_rule("Expr").is_some_and(is_literal_or_list))
+    })
+}
+
+fn bare_idcon(e: &CstNode) -> Option<&CstNode> {
+    bare_atom(e, "IdCon")
 }
 
 /// How a call fills one parameter.

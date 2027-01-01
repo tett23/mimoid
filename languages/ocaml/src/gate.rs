@@ -41,9 +41,6 @@ fn unsupported_form(n: &CstNode) -> Option<&'static str> {
         "SeqExpr" if has(n, "AttrId") => Some("extension"),
         "LetBindings" if !has(n, "LetBindingsNoExt") => Some("extension"),
         "TupleElem" if !has(n, "OrExpr") => Some("labeled tuple"),
-        "AppCore" | "SimpleAtom" | "PatGen" | "SimplePattern" if has(n, "Tag") => {
-            Some("polymorphic variant")
-        }
         "OpenExpr" if has(n, "LetOpTok") => Some("binding operator"),
         "SimpleExpr" if has(n, "Hash") => Some("method call"),
         "SimpleDot" if has(n, "DotOpTok") => Some("index operator"),
