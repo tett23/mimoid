@@ -71,11 +71,12 @@ LEAN_PATH=$out
 export LEAN_PATH
 
 # compile ROOT MODULE: a warning is a failure, so that nothing is left unproved.
+# The result goes to LEAN_PATH, which is one directory.
 compile() {
   file=$(echo "$2" | tr . /)
-  mkdir -p "$out/$(dirname "$file")"
+  mkdir -p "$LEAN_PATH/$(dirname "$file")"
   echo "check-mcore: $1/$file.lean"
-  (cd "$1" && lean -R . -DwarningAsError=true -o "$out/$file.olean" "$file.lean")
+  (cd "$1" && lean -R . -DwarningAsError=true -o "$LEAN_PATH/$file.olean" "$file.lean")
 }
 while read -r module; do compile . "$module"; done < modules.txt
 mkdir -p "$out/prog"; cp "$prog" "$out/prog/Prog.lean"
@@ -96,19 +97,13 @@ fi
 grep -q "TotalsProof.lean:.*error" "$wrong/log" || fail "the wrong program failed in another way"
 echo "check-mcore: the proof of solve rejects a program that subtracts"
 
-theorems="Mimoid.Eval.det Mimoid.Evals.det Mimoid.Calls.det Mimoid.Forces.det
-  Mimoid.evalN_sound Mimoid.callN_sound Mimoid.forceN_sound
-  Mimoid.Eval.not_unsupported Mimoid.Eval.not_unresolved Mimoid.Eval.not_meaningless
-  Mimoid.Computes.partially Mimoid.IsMap.stops Mimoid.IsFoldr.stops
-  TotalsProof.solve_ok TotalsProof.movedBy_ok TotalsProof.reuse_ok
-  Folds.hsum_ok Folds.total_ok Folds.keep_ok Folds.sumUp_ok
-  Library.abs_ok Library.twice_ok Library.half_ok Library.abs_partially
-  $(sed -n 's/^theorem \(adr0471_[A-Za-z0-9_]*\).*/Ops.\1/p' tests/Ops.lean)"
-# shellcheck disable=SC2086
-leanexport Mimoid.Run TotalsProof Folds Library Ops -- $theorems > "$out/theorems.ndjson"
-# leanexport ends with 0 when a name is missing, so look for each name.
-# shellcheck disable=SC2086
-python3 - "$out/theorems.ndjson" $theorems <<'PY'
+# verify MODULES: checks the theorems $theorems of the modules with con-leche.
+verify() {
+  # shellcheck disable=SC2086
+  leanexport $1 -- $theorems > "$LEAN_PATH/theorems.ndjson"
+  # leanexport ends with 0 when a name is missing, so look for each name.
+  # shellcheck disable=SC2086
+  python3 - "$LEAN_PATH/theorems.ndjson" $theorems <<'PY'
 import json, sys
 
 names, theorems, axioms = {0: ""}, set(), set()
@@ -128,4 +123,21 @@ if missing or extra:
     sys.exit(f"check-mcore: missing theorems {sorted(missing)}, forbidden axioms {sorted(extra)}")
 print(f"check-mcore: {len(sys.argv) - 2} theorems use the axioms {sorted(axioms)}")
 PY
-con-leche "$out/theorems.ndjson"
+  con-leche "$LEAN_PATH/theorems.ndjson"
+}
+
+theorems="Mimoid.Eval.det Mimoid.Evals.det Mimoid.Calls.det Mimoid.Forces.det
+  Mimoid.evalN_sound Mimoid.callN_sound Mimoid.forceN_sound
+  Mimoid.Eval.not_unsupported Mimoid.Eval.not_unresolved Mimoid.Eval.not_meaningless
+  Mimoid.Computes.partially Mimoid.IsMap.stops Mimoid.IsFoldr.stops
+  TotalsProof.solve_ok TotalsProof.movedBy_ok TotalsProof.reuse_ok
+  Folds.hsum_ok Folds.total_ok Folds.keep_ok Folds.sumUp_ok
+  Library.abs_ok Library.twice_ok Library.half_ok Library.abs_partially
+  $(sed -n 's/^theorem \(adr0471_[A-Za-z0-9_]*\).*/Ops.\1/p' tests/Ops.lean)"
+verify "Mimoid.Run TotalsProof Folds Library Ops"
+
+# The example from golem has a program of its own, so it gets a directory of its own.
+LEAN_PATH=$out/golem; mkdir -p "$LEAN_PATH"; ln -sfn "$out/Mimoid" "$LEAN_PATH/Mimoid"
+for module in Prog NestedKagiSpec NestedKagiProof; do compile examples/golem "$module"; done
+theorems="NestedKagiProof.shortKagi_ok NestedKagiProof.onlyKagi_ok"
+verify NestedKagiProof

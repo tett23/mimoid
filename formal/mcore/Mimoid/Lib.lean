@@ -35,7 +35,7 @@ def CloStops (P : Program) (w : Val) (vs : List Val) (Q : Val → Prop) : Prop :
 
 /-- The delayed function `f`, called with one or more values, stops with a value that meets
 `Q`. -/
-def ApplyStops (P : Program) (f : Val) (vs : List Val) (Q : Val → Prop) : Prop :=
+abbrev ApplyStops (P : Program) (f : Val) (vs : List Val) (Q : Val → Prop) : Prop :=
   ForceStops P f fun w => CloStops P w vs Q
 
 theorem CallStops.mono (h : CallStops P f vs Q) (hq : ∀ r, Q r → R r) : CallStops P f vs R :=
@@ -247,6 +247,10 @@ theorem Lazy.delayRecForce [Lazy P R] (h : Stops P (recEnv ρ bs) .nil e (R · x
   | done h => cases h
   | recs he' hf => exact ⟨_, he', hf⟩
 
+/-- What a value stops with is not delayed: to need it again changes nothing. -/
+theorem ForceStops.again (h : ForceStops P v Q) : ForceStops P v (ForceStops P · Q) :=
+  let ⟨w, hf, q⟩ := h; ⟨w, hf, w, .done hf.not_delayed, q⟩
+
 /-! ## Values that stand for values of Lean -/
 
 /-- The constructors of a list, which all the frontends use. -/
@@ -259,6 +263,10 @@ def IsInt (P : Program) (v : Val) (n : BitVec 64) : Prop := Forces P v (.raw n)
 def IsExact (P : Program) (v : Val) (n : Int) : Prop := Forces P v (.exact n)
 /-- `v` stops with the boolean `b`. -/
 def IsBool (P : Program) (v : Val) (b : Bool) : Prop := Forces P v (.bool b)
+
+/-- `v` stops with the character `c`, which the program keeps as the number of its code point.
+A surrogate code point is not a `Char` of Lean. -/
+def IsChar (P : Program) (v : Val) (c : Char) : Prop := Forces P v (.raw (.ofNat 64 c.toNat))
 
 /-- `v` is a finite list, and its elements match the elements of `xs` by `R`, in order. -/
 inductive IsList (P : Program) (R : Val → α → Prop) : Val → List α → Prop
@@ -280,6 +288,7 @@ instance : Lazy P (Forces P) := ⟨fun h h' => (h _).2 h'⟩
 instance : Lazy P (IsInt P) := ⟨fun h h' => (h _).2 h'⟩
 instance : Lazy P (IsExact P) := ⟨fun h h' => (h _).2 h'⟩
 instance : Lazy P (IsBool P) := ⟨fun h h' => (h _).2 h'⟩
+instance : Lazy P (IsChar P) := ⟨fun h h' => (h _).2 h'⟩
 instance {R : Val → α → Prop} : Lazy P (IsList P R) := ⟨fun h h' => by
   cases h' with
   | nil h' => exact .nil ((h _).2 h')
@@ -311,6 +320,13 @@ theorem IsMaybe.con_some {R : Val → α → Prop} (r : R u x) :
 theorem IsPair.con {R : Val → α → Prop} {S : Val → β → Prop} (r : R u p.1) (s : S v p.2) :
     IsPair P tag R S (.con tag [u, v]) p := .mk (.done rfl) r s
 
+/-- To need a list gives the same list. -/
+theorem IsList.force {R : Val → α → Prop} (h : IsList P R v xs) :
+    ForceStops P v (IsList P R · xs) := by
+  cases h with
+  | nil h => exact .of h (.nil (.done h.not_delayed))
+  | cons h r t => exact .of h (.cons (.done h.not_delayed) r t)
+
 /-! ## Operations
 
 The equalities turn the results of `Op.evalPlain` into those of `BitVec`. `mcore` uses them. -/
@@ -337,6 +353,26 @@ theorem Op.eval_exactSmallVal (h : fits63 n = true) :
 theorem Op.eval_exactFromSmall {n : BitVec 64} (h : fits63 n.toInt = true) :
     Op.eval .exactFromSmall .unresolved [.raw n] = some (.exact n.toInt) := by
   simp [Op.eval, Op.evalPlain, op1, Val.raw?, h]
+
+/-- The program compares characters by their code points. -/
+theorem decide_char_eq (c d : Char) :
+    decide (BitVec.ofNat 64 c.toNat = BitVec.ofNat 64 d.toNat) = decide (c = d) := by
+  refine decide_eq_decide.2 ⟨fun h => ?_, fun h => h ▸ rfl⟩
+  have h := congrArg BitVec.toNat h
+  have small (c : Char) : c.toNat < 2 ^ 64 := Nat.lt_trans c.val.toNat_lt (by decide)
+  rw [BitVec.toNat_ofNat, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (small c),
+    Nat.mod_eq_of_lt (small d)] at h
+  exact Char.ext (UInt32.toNat_inj.1 h)
+
+/-! ## Constants -/
+
+/-- `v` stops with what the constant `f` gives. Such a value is a dictionary of a type class, for
+example: a proof goes into `f` where the program reads `v`, and does not name the parts of `v`. -/
+def IsConst (P : Program) (f : FnName) (v : Val) : Prop :=
+  ∀ Q, CallStops P f [] (ForceStops P · Q) → ForceStops P v Q
+
+theorem IsConst.thunk : IsConst P f (.thunk ρ (.force (.app f []))) := fun _ h =>
+  .thunk (.force (.app (.nil (h.mono fun _ h => h.again))))
 
 /-! ## Calls in sequence -/
 
@@ -391,48 +427,99 @@ theorem IsFoldr.stops {α β : Type} {xs : List α} {y : β} {R : Val → α →
   | nil h => exact hm.nil h hz
   | cons h r _ ih => exact hm.cons h (fun _ ha => hf _ _ _ _ r ha) ih
 
+/-- `mapAccumL` of Haskell: goes through the list from the front with a state. -/
+def mapAccumL (g : σ → α → σ × β) : σ → List α → σ × List β
+  | s, [] => (s, [])
+  | s, x :: xs =>
+    let r := mapAccumL g (g s x).1 xs
+    (r.1, (g s x).2 :: r.2)
+
+/-- `m` is an action on a state, a function from a state to a pair of the next state and a
+result, which does what `g` does. -/
+def IsAction (P : Program) (tag : Nat) (S : Val → σ → Prop) (R : Val → β → Prop) (m : Val)
+    (g : σ → σ × β) : Prop :=
+  ∀ v s, S v s → ApplyStops P m [v] (IsPair P tag S R · (g s))
+
+instance {S : Val → σ → Prop} {R : Val → β → Prop} : Lazy P (IsAction P tag S R) :=
+  ⟨fun h h' v s hs => let ⟨w, hf, hw⟩ := h' v s hs; ⟨w, (h w).2 hf, hw⟩⟩
+
+/-- Runs an action, whose result may be used part by part. -/
+theorem IsAction.run {S : Val → σ → Prop} {R : Val → β → Prop} {g : σ → σ × β}
+    (h : IsAction P tag S R m g) (hs : S v s)
+    (q : ∀ r a b, Forces P r (.con tag [a, b]) → S a (g s).1 → R b (g s).2 → Q r) :
+    ApplyStops P m [v] Q :=
+  (h v s hs).mono fun _ hr => by cases hr with | mk hr ha hb => exact q _ _ _ hr ha hb
+
+/-- `m d f v xs` is `mapAccumL f v xs`, where `d` is the constant `dict`. The parts of the pair
+may be delayed. -/
+def IsMapAccumL (P : Program) (m dict : FnName) (tag : Nat) : Prop :=
+  ∀ {σ α β : Type} {S : Val → σ → Prop} {A : Val → α → Prop} {B : Val → β → Prop} [Lazy P S]
+    [Lazy P A] [Lazy P B] {d f v u : Val} {g : σ → α → σ × β} {s : σ} {xs : List α},
+    IsConst P dict d →
+    (∀ v s h x, S v s → A h x →
+      ApplyStops P f [v] fun w => ApplyStops P w [h] (IsPair P tag S B · (g s x))) →
+    S v s → IsList P A u xs →
+    CallStops P m [d, f, v, u] (IsPair P tag S (IsList P B) · (mapAccumL g s xs))
+
 /-! ## The tactics -/
 
-/-- One step of `mcore`. -/
+-- A rule for one of these does not look into another one, which makes `mcore` faster.
+attribute [irreducible] Stops AllStop ForceStops CloStops JumpStops PrimStops CaseStops IteStops
+
+/-- One step of `mcore`. The form of the goal chooses the rules to try. Where `apply` does, it is
+here in place of `refine`, which looks for a coercion each time that a rule does not fit. -/
 macro "mcore_step" : tactic => `(tactic| first
-  | refine Stops.var rfl ?_
-  | refine Stops.force ?_
-  | refine ForceStops.of (by assumption) ?_
-  | refine ForceStops.done rfl ?_
-  | refine AllStop.cons ?_
-  | refine AllStop.nil ?_
-  | refine Stops.app ?_
-  | refine Stops.thunk ?_
-  | refine Stops.prim ?_
-  | refine PrimStops.of rfl ?_
-  | refine Stops.join ?_
-  | refine Stops.case ?_
-  | refine CaseStops.con rfl ?_
-  | refine Stops.con ?_
-  | refine Stops.jump rfl ?_
-  | refine JumpStops.of rfl ?_
-  | refine Stops.let_ ?_
-  | refine Stops.letrec ?_
-  | refine Stops.ite ?_
-  | refine IteStops.known (by assumption) ?_
-  | refine IteStops.true ?_
-  | refine IteStops.false ?_
-  | (refine IteStops.split ?_ ?_ <;> intro _)
-  | refine Stops.call ?_
-  | refine CloStops.clo ?_
-  | refine Stops.clo ?_
-  | refine Stops.int ?_
-  | refine Stops.big ?_
-  | refine Stops.bool ?_
-  | refine Stops.str ?_
-  | refine Stops.unit ?_
-  | refine Stops.assume (by first | rfl | assumption) ?_
-  | refine ForceStops.thunk ?_
-  | refine ForceStops.recs ?_
-  | refine Lazy.delayForce ?_
-  | refine Lazy.delayRecForce ?_
-  | refine Lazy.delay ?_
-  | refine Lazy.delayRec ?_
+  | (guard_target =~ Stops _ _ _ _ _
+     first
+     | apply Stops.force
+     | refine Stops.var rfl ?_
+     | apply Stops.app
+     | apply Stops.case
+     | apply Stops.call
+     | apply Stops.con
+     | apply Stops.clo
+     | apply Stops.thunk
+     | apply Stops.prim
+     | apply Stops.join
+     | refine Stops.jump rfl ?_
+     | apply Stops.ite
+     | apply Stops.let_
+     | apply Stops.letrec
+     | apply Stops.int
+     | apply Stops.big
+     | apply Stops.bool
+     | apply Stops.str
+     | apply Stops.unit
+     | refine Stops.assume (by first | rfl | assumption) ?_)
+  | (guard_target =~ ForceStops _ _ _
+     first
+     | refine ForceStops.of (by assumption) ?_
+     | refine ForceStops.done rfl ?_
+     | apply ForceStops.again
+     | apply ForceStops.thunk
+     | apply ForceStops.recs)
+  | (guard_target =~ AllStop _ _ _ _
+     first
+     | apply AllStop.cons
+     | apply AllStop.nil)
+  | (guard_target =~ CloStops _ _ _ _
+     apply CloStops.clo)
+  | (guard_target =~ CaseStops _ _ _ _ _ _ _
+     refine CaseStops.con rfl ?_)
+  | (guard_target =~ IteStops _ _ _ _ _ _ _
+     first
+     | apply IteStops.true
+     | apply IteStops.false
+     | refine IteStops.known (by assumption) ?_
+     | (refine IteStops.split ?_ ?_ <;> intro _))
+  | (guard_target =~ PrimStops _ _ _ _
+     refine PrimStops.of rfl ?_)
+  | (guard_target =~ JumpStops _ _ _ _ _ _ _
+     refine JumpStops.of rfl ?_)
+  | apply Lazy.delayForce
+  | apply Lazy.delayRecForce
+  | apply Lazy.delay
+  | apply Lazy.delayRec
   | exact IsList.con_nil
   | refine IsList.con_cons ?_ ?_
   | exact IsInt.raw
@@ -444,11 +531,11 @@ macro "mcore_step" : tactic => `(tactic| first
   | exact IsInt.of_eq (ofNat_lor ..)
   | exact IsInt.of_eq (ofNat_xor ..)
   | exact IsInt.of_eq (neg_sub_one ..)
-  | refine IsInt.of_eq ?_
-  | refine IsExact.of_eq ?_
-  | refine IsBool.of_eq ?_
+  | apply IsInt.of_eq
+  | apply IsExact.of_eq
+  | apply IsBool.of_eq
   | exact IsMaybe.con_none
-  | refine IsMaybe.con_some ?_
+  | apply IsMaybe.con_some
   | refine IsPair.con ?_ ?_
   | assumption
   | exact True.intro)
@@ -466,5 +553,18 @@ macro "mcore_call" : tactic => `(tactic| (
   | refine CallStops.enter rfl rfl ?_
   | (apply CallStops.enterOf; assumption; exact rfl; exact rfl)
   mcore))
+
+/-- One step of `mcore_run`. Put the lemmas about the functions that it must not enter before it:
+`repeat' first | (my lemma) | mcore_run_step`. -/
+macro "mcore_run_step" : tactic => `(tactic| first
+  | (guard_target =~ CallStops _ _ _ _
+     first
+     | refine CallStops.enter rfl rfl ?_
+     | (apply CallStops.enterOf; assumption; exact rfl; exact rfl))
+  | mcore_step)
+
+/-- Does what `mcore` does, and goes into every function. It does not end for a function that
+calls itself on a value that is not known. -/
+macro "mcore_run" : tactic => `(tactic| repeat' mcore_run_step)
 
 end Mimoid
