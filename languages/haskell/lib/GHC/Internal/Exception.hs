@@ -48,6 +48,7 @@ module GHC.Internal.Exception
   , unpackStr
   ) where
 
+import GHC.Internal.CInt (CInt)
 import GHC.Internal.Handle (Handle, handleNumber)
 
 -- Types at run time --------------------------------------------------------------------
@@ -349,17 +350,24 @@ instance Show IOErrorType where
     OtherError -> prim'strPack "failed"
     UnsatisfiedConstraints -> prim'strPack "unsatisfied constraints"))
 
--- The kind, the function, the description, the handle and the file.
-data IOException = IOException IOErrorType String String (Maybe Handle) (Maybe FilePath)
+-- Matches GHC 9.10.3's IOException record layout.
+data IOException = IOError
+  { ioe_handle :: Maybe Handle
+  , ioe_type :: IOErrorType
+  , ioe_location :: String
+  , ioe_description :: String
+  , ioe_errno :: Maybe CInt
+  , ioe_filename :: Maybe FilePath
+  }
 
 instance Eq IOException where
-  IOException t loc desc h file == IOException t' loc' desc' h' file' =
-    t == t' && loc == loc' && desc == desc' && h == h' && file == file'
+  IOError h t loc desc errno file == IOError h' t' loc' desc' errno' file' =
+    h == h' && t == t' && loc == loc' && desc == desc' && errno == errno' && file == file'
 
 type IOError = IOException
 
 instance Show IOException where
-  showsPrec _ (IOException t loc desc h file) =
+  showsPrec _ (IOError h t loc desc _ file) =
     (case (file, h) of
       (Just f, _) -> showString f . showString ": "
       (Nothing, Just n) -> shows n . showString ": "
@@ -371,7 +379,7 @@ instance Show IOException where
 instance Exception IOException
 
 userError :: String -> IOError
-userError s = IOException UserError "" s Nothing Nothing
+userError s = IOError Nothing UserError "" s Nothing Nothing
 
 -- Functions ----------------------------------------------------------------------------
 
@@ -498,7 +506,7 @@ uncaughtException (SomeException e) = case cast e of
   where
     outputVanished :: Maybe IOException -> Bool
     outputVanished r = case r of
-      Just (IOException ResourceVanished _ _ (Just h) _) -> handleNumber h == 1
+      Just (IOError (Just h) ResourceVanished _ _ _ _) -> handleNumber h == 1
       _ -> False
     first :: Int -> String -> String
     first n s = if n == 0 then "" else case s of

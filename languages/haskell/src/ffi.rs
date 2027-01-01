@@ -295,6 +295,9 @@ fn base_type(name: &str) -> Option<(&'static str, CAbiClass)> {
 
 /// The C type of a library type, where it differs from the type inside its constructor.
 fn c_spelling(name: &str) -> Option<&'static str> {
+    if name == "GHC.Internal.CInt.CInt" {
+        return Some("int");
+    }
     Some(match name.strip_prefix("Foreign.C.Types.")? {
         "CChar" => "char",
         "CSChar" => "signed char",

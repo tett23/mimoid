@@ -294,7 +294,7 @@ for list in "$repo_root"/languages/*/test-seconds.txt; do
     sh "$ci_dir/language-tests.sh" "$lang" 99
 done
 assert_eq "language-tests: only the languages in the input have jobs" \
-  '[{"lang":"koka","job":1},{"lang":"koka","job":2}]' \
+  '[{"lang":"koka","job":1},{"lang":"koka","job":2},{"lang":"koka","job":3},{"lang":"koka","job":4}]' \
   "$(sh "$ci_dir/language-tests.sh" --matrix '["common","haskell","koka","idris2"]')"
 assert_eq "language-tests: no jobs without a split language" "[]" \
   "$(sh "$ci_dir/language-tests.sh" --matrix '["common","haskell","idris2","emet"]')"

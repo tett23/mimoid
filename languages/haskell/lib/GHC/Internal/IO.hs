@@ -12,6 +12,7 @@ module GHC.Internal.IO
   , hPutStr
   , hPutStrLn
   , readFile
+  , readFileLazy
   , writeFile
   , appendFile
   , openFile
@@ -171,7 +172,7 @@ encode enc buf !pos !count s = if count == 0 then Encoded pos s False else case 
   _ -> Encoded pos s False
 
 invalid :: String -> Maybe Handle -> Maybe FilePath -> String -> IOException
-invalid loc h file what = IOException InvalidArgument loc what h file
+invalid loc h file what = IOError h InvalidArgument loc what Nothing file
 
 -- The function that a program called. A name as a string would be built for every call.
 data Writer = PutStr | PutStrLn | HPutStr | HPutStrLn | WriteFile | AppendFile
@@ -391,7 +392,7 @@ ensureNotLazy loc h = do
   if handleNumber h `elem` handles then throwIO (semiClosed loc h) else return ()
 
 semiClosed :: String -> Handle -> IOException
-semiClosed loc h = IOException IllegalOperation loc "handle is semi-closed" (Just h) (Just (handleName h))
+semiClosed loc h = IOError (Just h) IllegalOperation loc "handle is semi-closed" Nothing (Just (handleName h))
 
 -- Nothing waits in a buffer: a write ends before the function returns.
 hFlush :: Handle -> IO ()
@@ -491,6 +492,20 @@ hGetContents' h = do
 readFile :: FilePath -> IO String
 readFile path = readBytes "readFile" path >>= decodeOrThrow "readFile" Nothing (Just path) 0
 
+-- An owned handle stays open until the lazy contents reach EOF or fail (ADR 0379).
+readFileLazy :: FilePath -> IO String
+readFileLazy path = do
+  h <- openFile path ReadMode
+  lazyContents True h `catch` closeAndThrow h
+
+closeAndThrow :: Handle -> IOException -> IO a
+closeAndThrow h e = do
+  hClose h `catch` ignoreCloseError
+  throwIO e
+  where
+    ignoreCloseError :: IOException -> IO ()
+    ignoreCloseError _ = return ()
+
 writeFile :: FilePath -> String -> IO ()
 writeFile path s = withFile path WriteMode (\h -> writeText WriteFile h s)
 
@@ -554,7 +569,10 @@ readLine !h !one !line !len = case prim'runIO (prim'hGetSomeInto (handleNumber h
 
 -- Reads when the list is needed. The end of the input closes the handle.
 hGetContents :: Handle -> IO String
-hGetContents h = do
+hGetContents = lazyContents False
+
+lazyContents :: Bool -> Handle -> IO String
+lazyContents closeOnError h = do
   ensureNotLazy "hGetContents" h
   prim'hCheck (handleNumber h) 0 >>= check "hGetContents" h
   enc <- prim'handleEncoding (handleNumber h)
@@ -564,40 +582,44 @@ hGetContents h = do
   mine <- updateLazyHandles (\handles -> if n `elem` handles then Nothing else Just (n : handles))
   if mine then return () else throwIO (semiClosed "hGetContents" h)
   empty <- prim'bytesNew 1
-  return (lazyChars h enc False empty 0 0)
+  return (lazyChars closeOnError h enc False empty 0 0)
 
 -- The characters from `i` to `len`, and those of the input that follows unless it `ended`.
-lazyChars :: Handle -> Int -> Bool -> Prim'Bytes -> Int -> Int -> String
-lazyChars h enc ended b len i
-  | i >= len = if ended then [] else lazyMore h enc b len i
-  | enc == 2 = prim'chr first : lazyChars h enc ended b len (i + 1)
+lazyChars :: Bool -> Handle -> Int -> Bool -> Prim'Bytes -> Int -> Int -> String
+lazyChars closeOnError h enc ended b len i
+  | i >= len = if ended then [] else lazyMore closeOnError h enc b len i
+  | enc == 2 = prim'chr first : lazyChars closeOnError h enc ended b len (i + 1)
   | otherwise = case charLen b len i of
       0 ->
         if not ended && cutChar b len i
-          then lazyMore h enc b len i
+          then lazyMore closeOnError h enc b len i
           else if enc == 1
-            then prim'chr (0xDC00 + first) : lazyChars h enc ended b len (i + 1)
-            else throw (undecodable "hGetContents" (Just h) (Just (handleName h)) first)
-      width -> charOf b i width : lazyChars h enc ended b len (i + width)
+            then prim'chr (0xDC00 + first) : lazyChars closeOnError h enc ended b len (i + 1)
+            else lazyReadError (closeOnError && not ended) h (undecodable "hGetContents" (Just h) (Just (handleName h)) first)
+      width -> charOf b i width : lazyChars closeOnError h enc ended b len (i + width)
   where
     first = prim'bytesGet b i
 
 -- Reads once, after the bytes from `i` to `len`.
-lazyMore :: Handle -> Int -> Prim'Bytes -> Int -> Int -> String
-lazyMore h enc b len i = case prim'runIO (prim'bytesNew 4096) of
+lazyMore :: Bool -> Handle -> Int -> Prim'Bytes -> Int -> Int -> String
+lazyMore closeOnError h enc b len i = case prim'runIO (prim'bytesNew 4096) of
   !part -> case prim'runIO (prim'hGetSomeInto (handleNumber h) part 4096) of
     !got -> if got == (-9)
-      then throw (IOException IllegalOperation "hGetContents" "delayed read on closed handle" (Just h) (Just (handleName h)))
+      then lazyReadError closeOnError h (IOError (Just h) IllegalOperation "hGetContents" "delayed read on closed handle" Nothing (Just (handleName h)))
       else if got < 0
-        then throw (handleError "hGetContents" h got)
+        then lazyReadError closeOnError h (handleError "hGetContents" h got)
         else if got == 0
-          then prim'seq (prim'runIO (hClose h)) (lazyChars h enc True b len i)
+          then prim'seq (prim'runIO (hClose h)) (lazyChars closeOnError h enc True b len i)
           else if i == len
-            then lazyChars h enc False part got 0
+            then lazyChars closeOnError h enc False part got 0
             else case prim'runIO (prim'bytesNew (len - i + got)) of
               !joined -> prim'seq (prim'runIO (prim'bytesCopy joined 0 b i (len - i)))
                 (prim'seq (prim'runIO (prim'bytesCopy joined (len - i) part 0 got))
-                  (lazyChars h enc False joined (len - i + got) 0))
+                  (lazyChars closeOnError h enc False joined (len - i + got) 0))
+
+lazyReadError :: Bool -> Handle -> IOException -> a
+lazyReadError closeOnError h e =
+  if closeOnError then prim'runIO (closeAndThrow h e) else throw e
 
 getChar :: IO Char
 getChar = hGetChar stdin
