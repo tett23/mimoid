@@ -5,11 +5,12 @@ use super::syntax::{
     constant, conversions, core_of, is_lambda, is_plain, is_value, string_literal, wrapped, yields,
 };
 use super::{
-    ARRAY, BIGINT, BOOL, CHAR, EXN, Expected, FLOAT, FLOAT32, INT, Infer, Kind, LAZY, LIST, OBJ,
-    OPTION, REF, REF_TYPE, REGEX, REGEX_MATCH, SEQ, STRING, STRING_BUILDER, STRING_COMPARISON,
-    Scheme, UNIT, VALUE_OPTION, argument_of, changes_to_sequence, char_change_case, char_predicate,
-    double_predicate, is_integer, is_lazy_create, is_string_builder, is_string_concat,
-    is_string_equals, is_string_join, is_unchecked_defaultof, numeric_bound_value, of,
+    ARRAY, BIGINT, BOOL, CHAR, EXN, Expected, FLOAT, FLOAT32, HASH_SET, INT, Infer, Kind, LAZY,
+    LIST, OBJ, OPTION, REF, REF_TYPE, REGEX, REGEX_MATCH, SEQ, STRING, STRING_BUILDER,
+    STRING_COMPARISON, Scheme, UNIT, VALUE_OPTION, argument_of, changes_to_sequence,
+    char_change_case, char_predicate, double_predicate, is_hash_set, is_integer, is_lazy_create,
+    is_object_reference_equals, is_string_builder, is_string_concat, is_string_equals,
+    is_string_join, is_system_string_ctor, is_unchecked_defaultof, numeric_bound_value, of,
     try_parse_target, tuple, tuple_items,
 };
 use crate::lower::{
@@ -1129,6 +1130,21 @@ impl Infer<'_> {
         {
             return t;
         }
+        if let Some(path) = head.child_rule("Atomic").and_then(atomic_simple_path)
+            && self.local(&path[0]).is_none()
+            && is_hash_set(&path)
+            && self.path_type(&path).is_none()
+            && let [arg] = args.as_slice()
+        {
+            let arg_ty = self.expr(arg, Expected::Nothing);
+            let elem_ty = self
+                .collection_elem_ty(&arg_ty)
+                .unwrap_or_else(|| self.s.fresh());
+            let ret = of(HASH_SET, elem_ty);
+            self.table
+                .record(place_of(head), Ty::arrow(arg_ty, ret.clone()));
+            return ret;
+        }
         let f = self.expr(head, Expected::Nothing);
         self.apply(n, &f, &args, expected)
     }
@@ -1271,6 +1287,12 @@ impl Infer<'_> {
             };
             let Some(f) = class_path(new).and_then(|path| self.path_type(&path)) else {
                 if let Some(path) = class_path(new)
+                    && is_system_string_ctor(&path)
+                {
+                    self.expr(arg, Expected::Nothing);
+                    return Ty::con(STRING);
+                }
+                if let Some(path) = class_path(new)
                     && is_string_builder(&path)
                 {
                     self.expr(arg, Expected::Nothing);
@@ -1281,6 +1303,18 @@ impl Infer<'_> {
                 {
                     self.expr(arg, Expected::Nothing);
                     return Ty::con(REGEX);
+                }
+                if let Some(path) = class_path(new)
+                    && is_hash_set(&path)
+                {
+                    let arg_ty = self.expr(arg, Expected::Nothing);
+                    if argument_of(&ty, HASH_SET).is_some() {
+                        return ty;
+                    }
+                    let elem_ty = self
+                        .collection_elem_ty(&arg_ty)
+                        .unwrap_or_else(|| self.s.fresh());
+                    return of(HASH_SET, elem_ty);
                 }
                 self.expr(arg, Expected::Nothing);
                 return ty;
@@ -1502,11 +1536,58 @@ impl Infer<'_> {
             self.table.record(place, t.clone());
             return (t, &postfixes[after..]);
         }
+        if is_system_string_ctor(&path)
+            && self.path_type(&path).is_none()
+            && !self.locals.iter().rev().any(|(n, _)| n == &path[0])
+            && let Some(call) = postfixes.get(taken[path.len() - 1])
+            && call.has_token("(")
+        {
+            let after = taken[path.len() - 1];
+            let t = Ty::arrow(self.s.fresh(), Ty::con(STRING));
+            let place = (place_of(n).0, place_of(names[after - 1]).1);
+            self.table.record(place, t.clone());
+            return (t, &postfixes[after..]);
+        }
         if let Some(end) = (1..=path.len()).find(|&end| is_string_builder(&path[..end]))
             && self.path_type(&path[..end]).is_none()
         {
             let after = taken[end - 1];
             let t = Ty::arrow(self.s.fresh(), Ty::con(STRING_BUILDER));
+            let place = (place_of(n).0, place_of(names[after - 1]).1);
+            self.table.record(place, t.clone());
+            return (t, &postfixes[after..]);
+        }
+        if let Some(end) = (1..=path.len()).find(|&end| is_hash_set(&path[..end]))
+            && self.path_type(&path[..end]).is_none()
+            && !self.locals.iter().rev().any(|(n, _)| n == &path[0])
+        {
+            let after = taken[end - 1];
+            let place = match after {
+                0 => place_of(n),
+                _ => (place_of(n).0, place_of(names[after - 1]).1),
+            };
+            if let Some(call) = postfixes.get(after)
+                && call.has_token("(")
+            {
+                let elem_ty = call
+                    .child_rule("ParenBody")
+                    .and_then(|pb| pb.child_rule("BlockAt"))
+                    .map(|ba| self.expr(ba, Expected::Nothing))
+                    .and_then(|arg_ty| self.collection_elem_ty(&arg_ty))
+                    .unwrap_or_else(|| self.s.fresh());
+                let t = of(HASH_SET, elem_ty);
+                self.table.record(place, t.clone());
+                return (t, &postfixes[after + 1..]);
+            }
+            let t = Ty::arrow(self.s.fresh(), of(HASH_SET, self.s.fresh()));
+            self.table.record(place, t.clone());
+            return (t, &postfixes[after..]);
+        }
+        if let Some(end) = (1..=path.len()).find(|&end| is_object_reference_equals(&path[..end]))
+            && self.path_type(&path[..end]).is_none()
+        {
+            let after = taken[end - 1];
+            let t = Ty::arrow(tuple(vec![self.s.fresh(), self.s.fresh()]), Ty::con(BOOL));
             let place = (place_of(n).0, place_of(names[after - 1]).1);
             self.table.record(place, t.clone());
             return (t, &postfixes[after..]);
@@ -1787,6 +1868,14 @@ impl Infer<'_> {
             ("Append" | "AppendLine", ..) if t == Ty::con(STRING_BUILDER) => {
                 Ty::arrow(self.s.fresh(), Ty::con(STRING_BUILDER))
             }
+            ("Count", ..) if argument_of(&t, HASH_SET).is_some() => Ty::con(INT),
+            ("Add" | "Contains" | "Remove", ..) if argument_of(&t, HASH_SET).is_some() => {
+                let item = argument_of(&t, HASH_SET).unwrap().clone();
+                Ty::arrow(item, Ty::con(BOOL))
+            }
+            ("Clear", ..) if argument_of(&t, HASH_SET).is_some() => {
+                Ty::arrow(Ty::con(UNIT), Ty::con(UNIT))
+            }
             ("IsMatch", ..) if t == Ty::con(REGEX) => Ty::arrow(Ty::con(STRING), Ty::con(BOOL)),
             ("Match", ..) if t == Ty::con(REGEX) => {
                 Ty::arrow(Ty::con(STRING), Ty::con(REGEX_MATCH))
@@ -1817,6 +1906,14 @@ impl Infer<'_> {
                 self.undetermined(node, format!("the member `{name}` of `{owner}`"))
             }
         }
+    }
+
+    /// Element type of a collection argument passed to `HashSet(...)`.
+    fn collection_elem_ty(&mut self, ty: &Ty) -> Option<Ty> {
+        let ty = self.s.shallow(ty);
+        [ARRAY, LIST, SEQ, "Set", HASH_SET]
+            .iter()
+            .find_map(|con| argument_of(&ty, con).cloned())
     }
 
     /// The type of the last declared record that has all the fields `names`.

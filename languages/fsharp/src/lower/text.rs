@@ -874,7 +874,7 @@ impl LowerCtx {
         if_else(is_upper, p2(P::Add, var(b), int(32)), var(b))
     }
 
-    fn string_equals_ordinal(&mut self) -> String {
+    pub(super) fn string_equals_ordinal(&mut self) -> String {
         self.runtime("string_equals_ordinal", |ctx, name| {
             let body = if_else(
                 Self::is_null_str("a"),
@@ -1454,6 +1454,131 @@ impl LowerCtx {
                 arg.expr.clone(),
                 arg.ty.as_ref(),
             )?,
+        };
+        Ok(TypedExpr::string(expr).of_type(&Ty::con(STRING)))
+    }
+
+    /// `System.String(chars: char[])` or `System.String(chars: char[], startIndex: int, length: int)`.
+    pub(super) fn new_system_string(
+        &mut self,
+        node: &CstNode,
+        args: Vec<TypedExpr>,
+    ) -> Result<TypedExpr, String> {
+        let [arg] = args.as_slice() else {
+            return Err(error_at(node, "unsupported call of `System.String`"));
+        };
+        let loop_fn = self.runtime("string_from_chars_slice", |ctx, name| {
+            let loop_name = format!("{name}__loop");
+            ctx.define(
+                &loop_name,
+                &["arr", "i", "end", "acc"],
+                if_else(
+                    p2(P::Ge, var("i"), var("end")),
+                    var("acc"),
+                    app(
+                        &loop_name,
+                        vec![
+                            var("arr"),
+                            p2(P::Add, var("i"), int(1)),
+                            var("end"),
+                            append(
+                                var("acc"),
+                                p1(P::CharToStr, p2(P::ArrayGet, var("arr"), var("i"))),
+                            ),
+                        ],
+                    ),
+                ),
+            );
+            let is_null = if_else(
+                p1(P::ExactIsSmall, var("arr")),
+                p2(P::Eq, var("arr"), int(0)),
+                bool_lit(false),
+            );
+            let len = p1(P::ArrayLen, var("arr"));
+            let out_of_range = exceptions::raise(
+                "System.ArgumentOutOfRangeException",
+                str_lit("StartIndex and length must refer to a location within the string."),
+            );
+            let bad_bounds = if_else(
+                p2(P::Lt, var("start"), int(0)),
+                bool_lit(true),
+                if_else(
+                    p2(P::Lt, var("count"), int(0)),
+                    bool_lit(true),
+                    p2(P::Gt, var("start"), p2(P::Sub, var("n"), var("count"))),
+                ),
+            );
+            let body = if_else(
+                is_null,
+                exceptions::raise(
+                    "System.ArgumentNullException",
+                    str_lit("Value cannot be null. (Parameter 'value')"),
+                ),
+                let_in(
+                    "n",
+                    len,
+                    if_else(
+                        bad_bounds,
+                        out_of_range,
+                        app(
+                            &loop_name,
+                            vec![
+                                var("arr"),
+                                var("start"),
+                                p2(P::Add, var("start"), var("count")),
+                                str_lit(""),
+                            ],
+                        ),
+                    ),
+                ),
+            );
+            ctx.define(name, &["arr", "start", "count"], body);
+        });
+        let parts = arg.ty.as_ref().and_then(tuple_items).unwrap_or_default();
+        let expr = match (&arg.expr, parts.len()) {
+            (
+                FrontendExpr::MakeCon {
+                    tag: TAG_TUPLE3,
+                    fields,
+                    ..
+                },
+                _,
+            ) if fields.len() == 3 => app(&loop_fn, fields.clone()),
+            (_, 3) => {
+                let [arr, start, count] =
+                    ["_ssa", "_ssstart", "_sscount"].map(|n| self.fresh.fresh(n));
+                case_expr(
+                    arg.expr.clone(),
+                    vec![FrontendAlt {
+                        tag: TAG_TUPLE3,
+                        ctor_name: "_Tuple3".to_owned(),
+                        bindings: vec![arr.clone(), start.clone(), count.clone()],
+                        body: app(&loop_fn, vec![var(arr), var(start), var(count)]),
+                    }],
+                    None,
+                )
+            }
+            _ if arg.is_array
+                || arg
+                    .ty
+                    .as_ref()
+                    .and_then(|t| argument_of(t, ARRAY))
+                    .is_some() =>
+            {
+                let av = self.fresh.fresh("_ssa");
+                let is_null = if_else(
+                    p1(P::ExactIsSmall, var(&av)),
+                    p2(P::Eq, var(&av), int(0)),
+                    bool_lit(false),
+                );
+                let body = if_else(
+                    is_null,
+                    str_lit(""),
+                    app(&loop_fn, vec![var(&av), int(0), p1(P::ArrayLen, var(&av))]),
+                );
+                let_in(av, arg.expr.clone(), body)
+            }
+            _ => return Err(error_at(node, "unsupported call of `System.String`")),
         };
         Ok(TypedExpr::string(expr).of_type(&Ty::con(STRING)))
     }

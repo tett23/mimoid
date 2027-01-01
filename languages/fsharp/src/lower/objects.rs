@@ -4,7 +4,7 @@ use super::{
     Binding, LowerCtx, RecordDef, TypedExpr, error_at, plain_name, unresolved_at,
     unsupported_expression, written_key,
 };
-use crate::typeck::is_string_builder;
+use crate::typeck::{is_hash_set, is_string_builder, is_system_string_ctor};
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, PrimOp};
 use mimoid_lang_common::ir::{case_expr, let_in, make_con, prim, unit, var};
 use mimoid_lang_common::names::{ModulePath, qualified_symbol};
@@ -346,6 +346,34 @@ impl LowerCtx {
                 _ => Vec::new(),
             };
             return self.new_regex(node, args);
+        }
+        if !self.is_stdlib_unit && is_hash_set(&path) && self.resolve_name(&path).is_none() {
+            let args = match node.child_rule("Atomic") {
+                Some(arg) if !arg.child_rules("PostFix").is_empty() => {
+                    return Err(unsupported_expression(node));
+                }
+                Some(arg) if arg.collect_text().trim() != "()" => {
+                    vec![self.lower_atomic(arg, env, scope)?]
+                }
+                _ => Vec::new(),
+            };
+            let expected = self.type_at(node);
+            return self.new_hash_set(node, args, expected.as_ref());
+        }
+        if !self.is_stdlib_unit
+            && is_system_string_ctor(&path)
+            && self.resolve_name(&path).is_none()
+        {
+            let args = match node.child_rule("Atomic") {
+                Some(arg) if !arg.child_rules("PostFix").is_empty() => {
+                    return Err(unsupported_expression(node));
+                }
+                Some(arg) if arg.collect_text().trim() != "()" => {
+                    vec![self.lower_atomic(arg, env, scope)?]
+                }
+                _ => Vec::new(),
+            };
+            return self.new_system_string(node, args);
         }
         if !self.is_stdlib_unit && is_string_builder(&path) && self.resolve_name(&path).is_none() {
             let args = match node.child_rule("Atomic") {
