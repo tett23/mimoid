@@ -3234,7 +3234,7 @@ mimoid のコードを動かし、ヒープに触れるのは、「順番」を�
 [ADR 0095](adr/0095-multithreaded-concurrent-runtime.md) の `MultiThread` は使わない。
 
 順番は `languages/common/src/threads.c` の錠と待ち行列が管理し、並んだ順に渡す。
-順番を渡すのは、次のときだけである。計算だけを続けるスレッドは、ほかのスレッドに替わらない。
+順番を渡すのは、次のときだけである。
 
 | 操作 | 渡しかた |
 | --- | --- |
@@ -3244,6 +3244,7 @@ mimoid のコードを動かし、ヒープに触れるのは、「順番」を�
 | `takeMVar`、`putMVar`、`readMVar` が待つとき | ほかのスレッドが起こすまで並ばない |
 | ほかのスレッドが使っている `Handle` への読み書きと `hClose` | 先の操作が終わるまで並ばない |
 | ほかのスレッドが評価しているサンクを使うとき | 評価が終わったかを、ほかのスレッドが順番を放すたびに調べ直す |
+| 安全点（[ADR 0250](adr/0250-stop-haskell-computation-at-safepoints.md)） | 20 ミリ秒待ったスレッドが要求の印を立てていれば、並んで渡す。「譲らない区間」の中では渡さない |
 | スレッドの終わり | 放す |
 
 `main` が終わると、ほかのスレッドは後始末を動かさずに消える。
@@ -3256,7 +3257,40 @@ mimoid のコードを動かし、ヒープに触れるのは、「順番」を�
 
 `MVar` の値は、待ち始めた順に、一つのスレッドだけに届く。
 `readMVar` で待つスレッドは、先に待つ `takeMVar` より前に、全てが値を受ける。
-`MVar` の関数と `atomicModifyIORef'` は、読んでから書くまでの間に利用者の値を評価しないので、その間にほかのスレッドは入らない。
+
+安全点は、再帰する関数とループのほかに、`IO` の動作を表す閉包の入口にもありうる。
+このため、`IORef` を読んでから書く関数は、間に評価やループが無くても、`GHC.Internal.Exception` の `prim'holdTurn` で囲んで「譲らない区間」にする。
+区間の中では、順番も非同期の例外も渡らない。
+区間では、利用者の値を評価せず、待つ操作を呼ばない。引数の参照は、区間に入る前に評価する。
+例外で抜けるときも、区間の深さは元に戻る。
+スレッドを作らないプログラムでは、下ろしが `prim'holdTurn` を、渡された動作そのものに置き換える（`languages/haskell/src/lower.rs` の `run_without_holding_turn`）。
+
+標準のライブラリのうち、共有する値を読んでから書く関数は、次のとおりである。
+
+| 関数 | 読んでから書くもの | 扱い |
+| --- | --- | --- |
+| `takeMVar`、`putMVar`、`readMVar` が待つとき | `MVar` の値と、待つスレッドの並び | 区間。状態を見ることと並ぶことを、一つの区間で行う |
+| `tryTakeMVar`、`tryPutMVar` と、待たない `takeMVar`、`putMVar` | 同じ。値を渡して、待つスレッドを起こすことも含む | 区間 |
+| `MVar` を待つのをやめるとき | 待つスレッドの並び | 区間。値が渡っていないことを見て、並びから外す |
+| `tryReadMVar`、`isEmptyMVar`、待たない `readMVar` | 読むだけ | 囲まない |
+| `atomicModifyIORef`、`atomicModifyIORef'` | `IORef` | 区間。`'` の付く関数は、結果の評価を区間の後で行う |
+| `modifyIORef`、`modifyIORef'`、`STRef` の関数 | `IORef`、`STRef` | 囲まない。GHC でも、ほかのスレッドが間に入る |
+| `hClose`、`hGetContents` | 遅延して読む `Handle` の一覧 | 区間。`hGetContents` は、一覧に無いことを見て足すまでを一つの区間で行い、二つのスレッドのうち一つだけが成功する |
+| `Handle` の読み書き | `handles.c` の表 | 囲まない。C の中に安全点は無い。Haskell の側に緩衝は無い |
+| `getProcessExitCode`、`waitForProcess` | 子の終了コード | 区間。OS から受け取ることと書くことを、一つの区間で行う。`waitForProcess` が待つのは区間の前 |
+| `addForeignPtrFinalizer`、`finalizeForeignPtr` | 後始末の一覧 | 区間。後始末は、一覧から外した後に動かす |
+| `atomically`、`newTVar` の類 | `TVar`、時計、番号、待つスレッドの並び、実行中のスレッドの一覧 | 区間（[ADR 0251](adr/0251-add-haskell-stm.md)）。一覧は、終わりまで評価してから書く |
+| `TVar` の読み書き、`TMVar`、`TQueue`、`TChan` | スレッドごとの記録 | 囲まない。共有する値に触れるのは `atomically` と `readTVar` の区間だけである |
+| `ByteString`、`Text`、それらの `Builder` の確保と書き込み | 新しく作ったバイト列 | 囲まない。書き終えるまで、ほかのスレッドに渡らない |
+| `fixIO`、`fixST` | 新しく作った参照 | 囲まない。書くのは一度だけである |
+
+`MVar` を待つスレッドは、並んでから待ち終わるまで、`MASK` を `1` 以上にする。
+非同期の例外は、安全点ではなく待ちの中だけで届くので、例外で終わるスレッドは必ず並びから外れる。
+例外が届く前に値を受け取っていれば、値を返し、例外は次に届く場所で届く。
+例外を投げた側が取り消していれば、並んだ場所のまま待ち続ける。
+
+`languages/common/src/threads.c` を `T_YIELD_ALWAYS` を付けてコンパイルすると、区間の外の全ての安全点で順番を渡す。
+囲み忘れた関数を、時間に頼らずに見つけるための、検査用の設定である。
 
 ランタイムのデータ領域のうち、次の 11 個の語はスレッドごとに持ち、順番を渡すときに `__mimoid_swap_thread_state(save, load)` で入れ替える（`crates/mimoid-native/src/lib.rs` の `THREAD_STATE_WORDS`）。
 
@@ -3283,7 +3317,7 @@ GHC と違う所は次のとおりである。
 
 - 複数のコアを使わない。`getNumCapabilities` は `1`、`rtsSupportsBoundThreads` は `False` を返し、`runInBoundThread` は例外にする。
 - `foreign import` の C の関数が待つ間、ほかのスレッドは動かない。
-- `killThread`、`throwTo`、`mkWeakThreadId`、`forkOS`、`forkOn` は無い。
+- `mkWeakThreadId`、`forkOS`、`forkOn` は無い。
 
 ### Haskell の子プロセス
 

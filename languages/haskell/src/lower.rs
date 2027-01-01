@@ -586,6 +586,8 @@ pub(crate) fn lower_used_program(
     if needs_safepoints(&core.host_effects) {
         core.funcs.push(thread_entry());
         out.user_funcs.insert(THREAD_ENTRY.to_owned());
+    } else {
+        run_without_holding_turn(&mut core);
     }
     let kept_dictionaries: BTreeSet<&str> = if keep_all_instances {
         prog.instances.iter().map(|i| i.sym.as_str()).collect()
@@ -2543,6 +2545,16 @@ pub fn needs_safepoints(host_effects: &[mimoid::FrontendHostEffect]) -> bool {
     host_effects
         .iter()
         .any(|h| matches!(h.op.as_str(), "rt_thread_fork" | "rt_thread_throw_to"))
+}
+
+/// Makes `prim'holdTurn` the action itself, in a program where no other thread can get the turn
+/// (ADR 0250).
+fn run_without_holding_turn(core: &mut FrontendCoreModule) {
+    let name = exception_sym("0prim_qholdTurn");
+    if let Some(f) = core.funcs.iter_mut().find(|f| f.name == name) {
+        f.body = var(&f.params[0]);
+        f.inline_hint = InlineHint::Always;
+    }
 }
 
 /// The function that `threads.c` calls to run the action of a thread. The action handles every

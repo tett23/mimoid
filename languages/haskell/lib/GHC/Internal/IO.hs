@@ -360,27 +360,38 @@ withBinaryFile path mode act =
 
 hClose :: Handle -> IO ()
 hClose h = do
-  handles <- prim'readIORef lazyHandles
-  prim'writeIORef lazyHandles (without (handleNumber h) handles)
-  prim'hClose (handleNumber h) >>= check "hClose" h
+  let !n = handleNumber h
+  _ <- updateLazyHandles (\handles -> Just (without n handles))
+  prim'hClose n >>= check "hClose" h
 
--- The numbers of the open handles that `hGetContents` reads. GHC calls these semi-closed.
+-- The numbers of the open handles that `hGetContents` reads. GHC calls these semi-closed. The list
+-- is evaluated to its end before it is written.
 {-# NOINLINE lazyHandles #-}
 lazyHandles :: Prim'Ref [Int]
 lazyHandles = prim'runIO (prim'newIORef [])
 
+-- Writes the new list, if there is one, and returns whether there is. No other thread comes between
+-- the read and the write (ADR 0250).
+updateLazyHandles :: ([Int] -> Maybe [Int]) -> IO Bool
+updateLazyHandles f = prim'seq lazyHandles (prim'holdTurn (IO (\world ->
+  case prim'runIO (prim'readIORef lazyHandles) of
+    !before -> case f before of
+      Just !after -> case prim'runIO (prim'writeIORef lazyHandles after) of () -> (# world, True #)
+      _ -> (# world, False #))))
+
 without :: Int -> [Int] -> [Int]
 without n ns = case ns of
   [] -> []
-  m : rest -> if m == n then rest else m : without n rest
+  m : rest -> if m == n then rest else case without n rest of !others -> m : others
 
 -- Fails for a handle that `hGetContents` reads.
 ensureNotLazy :: String -> Handle -> IO ()
 ensureNotLazy loc h = do
   handles <- prim'readIORef lazyHandles
-  if handleNumber h `elem` handles
-    then throwIO (IOException IllegalOperation loc "handle is semi-closed" (Just h) (Just (handleName h)))
-    else return ()
+  if handleNumber h `elem` handles then throwIO (semiClosed loc h) else return ()
+
+semiClosed :: String -> Handle -> IOException
+semiClosed loc h = IOException IllegalOperation loc "handle is semi-closed" (Just h) (Just (handleName h))
 
 -- Nothing waits in a buffer: a write ends before the function returns.
 hFlush :: Handle -> IO ()
@@ -548,8 +559,10 @@ hGetContents h = do
   prim'hCheck (handleNumber h) 0 >>= check "hGetContents" h
   enc <- prim'handleEncoding (handleNumber h)
   check "hGetContents" h enc
-  handles <- prim'readIORef lazyHandles
-  prim'writeIORef lazyHandles (handleNumber h : handles)
+  let !n = handleNumber h
+  -- Another thread can have taken the input since the first look.
+  mine <- updateLazyHandles (\handles -> if n `elem` handles then Nothing else Just (n : handles))
+  if mine then return () else throwIO (semiClosed "hGetContents" h)
   empty <- prim'bytesNew 1
   return (lazyChars h enc False empty 0 0)
 
