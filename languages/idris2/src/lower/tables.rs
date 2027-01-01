@@ -2216,6 +2216,7 @@ impl LowerCtx {
                 vec!["a"],
                 vec![(":::", vec![a(), Ty::app(Ty::con("List"), a())])],
             ),
+            ("NonEmpty", vec!["xs"], vec![("IsNonEmpty", vec![])]),
             ("Pair", vec!["a", "b"], vec![("_Tuple2", vec![a(), b()])]),
             ("Unit", vec![], vec![("MkUnit", vec![])]),
             (
@@ -2336,6 +2337,42 @@ impl LowerCtx {
         };
         let list = |t: Ty| Ty::app(Ty::con("List"), t);
         let stream = |t: Ty| Ty::app(Ty::con("Stream"), t);
+        if !has_ty(t, "Subset") {
+            t.types.insert(
+                (ModulePath(Vec::new()), "Subset".to_owned()),
+                "Subset".to_owned(),
+            );
+            let tag = self.ctors.get_or_register("Element", 2);
+            let res_ty = Ty::apps(Ty::con("Subset"), vec![a(), Ty::var("p")]);
+            let pred_ty = Ty::app(Ty::var("p"), a());
+            let ctor_ty = Ty::Pi {
+                name: Some("fst".to_owned()),
+                implicit: false,
+                quantity: Quantity::Many,
+                dom: Box::new(a()),
+                cod: Box::new(Ty::Pi {
+                    name: Some("snd".to_owned()),
+                    implicit: false,
+                    quantity: Quantity::Zero,
+                    dom: Box::new(pred_ty.clone()),
+                    cod: Box::new(res_ty),
+                }),
+            };
+            t.ctor_types
+                .entry("Element".to_owned())
+                .or_insert_with(|| FnType::plain(ctor_ty));
+            t.data_defs.entry("Subset".to_owned()).or_insert(DataInfo {
+                name: "Subset".to_owned(),
+                params: vec!["a".to_owned(), "p".to_owned()],
+                ctors: vec![DataCtorInfo {
+                    name: "Element".to_owned(),
+                    sym: "Element".to_owned(),
+                    tag,
+                    arg_tys: vec![a(), pred_ty],
+                }],
+            });
+        }
+
         let builtin_ifaces: Vec<BuiltinIfaceDef<'_>> = vec![
             (
                 "Interpolation",
@@ -2712,6 +2749,20 @@ impl LowerCtx {
                     named: None,
                 });
             }
+        }
+
+        if let Some(q) = self
+            .lookup_iface("Functor", t)
+            .filter(|q| t.builtin_ifaces.contains(q))
+            && self.imports.stdlib.contains("Data.Colist")
+        {
+            t.instances.push(Instance {
+                iface: q,
+                head: vec![Ty::con("Colist")],
+                context: Vec::new(),
+                symbol: "__bi_Functor_Colist".to_owned(),
+                named: None,
+            });
         }
 
         let prims = [
@@ -3579,6 +3630,7 @@ impl LowerCtx {
                     | "Dec"
                     | "Equal"
                     | "Exists"
+                    | "Subset"
                     | "Fin"
                     | "LTE"
                     | "SnocList"
