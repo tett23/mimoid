@@ -329,9 +329,15 @@ jobs:
           key: ${{ runner.os }}-koka-lib-6ae3355
       - name: Fetch Koka stdlib
         run: sh scripts/fetch-lang-libs.sh koka
+      - name: Download TLC 2.19
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/tla2tools.jar" \
+            https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
+          echo "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  $RUNNER_TEMP/tla2tools.jar" | sha256sum -c -
       - name: Check proofs about mCore (root ADR 0471)
         env:
           LIBPEGHS_DIR: ${{ github.workspace }}/languages/.libpeghs/b4d5179
+          TLA2TOOLS_JAR: ${{ runner.temp }}/tla2tools.jar
           CARGO_PROFILE_TEST_DEBUG: '0'
           RUSTUP_TOOLCHAIN: stable
           CARGO_INCREMENTAL: '0'
