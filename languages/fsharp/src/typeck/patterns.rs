@@ -2,10 +2,10 @@
 
 use super::syntax::constant;
 use super::{
-    ARRAY, BIGINT, BOOL, CHAR, EXN, FLOAT, FLOAT32, HASH_SET, INT, Infer, Kind, LAZY, LIST,
-    NUMBER_STYLES, OBJ, OPTION, REF, REGEX, REGEX_OPTIONS, RESULT, SEQ, STRING, STRING_COMPARISON,
-    STRING_SPLIT_OPTIONS, Scheme, TESTED, UNIT, VALUE_OPTION, builtin_enum_value, is_regex, of,
-    tuple,
+    ARRAY, BIGINT, BOOL, CHAR, CULTURE_INFO, EXN, FLOAT, FLOAT32, HASH_SET, INT, Infer, Kind, LAZY,
+    LIST, NUMBER_STYLES, OBJ, OPTION, REF, REGEX, REGEX_OPTIONS, RESULT, SEQ, STRING,
+    STRING_COMPARISON, STRING_SPLIT_OPTIONS, Scheme, TESTED, UNIT, VALUE_OPTION,
+    builtin_enum_value, is_regex, of, tuple,
 };
 use crate::lower::ActiveCase;
 use crate::lower::{
@@ -71,6 +71,7 @@ fn known_type(name: &str) -> Option<(&'static str, usize)> {
         "Regex" => (REGEX, 0),
         "RegexOptions" => (REGEX_OPTIONS, 0),
         "NumberStyles" => (NUMBER_STYLES, 0),
+        "CultureInfo" => (CULTURE_INFO, 0),
         "HashSet" => (HASH_SET, 1),
         "Result" => (RESULT, 2),
         "Map" => ("Map", 2),
