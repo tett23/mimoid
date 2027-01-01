@@ -207,7 +207,7 @@ fn adr0471_i12_skipped_kernel_is_rejected() {
          run_elab do\n\
          \x20 addDecl (.thmDecl { name := `hacked, levelParams := [], type := mkConst ``False, value := mkConst ``True.intro })\n\
          theorem Bad.one : Spec.One Prog.program Prog.Main__one := hacked.elim\n",
-        "the checker does not accept the proofs: con-leche: invalid: type mismatch in theorem hacked",
+        "con-leche: invalid: type mismatch in theorem hacked",
     );
 }
 

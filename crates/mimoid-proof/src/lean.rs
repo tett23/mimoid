@@ -137,13 +137,18 @@ impl Lean {
     /// Checks every declaration of `file` with the checker that is not a part of Lean itself.
     pub(crate) fn check(&self, file: &Path) -> Result<(), String> {
         let out = self.output("con-leche", self.command("con-leche", &[]).arg(file))?;
-        let text = last_lines(&out);
-        // The lines before the last one say how the checker works.
-        let text = text.lines().last().unwrap_or_default();
-        match out.status.success() && text.contains("accepted") {
-            true => Ok(()),
-            false => Err(format!("the checker does not accept the proofs: {text}")),
+        let accepted = String::from_utf8_lossy(&out.stdout).contains("con-leche: accepted ");
+        if out.status.success() && accepted {
+            return Ok(());
         }
+        let text = last_lines(&out);
+        // A line about how the checker works is not a reason.
+        let reasons = text.lines().filter(|l| !l.contains("modelled in-process"));
+        let reasons = reasons.collect::<Vec<_>>().join("\n");
+        Err(format!(
+            "the checker does not accept the proofs ({}): {reasons}",
+            out.status
+        ))
     }
 }
 
