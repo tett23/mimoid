@@ -348,3 +348,23 @@ fn adr0471_i8_bad_kinds_are_rejected() {
     let err = misplaced.validate().expect_err("no integer kind");
     assert!(err.contains("integer kind"), "{err}");
 }
+
+/// The dumps show a kind only when it is known.
+#[test]
+fn adr0471_i8_dumps_show_only_known_kinds() {
+    let dumps = |kind: IntKind| {
+        let opts = CompileOptions {
+            emit: EmitKind::StaticLib,
+            emit_ir_dumps: true,
+            ..CompileOptions::default()
+        };
+        let out = compile_frontend_core(&module(every_op(T::Scalar, kind)), &opts);
+        let out = out.expect("compile");
+        [out.mcore_ir, out.mssa_ir]
+    };
+    for (marked, plain) in dumps(Wrap64).into_iter().zip(dumps(Unresolved)) {
+        assert!(!plain.contains("kind: "), "{plain}");
+        assert_eq!(marked.matches("kind: Wrap64, ").count(), BINARY.len() + 1);
+        assert_eq!(marked.replace("kind: Wrap64, ", ""), plain);
+    }
+}
