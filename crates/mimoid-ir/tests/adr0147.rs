@@ -1,6 +1,7 @@
 use mimoid_ir::builtins::ValType;
 use mimoid_ir::mcore::{
-    CoreExpr, CoreFunc, CoreHostEffect, CoreProgram, CycleMode, OptimizationStats, PrimOp, Purity,
+    CoreExpr, CoreFunc, CoreHostEffect, CoreProgram, CycleMode, IntKind, OptimizationStats, PrimOp,
+    Purity,
 };
 use mimoid_ir::mssa::{
     SsaFunc, SsaInst, SsaProgram, SsaTerm, analyze_exceptions, lower_to_ssa, program_has_exceptions,
@@ -70,6 +71,7 @@ fn find_func<'a>(program: &'a SsaProgram, name: &str) -> &'a SsaFunc {
 fn prim_add(lhs: CoreExpr, rhs: CoreExpr) -> CoreExpr {
     CoreExpr::Prim {
         op: PrimOp::Add,
+        kind: IntKind::Unresolved,
         args: vec![lhs, rhs],
     }
 }
@@ -109,6 +111,7 @@ fn adr0147_i1_dead_throw_or_no_throw_elides_all_exccheck() {
         CoreExpr::If {
             cond: Box::new(CoreExpr::Prim {
                 op: PrimOp::Le,
+                kind: IntKind::Unresolved,
                 args: vec![CoreExpr::Var(syms.intern("n")), CoreExpr::IntLit(0)],
             }),
             then_br: Box::new(CoreExpr::IntLit(0)),
@@ -119,6 +122,7 @@ fn adr0147_i1_dead_throw_or_no_throw_elides_all_exccheck() {
                     func: syms.intern("sum_down"),
                     args: vec![CoreExpr::Prim {
                         op: PrimOp::Sub,
+                        kind: IntKind::Unresolved,
                         args: vec![CoreExpr::Var(syms.intern("n")), CoreExpr::IntLit(1)],
                     }],
                     is_tail: false,
@@ -177,6 +181,7 @@ fn adr0147_i2_non_throwing_partial_pure_calls_omit_exccheck() {
         Purity::PartialPure,
         CoreExpr::Prim {
             op: PrimOp::Div,
+            kind: IntKind::Unresolved,
             args: vec![CoreExpr::Var(syms.intern("x")), CoreExpr::IntLit(2)],
         },
     );
@@ -207,6 +212,7 @@ fn adr0147_i2_non_throwing_partial_pure_calls_omit_exccheck() {
         CoreExpr::If {
             cond: Box::new(CoreExpr::Prim {
                 op: PrimOp::Eq,
+                kind: IntKind::Unresolved,
                 args: vec![CoreExpr::Var(syms.intern("x")), CoreExpr::IntLit(0)],
             }),
             then_br: Box::new(CoreExpr::Throw(Box::new(CoreExpr::IntLit(7)))),

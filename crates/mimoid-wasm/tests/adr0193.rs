@@ -6,7 +6,7 @@ use mimoid_ir::frontend_ir::{
     FrontendCoreModule, FrontendExpr, FrontendFunc, InlineHint, MCORE_IR_SCHEMA_VERSION_V2,
     lower_frontend_core,
 };
-use mimoid_ir::mcore::{OptimizationStats, PrimOp, optimize_core_program_profiled};
+use mimoid_ir::mcore::{IntKind, OptimizationStats, PrimOp, optimize_core_program_profiled};
 use mimoid_ir::mssa::{
     ConcurrencyMode, SsaProgram, analyze_local_allocs,
     lower_to_ssa_profiled_with_worklist_and_simd, lower_trampolines,
@@ -26,7 +26,11 @@ fn var(n: &str) -> FrontendExpr {
 }
 
 fn prim(op: PrimOp, args: Vec<FrontendExpr>) -> FrontendExpr {
-    FrontendExpr::Prim { op, args }
+    FrontendExpr::Prim {
+        op,
+        kind: IntKind::Unresolved,
+        args,
+    }
 }
 
 fn func(name: &str, body: FrontendExpr) -> FrontendFunc {

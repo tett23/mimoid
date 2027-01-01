@@ -3,7 +3,7 @@
 use mimoid_ir::builtins::ValType;
 use mimoid_ir::frontend_ir::{
     CycleMode, FrontendAlt, FrontendCoreModule, FrontendExpr as E, FrontendFunc, FrontendHandler,
-    FrontendRecBinding, HandlerKind, InlineHint, MCORE_IR_SCHEMA_VERSION_V2, PrimOp,
+    FrontendRecBinding, HandlerKind, InlineHint, IntKind, MCORE_IR_SCHEMA_VERSION_V2, PrimOp,
     lower_frontend_core,
 };
 use std::collections::BTreeSet;
@@ -153,6 +153,7 @@ fn places(e: &E) -> Vec<(&'static str, E)> {
             "a primitive",
             E::Prim {
                 op: PrimOp::Add,
+                kind: IntKind::Unresolved,
                 args: vec![E::IntLit(1), e.clone()],
             },
         ),

@@ -169,12 +169,17 @@ pub enum SsaInst {
     BinOp {
         dst: VReg,
         op: PrimOp,
+        /// The kind that the frontend gave. `expand_exact_ops` compares it with its choice, and
+        /// nothing after that reads it (root ADR 0471).
+        kind: IntKind,
         lhs: VReg,
         rhs: VReg,
     },
     UnOp {
         dst: VReg,
         op: PrimOp,
+        /// As in `BinOp`.
+        kind: IntKind,
         arg: VReg,
     },
     Select {

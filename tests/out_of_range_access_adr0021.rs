@@ -2,8 +2,8 @@
 //! every backend.
 
 use mimoid::frontend_ir::{
-    FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendValType, MCORE_IR_SCHEMA_VERSION,
-    PrimOp,
+    FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendValType, IntKind,
+    MCORE_IR_SCHEMA_VERSION, PrimOp,
 };
 use mimoid::{
     CompileOptions, EmitKind, HostDispatchMode, MeteringMode, ResourceLimits, TargetTriple,
@@ -50,7 +50,11 @@ fn run(cmd: &mut Command) -> String {
 // -- The module ----------------------------------------------------------------------
 
 fn prim(op: PrimOp, args: Vec<FrontendExpr>) -> FrontendExpr {
-    FrontendExpr::Prim { op, args }
+    FrontendExpr::Prim {
+        op,
+        kind: IntKind::Unresolved,
+        args,
+    }
 }
 
 fn int(v: i64) -> FrontendExpr {

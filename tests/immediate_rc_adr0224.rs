@@ -2,13 +2,13 @@
 
 mod rc_support;
 
-use mimoid::PrimOp as P;
 use mimoid::Purity;
 use mimoid::frontend_ir::FrontendCoreModule;
 use mimoid::mssa::{
     SsaBlock, SsaFunc, SsaInst, SsaProgram, SsaTerm, check_rc_balance,
     check_rc_balance_without_immediates, elide_immediate_rc,
 };
+use mimoid::{IntKind, PrimOp as P};
 use rc_support::*;
 use std::collections::BTreeSet;
 
@@ -267,12 +267,14 @@ fn tested_by(func: &SsaFunc, cond: usize) -> Vec<usize> {
                 dst,
                 op: P::ExactIsSmall,
                 arg,
+                ..
             } if *dst == cond => vec![*arg],
             SsaInst::BinOp {
                 dst,
                 op: P::BitAnd,
                 lhs,
                 rhs,
+                ..
             } if *dst == cond => [tested_by(func, *lhs), tested_by(func, *rhs)].concat(),
             _ => Vec::new(),
         })
@@ -363,6 +365,7 @@ fn test_small(dst: usize, arg: usize) -> SsaInst {
     SsaInst::UnOp {
         dst,
         op: P::ExactIsSmall,
+        kind: IntKind::Unresolved,
         arg,
     }
 }
@@ -371,6 +374,7 @@ fn bit_and(dst: usize, lhs: usize, rhs: usize) -> SsaInst {
     SsaInst::BinOp {
         dst,
         op: P::BitAnd,
+        kind: IntKind::Unresolved,
         lhs,
         rhs,
     }

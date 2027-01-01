@@ -37,6 +37,7 @@ pub(super) fn immediate_facts(func: &SsaFunc) -> ImmediateFacts {
                 dst,
                 op: PrimOp::ExactIsSmall,
                 arg,
+                ..
             } => {
                 tests.insert(*dst, vec![*arg]);
             }
@@ -45,6 +46,7 @@ pub(super) fn immediate_facts(func: &SsaFunc) -> ImmediateFacts {
                 op: PrimOp::BitAnd,
                 lhs,
                 rhs,
+                ..
             } => ands.push((*dst, [*lhs, *rhs])),
             _ => {}
         }

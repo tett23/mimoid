@@ -2,7 +2,7 @@
 mod busy_exe;
 
 use mimoid_ir::builtins::ValType;
-use mimoid_ir::mcore::{PrimOp, Purity};
+use mimoid_ir::mcore::{IntKind, PrimOp, Purity};
 use mimoid_ir::mssa::{ConcurrencyMode, SsaBlock, SsaFunc, SsaInst, SsaProgram, SsaTerm};
 use mimoid_ir::{AbiManifest, CompileOptions, EmitKind, TargetTriple};
 use mimoid_native::{
@@ -502,6 +502,7 @@ fn build_conditional_chain_program() -> SsaProgram {
                     SsaInst::UnOp {
                         dst: 2,
                         op: PrimOp::RefGet,
+                        kind: IntKind::Unresolved,
                         arg: 1,
                     },
                 ],
@@ -571,6 +572,7 @@ fn build_conditional_chain_program() -> SsaProgram {
                 SsaInst::UnOp {
                     dst: 1,
                     op: PrimOp::RefNew,
+                    kind: IntKind::Unresolved,
                     arg: 0,
                 },
             ],
@@ -588,6 +590,7 @@ fn build_conditional_chain_program() -> SsaProgram {
             insts: vec![SsaInst::BinOp {
                 dst: 2,
                 op: PrimOp::RefSet,
+                kind: IntKind::Unresolved,
                 lhs: 0,
                 rhs: 1,
             }],

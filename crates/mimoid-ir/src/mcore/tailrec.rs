@@ -290,6 +290,7 @@ pub(super) fn rewrite_non_tail_recursion(
             let choose = |fallback: CoreExpr, direct: CoreExpr| CoreExpr::If {
                 cond: Box::new(CoreExpr::Prim {
                     op: PrimOp::Lt,
+                    kind: IntKind::Unresolved,
                     args: vec![CoreExpr::Var(depth_var), CoreExpr::IntLit(1)],
                 }),
                 then_br: Box::new(fallback),
@@ -367,6 +368,7 @@ pub(super) fn rewrite_calls_for_direct(
         } if direct_targets.contains(&func) => {
             args.push(CoreExpr::Prim {
                 op: PrimOp::Sub,
+                kind: IntKind::Unresolved,
                 args: vec![CoreExpr::Var(depth_var), CoreExpr::IntLit(1)],
             });
             let dir_sym = syms.intern_owned(format!("{}__1direct", syms.resolve(func)));
@@ -1614,13 +1616,13 @@ pub(super) fn split_first_cps_expr(
     cps_targets: &BTreeSet<SymId>,
 ) -> Result<(CoreExpr, CoreExpr), CoreExpr> {
     match expr {
-        CoreExpr::Prim { op, mut args } => {
+        CoreExpr::Prim { op, kind, mut args } => {
             if let Some(i) = args.iter().position(|a| expr_needs_cps(a, cps_targets)) {
                 let hole = variable_for_operand(&args[i], hole_var);
                 let sub = std::mem::replace(&mut args[i], hole);
-                return Ok((sub, CoreExpr::Prim { op, args }));
+                return Ok((sub, CoreExpr::Prim { op, kind, args }));
             }
-            Err(CoreExpr::Prim { op, args })
+            Err(CoreExpr::Prim { op, kind, args })
         }
         CoreExpr::MakeCon {
             tag,

@@ -1,6 +1,6 @@
 use super::*;
 use crate::builtins::ValType;
-use crate::mcore::{PrimOp, Purity};
+use crate::mcore::{IntKind, PrimOp, Purity};
 use crate::mssa::{SsaBlock, SsaInst, SsaTerm};
 
 fn function(num_vregs: usize, insts: Vec<SsaInst>, term: SsaTerm) -> SsaFunc {
@@ -29,6 +29,7 @@ fn add(dst: usize, lhs: usize, rhs: usize) -> SsaInst {
     SsaInst::BinOp {
         dst,
         op: PrimOp::Add,
+        kind: IntKind::Unresolved,
         lhs,
         rhs,
     }

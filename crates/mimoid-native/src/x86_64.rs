@@ -7141,7 +7141,7 @@ where
             }
             store_loc(asm, dl, rd, slot_disp);
         }
-        SsaInst::UnOp { dst, op, arg } => {
+        SsaInst::UnOp { dst, op, arg, .. } => {
             let dl = loc_of(*dst);
             let rd = dst_loc_reg(dl, RAX);
             let ra = load_loc(asm, loc_of(*arg), RAX, slot_disp);
@@ -7466,7 +7466,9 @@ where
             asm.rt_call_sym("__mimoid_bytes_fill", env.os.is_windows());
             store_loc(asm, loc_of(*dst), RAX, slot_disp);
         }
-        SsaInst::BinOp { dst, op, lhs, rhs } => {
+        SsaInst::BinOp {
+            dst, op, lhs, rhs, ..
+        } => {
             let dl = loc_of(*dst);
             match op {
                 PrimOp::Append | PrimOp::StrEq => {

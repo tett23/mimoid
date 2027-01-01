@@ -1,7 +1,8 @@
 use mimoid::builtins::ValType;
 use mimoid::frontend_ir::{
-    FrontendCoreModule, FrontendExpr, FrontendFunc, MCORE_BIN_FLAG_UNIQUE_V2, MCORE_BIN_MAGIC,
-    MCORE_IR_SCHEMA_VERSION, MCORE_IR_SCHEMA_VERSION_V2, PrimOp, parse_frontend_core_binary,
+    FrontendCoreModule, FrontendExpr, FrontendFunc, IntKind, MCORE_BIN_FLAG_UNIQUE_V2,
+    MCORE_BIN_MAGIC, MCORE_IR_SCHEMA_VERSION, MCORE_IR_SCHEMA_VERSION_V2, PrimOp,
+    parse_frontend_core_binary,
 };
 use mimoid::{CompileOptions, EmitKind, TargetTriple, compile_frontend_core, compile_mcore_binary};
 use std::collections::BTreeSet;
@@ -150,6 +151,7 @@ fn make_fn(
 fn int_add(a: FrontendExpr, b: FrontendExpr) -> FrontendExpr {
     FrontendExpr::Prim {
         op: PrimOp::Add,
+        kind: IntKind::Unresolved,
         args: vec![a, b],
     }
 }
@@ -157,6 +159,7 @@ fn int_add(a: FrontendExpr, b: FrontendExpr) -> FrontendExpr {
 fn int_mul(a: FrontendExpr, b: FrontendExpr) -> FrontendExpr {
     FrontendExpr::Prim {
         op: PrimOp::Mul,
+        kind: IntKind::Unresolved,
         args: vec![a, b],
     }
 }

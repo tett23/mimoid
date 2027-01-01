@@ -1,6 +1,8 @@
 use mimoid_ir::builtins::ValType;
 use mimoid_ir::frontend_ir::InlineHint;
-use mimoid_ir::mcore::{CoreExpr, CoreFunc, CoreProgram, CycleMode, Purity, optimize_core_program};
+use mimoid_ir::mcore::{
+    CoreExpr, CoreFunc, CoreProgram, CycleMode, IntKind, Purity, optimize_core_program,
+};
 use mimoid_ir::sym::SymTable;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -62,6 +64,7 @@ fn adr0157_i3_simplify_force_letthunk_var_identity() {
         vec!["n"],
         CoreExpr::Prim {
             op: mimoid_ir::mcore::PrimOp::Add,
+            kind: IntKind::Unresolved,
             args: vec![
                 CoreExpr::Force(Box::new(CoreExpr::Var(syms.intern("n")))),
                 CoreExpr::IntLit(1),
@@ -73,6 +76,7 @@ fn adr0157_i3_simplify_force_letthunk_var_identity() {
         vec!["n"],
         CoreExpr::Prim {
             op: mimoid_ir::mcore::PrimOp::Add,
+            kind: IntKind::Unresolved,
             args: vec![
                 CoreExpr::Force(Box::new(CoreExpr::Var(syms.intern("n")))),
                 CoreExpr::IntLit(1),

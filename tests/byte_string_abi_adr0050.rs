@@ -1,5 +1,5 @@
 use mimoid::frontend_ir::{
-    FrontendCoreModule, FrontendCtor, FrontendExpr, FrontendFunc, FrontendValType,
+    FrontendCoreModule, FrontendCtor, FrontendExpr, FrontendFunc, FrontendValType, IntKind,
     MCORE_IR_SCHEMA_VERSION_V2, PrimOp, parse_frontend_core_binary,
 };
 use mimoid::{
@@ -131,6 +131,7 @@ fn build_bytes_module(bytes_ty: FrontendValType) -> FrontendCoreModule {
                     fields: vec![
                         FrontendExpr::Prim {
                             op: PrimOp::BytesLen,
+                            kind: IntKind::Unresolved,
                             args: vec![FrontendExpr::Var("b".to_owned())],
                         },
                         FrontendExpr::Var("b".to_owned()),
@@ -174,6 +175,7 @@ fn build_bytes_module(bytes_ty: FrontendValType) -> FrontendCoreModule {
                 body: FrontendExpr::If {
                     cond: Box::new(FrontendExpr::Prim {
                         op: PrimOp::Ge,
+                        kind: IntKind::Unresolved,
                         args: vec![
                             FrontendExpr::Var("i".to_owned()),
                             FrontendExpr::Var("n".to_owned()),
@@ -184,11 +186,13 @@ fn build_bytes_module(bytes_ty: FrontendValType) -> FrontendCoreModule {
                         name: "_u".to_owned(),
                         value: Box::new(FrontendExpr::Prim {
                             op: PrimOp::BytesSet,
+                            kind: IntKind::Unresolved,
                             args: vec![
                                 FrontendExpr::Var("dst".to_owned()),
                                 FrontendExpr::Var("i".to_owned()),
                                 FrontendExpr::Prim {
                                     op: PrimOp::BytesGet,
+                                    kind: IntKind::Unresolved,
                                     args: vec![
                                         FrontendExpr::Var("src".to_owned()),
                                         FrontendExpr::Var("i".to_owned()),
@@ -204,6 +208,7 @@ fn build_bytes_module(bytes_ty: FrontendValType) -> FrontendCoreModule {
                                 FrontendExpr::Var("src".to_owned()),
                                 FrontendExpr::Prim {
                                     op: PrimOp::Add,
+                                    kind: IntKind::Unresolved,
                                     args: vec![
                                         FrontendExpr::Var("i".to_owned()),
                                         FrontendExpr::IntLit(1),
@@ -231,6 +236,7 @@ fn build_bytes_module(bytes_ty: FrontendValType) -> FrontendCoreModule {
                     name: "n".to_owned(),
                     value: Box::new(FrontendExpr::Prim {
                         op: PrimOp::BytesLen,
+                        kind: IntKind::Unresolved,
                         args: vec![FrontendExpr::Var("b".to_owned())],
                     }),
                     purity: None,
@@ -241,6 +247,7 @@ fn build_bytes_module(bytes_ty: FrontendValType) -> FrontendCoreModule {
                             args: vec![
                                 FrontendExpr::Prim {
                                     op: PrimOp::BytesNew,
+                                    kind: IntKind::Unresolved,
                                     args: vec![FrontendExpr::Var("n".to_owned())],
                                 },
                                 FrontendExpr::Var("b".to_owned()),
@@ -256,6 +263,7 @@ fn build_bytes_module(bytes_ty: FrontendValType) -> FrontendCoreModule {
                             fields: vec![
                                 FrontendExpr::Prim {
                                     op: PrimOp::BytesLen,
+                                    kind: IntKind::Unresolved,
                                     args: vec![FrontendExpr::Var("out".to_owned())],
                                 },
                                 FrontendExpr::Var("out".to_owned()),

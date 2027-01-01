@@ -1,6 +1,7 @@
 use mimoid_ir::builtins::ValType;
 use mimoid_ir::mcore::{
-    CoreExpr, CoreFunc, CoreProgram, CoreRecBinding, CycleMode, OptimizationStats, PrimOp, Purity,
+    CoreExpr, CoreFunc, CoreProgram, CoreRecBinding, CycleMode, IntKind, OptimizationStats, PrimOp,
+    Purity,
 };
 use mimoid_ir::mssa::{SsaInst, lower_to_ssa};
 use mimoid_ir::profiler::{
@@ -56,6 +57,7 @@ fn adr0145_i2_single_cell_thunk_no_make_closure_or_thunk_unit() {
             cycle_mode: CycleMode::Blackhole,
             value: Box::new(CoreExpr::Prim {
                 op: PrimOp::Add,
+                kind: IntKind::Unresolved,
                 args: vec![CoreExpr::IntLit(1), CoreExpr::IntLit(2)],
             }),
             body: Box::new(CoreExpr::LetThunk {
@@ -66,6 +68,7 @@ fn adr0145_i2_single_cell_thunk_no_make_closure_or_thunk_unit() {
                     purity: Purity::TotalPure,
                     value: Box::new(CoreExpr::Prim {
                         op: PrimOp::Add,
+                        kind: IntKind::Unresolved,
                         args: vec![CoreExpr::IntLit(1), CoreExpr::IntLit(2)],
                     }),
                     body: Box::new(CoreExpr::MakeCon {
@@ -79,6 +82,7 @@ fn adr0145_i2_single_cell_thunk_no_make_closure_or_thunk_unit() {
                     cycle_mode: CycleMode::Blackhole,
                     value: Box::new(CoreExpr::Prim {
                         op: PrimOp::Add,
+                        kind: IntKind::Unresolved,
                         args: vec![CoreExpr::Var(cyc), CoreExpr::IntLit(1)],
                     }),
                     body: Box::new(CoreExpr::LetRec {
@@ -87,6 +91,7 @@ fn adr0145_i2_single_cell_thunk_no_make_closure_or_thunk_unit() {
                             cycle_mode: CycleMode::Blackhole,
                             value: CoreExpr::Prim {
                                 op: PrimOp::Add,
+                                kind: IntKind::Unresolved,
                                 args: vec![CoreExpr::Var(rec_a), CoreExpr::IntLit(2)],
                             },
                         }],
@@ -203,6 +208,7 @@ fn adr0145_i1_scalar_thunk_result_traced_false_and_heap_thunk_true() {
         cycle_mode: CycleMode::Blackhole,
         value: Box::new(CoreExpr::Prim {
             op: PrimOp::Eq,
+            kind: IntKind::Unresolved,
             args: vec![CoreExpr::IntLit(1), CoreExpr::IntLit(1)],
         }),
         body: Box::new(CoreExpr::LetThunk {
@@ -210,6 +216,7 @@ fn adr0145_i1_scalar_thunk_result_traced_false_and_heap_thunk_true() {
             cycle_mode: CycleMode::Blackhole,
             value: Box::new(CoreExpr::Prim {
                 op: PrimOp::StrLen,
+                kind: IntKind::Unresolved,
                 args: vec![CoreExpr::StrLit("hello".to_owned())],
             }),
             body: Box::new(CoreExpr::LetThunk {
@@ -217,6 +224,7 @@ fn adr0145_i1_scalar_thunk_result_traced_false_and_heap_thunk_true() {
                 cycle_mode: CycleMode::Blackhole,
                 value: Box::new(CoreExpr::Prim {
                     op: PrimOp::FAdd,
+                    kind: IntKind::Unresolved,
                     args: vec![
                         CoreExpr::FloatLit(1.5_f64.to_bits()),
                         CoreExpr::FloatLit(2.0_f64.to_bits()),
@@ -227,6 +235,7 @@ fn adr0145_i1_scalar_thunk_result_traced_false_and_heap_thunk_true() {
                     cycle_mode: CycleMode::Blackhole,
                     value: Box::new(CoreExpr::Prim {
                         op: PrimOp::Add,
+                        kind: IntKind::Unresolved,
                         args: vec![CoreExpr::IntLit(i64::MAX), CoreExpr::IntLit(0)],
                     }),
                     body: Box::new(CoreExpr::LetThunk {
@@ -237,6 +246,7 @@ fn adr0145_i1_scalar_thunk_result_traced_false_and_heap_thunk_true() {
                             purity: Purity::TotalPure,
                             value: Box::new(CoreExpr::Prim {
                                 op: PrimOp::Add,
+                                kind: IntKind::Unresolved,
                                 args: vec![CoreExpr::IntLit(1), CoreExpr::IntLit(2)],
                             }),
                             body: Box::new(CoreExpr::MakeCon {

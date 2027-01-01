@@ -3,7 +3,7 @@
 mod aarch64_host;
 
 use mimoid::builtins::{CtorInfo, ValType};
-use mimoid::mcore::{OptimizationStats, Purity};
+use mimoid::mcore::{IntKind, OptimizationStats, Purity};
 use mimoid::mssa::{
     SsaBlock, SsaFunc, SsaInst, SsaProgram, SsaTerm, THUNK_STATE_EVALUATED, THUNK_STATE_EVALUATING,
     THUNK_STATE_UNFORCED, infer_vreg_types,
@@ -167,6 +167,7 @@ fn make_box_program() -> SsaProgram {
                     SsaInst::BinOp {
                         dst: 4,
                         op: mimoid::mcore::PrimOp::Gt,
+                        kind: IntKind::Unresolved,
                         lhs: 2,
                         rhs: 3,
                     },
@@ -189,6 +190,7 @@ fn make_box_program() -> SsaProgram {
                     SsaInst::BinOp {
                         dst: 6,
                         op: mimoid::mcore::PrimOp::Sub,
+                        kind: IntKind::Unresolved,
                         lhs: 2,
                         rhs: 5,
                     },

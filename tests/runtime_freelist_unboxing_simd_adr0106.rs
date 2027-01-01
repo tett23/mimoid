@@ -1,6 +1,6 @@
 use mimoid::frontend_ir::{
     FrontendAlt, FrontendCoreModule, FrontendCtor, FrontendExpr, FrontendFunc, FrontendValType,
-    MCORE_IR_SCHEMA_VERSION_V2, PrimOp, lower_frontend_core,
+    IntKind, MCORE_IR_SCHEMA_VERSION_V2, PrimOp, lower_frontend_core,
 };
 use mimoid::mcore::Purity;
 use mimoid::mssa::{
@@ -347,6 +347,7 @@ fn closed_ilist_module(expose_pub: bool) -> FrontendCoreModule {
         FrontendExpr::If {
             cond: Box::new(FrontendExpr::Prim {
                 op: PrimOp::Eq,
+                kind: IntKind::Unresolved,
                 args: vec![FrontendExpr::Var("n".to_owned()), FrontendExpr::IntLit(0)],
             }),
             then_br: Box::new(FrontendExpr::Var("acc".to_owned())),
@@ -355,6 +356,7 @@ fn closed_ilist_module(expose_pub: bool) -> FrontendCoreModule {
                 args: vec![
                     FrontendExpr::Prim {
                         op: PrimOp::Sub,
+                        kind: IntKind::Unresolved,
                         args: vec![FrontendExpr::Var("n".to_owned()), FrontendExpr::IntLit(1)],
                     },
                     FrontendExpr::MakeCon {
@@ -401,6 +403,7 @@ fn closed_ilist_module(expose_pub: bool) -> FrontendCoreModule {
                                 fields: vec![
                                     FrontendExpr::Prim {
                                         op: PrimOp::Add,
+                                        kind: IntKind::Unresolved,
                                         args: vec![
                                             FrontendExpr::Var("h".to_owned()),
                                             FrontendExpr::IntLit(1),
@@ -444,6 +447,7 @@ fn closed_ilist_module(expose_pub: bool) -> FrontendCoreModule {
                             FrontendExpr::Var("t".to_owned()),
                             FrontendExpr::Prim {
                                 op: PrimOp::Add,
+                                kind: IntKind::Unresolved,
                                 args: vec![
                                     FrontendExpr::Var("acc".to_owned()),
                                     FrontendExpr::Var("h".to_owned()),
@@ -703,6 +707,7 @@ fn adr0106_i6_scalar_reduction_simd_matches_scalar() {
                 insts: vec![SsaInst::BinOp {
                     dst: 5,
                     op: PrimOp::Lt,
+                    kind: IntKind::Unresolved,
                     lhs: 3,
                     rhs: 0,
                 }],
@@ -722,12 +727,14 @@ fn adr0106_i6_scalar_reduction_simd_matches_scalar() {
                     SsaInst::BinOp {
                         dst: 7,
                         op: PrimOp::Add,
+                        kind: IntKind::Unresolved,
                         lhs: 3,
                         rhs: 6,
                     },
                     SsaInst::BinOp {
                         dst: 8,
                         op: PrimOp::Add,
+                        kind: IntKind::Unresolved,
                         lhs: 4,
                         rhs: 3,
                     },
@@ -790,6 +797,7 @@ fn adr0106_i6_scalar_reduction_simd_matches_scalar() {
             FrontendExpr::If {
                 cond: Box::new(FrontendExpr::Prim {
                     op: PrimOp::Eq,
+                    kind: IntKind::Unresolved,
                     args: vec![FrontendExpr::Var("n".to_owned()), FrontendExpr::IntLit(0)],
                 }),
                 then_br: Box::new(FrontendExpr::Var("acc".to_owned())),
@@ -798,10 +806,12 @@ fn adr0106_i6_scalar_reduction_simd_matches_scalar() {
                     args: vec![
                         FrontendExpr::Prim {
                             op: PrimOp::Sub,
+                            kind: IntKind::Unresolved,
                             args: vec![FrontendExpr::Var("n".to_owned()), FrontendExpr::IntLit(1)],
                         },
                         FrontendExpr::Prim {
                             op: PrimOp::Add,
+                            kind: IntKind::Unresolved,
                             args: vec![
                                 FrontendExpr::Var("acc".to_owned()),
                                 FrontendExpr::Var("n".to_owned()),

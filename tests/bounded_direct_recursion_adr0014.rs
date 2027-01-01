@@ -3,7 +3,7 @@ use mimoid::frontend_ir::{
     FrontendAlt, FrontendCoreModule, FrontendCtor, FrontendExpr, FrontendFunc,
     MCORE_IR_SCHEMA_VERSION,
 };
-use mimoid::mcore::PrimOp;
+use mimoid::mcore::{IntKind, PrimOp};
 use mimoid::{CompileOptions, EmitKind, TailCallMode, TargetTriple, compile_mcore_binary};
 use std::collections::BTreeSet;
 use std::fs;
@@ -137,17 +137,20 @@ fn bounded_test_module() -> FrontendCoreModule {
             FrontendExpr::If {
                 cond: Box::new(FrontendExpr::Prim {
                     op: PrimOp::Le,
+                    kind: IntKind::Unresolved,
                     args: vec![FrontendExpr::Var("n".to_owned()), FrontendExpr::IntLit(0)],
                 }),
                 then_br: Box::new(FrontendExpr::IntLit(0)),
                 else_br: Box::new(FrontendExpr::Prim {
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     args: vec![
                         FrontendExpr::Var("n".to_owned()),
                         FrontendExpr::App {
                             func: "sum_non_tail".to_owned(),
                             args: vec![FrontendExpr::Prim {
                                 op: PrimOp::Sub,
+                                kind: IntKind::Unresolved,
                                 args: vec![
                                     FrontendExpr::Var("n".to_owned()),
                                     FrontendExpr::IntLit(1),
@@ -168,16 +171,19 @@ fn bounded_test_module() -> FrontendCoreModule {
             FrontendExpr::If {
                 cond: Box::new(FrontendExpr::Prim {
                     op: PrimOp::Le,
+                    kind: IntKind::Unresolved,
                     args: vec![FrontendExpr::Var("n".to_owned()), FrontendExpr::IntLit(1)],
                 }),
                 then_br: Box::new(FrontendExpr::Var("n".to_owned())),
                 else_br: Box::new(FrontendExpr::Prim {
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     args: vec![
                         FrontendExpr::App {
                             func: "fib".to_owned(),
                             args: vec![FrontendExpr::Prim {
                                 op: PrimOp::Sub,
+                                kind: IntKind::Unresolved,
                                 args: vec![
                                     FrontendExpr::Var("n".to_owned()),
                                     FrontendExpr::IntLit(1),
@@ -189,6 +195,7 @@ fn bounded_test_module() -> FrontendCoreModule {
                             func: "fib".to_owned(),
                             args: vec![FrontendExpr::Prim {
                                 op: PrimOp::Sub,
+                                kind: IntKind::Unresolved,
                                 args: vec![
                                     FrontendExpr::Var("n".to_owned()),
                                     FrontendExpr::IntLit(2),
@@ -209,6 +216,7 @@ fn bounded_test_module() -> FrontendCoreModule {
             FrontendExpr::If {
                 cond: Box::new(FrontendExpr::Prim {
                     op: PrimOp::Le,
+                    kind: IntKind::Unresolved,
                     args: vec![FrontendExpr::Var("d".to_owned()), FrontendExpr::IntLit(0)],
                 }),
                 then_br: Box::new(FrontendExpr::MakeCon {
@@ -224,6 +232,7 @@ fn bounded_test_module() -> FrontendCoreModule {
                             func: "mk_tree".to_owned(),
                             args: vec![FrontendExpr::Prim {
                                 op: PrimOp::Sub,
+                                kind: IntKind::Unresolved,
                                 args: vec![
                                     FrontendExpr::Var("d".to_owned()),
                                     FrontendExpr::IntLit(1),
@@ -235,6 +244,7 @@ fn bounded_test_module() -> FrontendCoreModule {
                             func: "mk_tree".to_owned(),
                             args: vec![FrontendExpr::Prim {
                                 op: PrimOp::Sub,
+                                kind: IntKind::Unresolved,
                                 args: vec![
                                     FrontendExpr::Var("d".to_owned()),
                                     FrontendExpr::IntLit(1),
@@ -311,6 +321,7 @@ fn bounded_test_module() -> FrontendCoreModule {
                         bindings: vec!["l".to_owned(), "r".to_owned()],
                         body: FrontendExpr::Prim {
                             op: PrimOp::Add,
+                            kind: IntKind::Unresolved,
                             args: vec![
                                 FrontendExpr::App {
                                     func: "sum_tree".to_owned(),
@@ -359,17 +370,20 @@ fn bounded_test_module() -> FrontendCoreModule {
             FrontendExpr::If {
                 cond: Box::new(FrontendExpr::Prim {
                     op: PrimOp::Le,
+                    kind: IntKind::Unresolved,
                     args: vec![FrontendExpr::Var("n".to_owned()), FrontendExpr::IntLit(0)],
                 }),
                 then_br: Box::new(FrontendExpr::IntLit(0)),
                 else_br: Box::new(FrontendExpr::Prim {
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     args: vec![
                         FrontendExpr::IntLit(1),
                         FrontendExpr::App {
                             func: "g_nt".to_owned(),
                             args: vec![FrontendExpr::Prim {
                                 op: PrimOp::Sub,
+                                kind: IntKind::Unresolved,
                                 args: vec![
                                     FrontendExpr::Var("n".to_owned()),
                                     FrontendExpr::IntLit(1),
@@ -389,17 +403,20 @@ fn bounded_test_module() -> FrontendCoreModule {
             FrontendExpr::If {
                 cond: Box::new(FrontendExpr::Prim {
                     op: PrimOp::Le,
+                    kind: IntKind::Unresolved,
                     args: vec![FrontendExpr::Var("n".to_owned()), FrontendExpr::IntLit(0)],
                 }),
                 then_br: Box::new(FrontendExpr::IntLit(0)),
                 else_br: Box::new(FrontendExpr::Prim {
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     args: vec![
                         FrontendExpr::IntLit(2),
                         FrontendExpr::App {
                             func: "f_nt".to_owned(),
                             args: vec![FrontendExpr::Prim {
                                 op: PrimOp::Sub,
+                                kind: IntKind::Unresolved,
                                 args: vec![
                                     FrontendExpr::Var("n".to_owned()),
                                     FrontendExpr::IntLit(1),
@@ -420,6 +437,7 @@ fn bounded_test_module() -> FrontendCoreModule {
             FrontendExpr::If {
                 cond: Box::new(FrontendExpr::Prim {
                     op: PrimOp::Le,
+                    kind: IntKind::Unresolved,
                     args: vec![FrontendExpr::Var("n".to_owned()), FrontendExpr::IntLit(0)],
                 }),
                 then_br: Box::new(FrontendExpr::Var("acc".to_owned())),
@@ -428,10 +446,12 @@ fn bounded_test_module() -> FrontendCoreModule {
                     args: vec![
                         FrontendExpr::Prim {
                             op: PrimOp::Sub,
+                            kind: IntKind::Unresolved,
                             args: vec![FrontendExpr::Var("n".to_owned()), FrontendExpr::IntLit(1)],
                         },
                         FrontendExpr::Prim {
                             op: PrimOp::Add,
+                            kind: IntKind::Unresolved,
                             args: vec![
                                 FrontendExpr::Var("acc".to_owned()),
                                 FrontendExpr::Var("n".to_owned()),
@@ -489,6 +509,7 @@ fn tail_only_module() -> FrontendCoreModule {
                 FrontendExpr::If {
                     cond: Box::new(FrontendExpr::Prim {
                         op: PrimOp::Le,
+                        kind: IntKind::Unresolved,
                         args: vec![FrontendExpr::Var("n".to_owned()), FrontendExpr::IntLit(0)],
                     }),
                     then_br: Box::new(FrontendExpr::Var("acc".to_owned())),
@@ -497,6 +518,7 @@ fn tail_only_module() -> FrontendCoreModule {
                         args: vec![
                             FrontendExpr::Prim {
                                 op: PrimOp::Sub,
+                                kind: IntKind::Unresolved,
                                 args: vec![
                                     FrontendExpr::Var("n".to_owned()),
                                     FrontendExpr::IntLit(1),
@@ -504,6 +526,7 @@ fn tail_only_module() -> FrontendCoreModule {
                             },
                             FrontendExpr::Prim {
                                 op: PrimOp::Add,
+                                kind: IntKind::Unresolved,
                                 args: vec![
                                     FrontendExpr::Var("acc".to_owned()),
                                     FrontendExpr::Var("n".to_owned()),
@@ -522,6 +545,7 @@ fn tail_only_module() -> FrontendCoreModule {
                 FrontendExpr::If {
                     cond: Box::new(FrontendExpr::Prim {
                         op: PrimOp::Eq,
+                        kind: IntKind::Unresolved,
                         args: vec![FrontendExpr::Var("n".to_owned()), FrontendExpr::IntLit(0)],
                     }),
                     then_br: Box::new(FrontendExpr::IntLit(1)),
@@ -529,6 +553,7 @@ fn tail_only_module() -> FrontendCoreModule {
                         func: "is_odd".to_owned(),
                         args: vec![FrontendExpr::Prim {
                             op: PrimOp::Sub,
+                            kind: IntKind::Unresolved,
                             args: vec![FrontendExpr::Var("n".to_owned()), FrontendExpr::IntLit(1)],
                         }],
                         is_tail: true,
@@ -543,6 +568,7 @@ fn tail_only_module() -> FrontendCoreModule {
                 FrontendExpr::If {
                     cond: Box::new(FrontendExpr::Prim {
                         op: PrimOp::Eq,
+                        kind: IntKind::Unresolved,
                         args: vec![FrontendExpr::Var("n".to_owned()), FrontendExpr::IntLit(0)],
                     }),
                     then_br: Box::new(FrontendExpr::IntLit(0)),
@@ -550,6 +576,7 @@ fn tail_only_module() -> FrontendCoreModule {
                         func: "is_even".to_owned(),
                         args: vec![FrontendExpr::Prim {
                             op: PrimOp::Sub,
+                            kind: IntKind::Unresolved,
                             args: vec![FrontendExpr::Var("n".to_owned()), FrontendExpr::IntLit(1)],
                         }],
                         is_tail: true,

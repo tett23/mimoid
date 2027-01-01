@@ -2,7 +2,7 @@
 mod busy_exe;
 
 use mimoid_ir::builtins::ValType;
-use mimoid_ir::mcore::{PrimOp, Purity};
+use mimoid_ir::mcore::{IntKind, PrimOp, Purity};
 use mimoid_ir::mssa::{SsaBlock, SsaFunc, SsaInst, SsaProgram, SsaTerm};
 use mimoid_ir::{AbiManifest, CompileOptions, EmitKind, MeteringMode, TargetTriple};
 use mimoid_native::aarch64::emit_aarch64_program_with_options;
@@ -599,6 +599,7 @@ int main(void) {{
                 SsaInst::BinOp {
                     dst: 2,
                     op: PrimOp::Append,
+                    kind: IntKind::Unresolved,
                     lhs: 0,
                     rhs: 1,
                 },
@@ -610,78 +611,91 @@ int main(void) {{
                 SsaInst::BinOp {
                     dst: 4,
                     op: PrimOp::Append,
+                    kind: IntKind::Unresolved,
                     lhs: 3,
                     rhs: 3,
                 }, // 8 KiB
                 SsaInst::BinOp {
                     dst: 5,
                     op: PrimOp::Append,
+                    kind: IntKind::Unresolved,
                     lhs: 4,
                     rhs: 4,
                 }, // 16 KiB
                 SsaInst::BinOp {
                     dst: 6,
                     op: PrimOp::Append,
+                    kind: IntKind::Unresolved,
                     lhs: 5,
                     rhs: 5,
                 }, // 32 KiB
                 SsaInst::BinOp {
                     dst: 7,
                     op: PrimOp::Append,
+                    kind: IntKind::Unresolved,
                     lhs: 6,
                     rhs: 6,
                 }, // 64 KiB
                 SsaInst::BinOp {
                     dst: 8,
                     op: PrimOp::Append,
+                    kind: IntKind::Unresolved,
                     lhs: 7,
                     rhs: 7,
                 }, // 128 KiB
                 SsaInst::BinOp {
                     dst: 9,
                     op: PrimOp::Append,
+                    kind: IntKind::Unresolved,
                     lhs: 8,
                     rhs: 8,
                 }, // 256 KiB
                 SsaInst::BinOp {
                     dst: 10,
                     op: PrimOp::Append,
+                    kind: IntKind::Unresolved,
                     lhs: 9,
                     rhs: 9,
                 }, // 512 KiB
                 SsaInst::BinOp {
                     dst: 11,
                     op: PrimOp::Append,
+                    kind: IntKind::Unresolved,
                     lhs: 10,
                     rhs: 10,
                 }, // 1 MiB
                 SsaInst::BinOp {
                     dst: 12,
                     op: PrimOp::Append,
+                    kind: IntKind::Unresolved,
                     lhs: 11,
                     rhs: 11,
                 }, // 2 MiB
                 SsaInst::BinOp {
                     dst: 13,
                     op: PrimOp::Append,
+                    kind: IntKind::Unresolved,
                     lhs: 12,
                     rhs: 12,
                 }, // 4 MiB
                 SsaInst::BinOp {
                     dst: 14,
                     op: PrimOp::Append,
+                    kind: IntKind::Unresolved,
                     lhs: 13,
                     rhs: 13,
                 }, // 8 MiB
                 SsaInst::BinOp {
                     dst: 15,
                     op: PrimOp::Append,
+                    kind: IntKind::Unresolved,
                     lhs: 14,
                     rhs: 14,
                 }, // 16 MiB (arena 2)
                 SsaInst::BinOp {
                     dst: 16,
                     op: PrimOp::Append,
+                    kind: IntKind::Unresolved,
                     lhs: 15,
                     rhs: 15,
                 }, // 32 MiB (arena 3)
@@ -716,72 +730,84 @@ int main(void) {{
                 SsaInst::BinOp {
                     dst: 1,
                     op: PrimOp::Append,
+                    kind: IntKind::Unresolved,
                     lhs: 0,
                     rhs: 0,
                 },
                 SsaInst::BinOp {
                     dst: 2,
                     op: PrimOp::Append,
+                    kind: IntKind::Unresolved,
                     lhs: 1,
                     rhs: 1,
                 },
                 SsaInst::BinOp {
                     dst: 3,
                     op: PrimOp::Append,
+                    kind: IntKind::Unresolved,
                     lhs: 2,
                     rhs: 2,
                 },
                 SsaInst::BinOp {
                     dst: 4,
                     op: PrimOp::Append,
+                    kind: IntKind::Unresolved,
                     lhs: 3,
                     rhs: 3,
                 },
                 SsaInst::BinOp {
                     dst: 5,
                     op: PrimOp::Append,
+                    kind: IntKind::Unresolved,
                     lhs: 4,
                     rhs: 4,
                 },
                 SsaInst::BinOp {
                     dst: 6,
                     op: PrimOp::Append,
+                    kind: IntKind::Unresolved,
                     lhs: 5,
                     rhs: 5,
                 },
                 SsaInst::BinOp {
                     dst: 7,
                     op: PrimOp::Append,
+                    kind: IntKind::Unresolved,
                     lhs: 6,
                     rhs: 6,
                 },
                 SsaInst::BinOp {
                     dst: 8,
                     op: PrimOp::Append,
+                    kind: IntKind::Unresolved,
                     lhs: 7,
                     rhs: 7,
                 },
                 SsaInst::BinOp {
                     dst: 9,
                     op: PrimOp::Append,
+                    kind: IntKind::Unresolved,
                     lhs: 8,
                     rhs: 8,
                 },
                 SsaInst::BinOp {
                     dst: 10,
                     op: PrimOp::Append,
+                    kind: IntKind::Unresolved,
                     lhs: 9,
                     rhs: 9,
                 },
                 SsaInst::BinOp {
                     dst: 11,
                     op: PrimOp::Append,
+                    kind: IntKind::Unresolved,
                     lhs: 10,
                     rhs: 10,
                 },
                 SsaInst::BinOp {
                     dst: 12,
                     op: PrimOp::Append,
+                    kind: IntKind::Unresolved,
                     lhs: 11,
                     rhs: 11,
                 }, // 16 MiB
@@ -796,6 +822,7 @@ int main(void) {{
                 SsaInst::BinOp {
                     dst: 15,
                     op: PrimOp::Append,
+                    kind: IntKind::Unresolved,
                     lhs: 13,
                     rhs: 14,
                 },

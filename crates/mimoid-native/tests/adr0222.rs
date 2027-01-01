@@ -5,7 +5,7 @@
 mod busy_exe;
 
 use mimoid_ir::builtins::ValType;
-use mimoid_ir::mcore::{PrimOp, Purity};
+use mimoid_ir::mcore::{IntKind, PrimOp, Purity};
 use mimoid_ir::mssa::{ConcurrencyMode, SsaBlock, SsaFunc, SsaInst, SsaProgram, SsaTerm};
 use mimoid_ir::{AbiManifest, CompileOptions, EmitKind, MeteringMode, TargetTriple, TrapMode};
 use mimoid_native::emit_native_with_options;
@@ -238,6 +238,7 @@ fn yield_add1_pair(prefix: &str) -> (SsaFunc, SsaFunc) {
                 SsaInst::BinOp {
                     dst: 3,
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     lhs: 1,
                     rhs: 2,
                 },

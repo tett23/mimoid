@@ -1,5 +1,5 @@
 use mimoid_ir::builtins::ValType;
-use mimoid_ir::mcore::PrimOp;
+use mimoid_ir::mcore::{IntKind, PrimOp};
 use mimoid_ir::mssa::{SsaBlock, SsaFunc, SsaInst, SsaProgram, SsaTerm};
 use mimoid_ir::{CompileOptions, TailCallMode};
 use mimoid_wasm::wasm::emit_wasm_with_options;
@@ -113,18 +113,21 @@ fn adr0157_i1_a2_wasm_iterative_force_deep_thunk_chain() {
                 SsaInst::UnOp {
                     dst: 2,
                     op: PrimOp::RefGet,
+                    kind: IntKind::Unresolved,
                     arg: 1,
                 },
                 SsaInst::ConstInt { dst: 3, val: 1 },
                 SsaInst::BinOp {
                     dst: 4,
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     lhs: 2,
                     rhs: 3,
                 },
                 SsaInst::BinOp {
                     dst: 5,
                     op: PrimOp::RefSet,
+                    kind: IntKind::Unresolved,
                     lhs: 1,
                     rhs: 4,
                 },
@@ -175,6 +178,7 @@ fn adr0157_i1_a2_wasm_iterative_force_deep_thunk_chain() {
                     SsaInst::UnOp {
                         dst: 1,
                         op: PrimOp::RefNew,
+                        kind: IntKind::Unresolved,
                         arg: 0,
                     },
                     SsaInst::Dup { src: 1 },
@@ -202,6 +206,7 @@ fn adr0157_i1_a2_wasm_iterative_force_deep_thunk_chain() {
                     SsaInst::BinOp {
                         dst: 7,
                         op: PrimOp::Eq,
+                        kind: IntKind::Unresolved,
                         lhs: 4,
                         rhs: 6,
                     },
@@ -228,6 +233,7 @@ fn adr0157_i1_a2_wasm_iterative_force_deep_thunk_chain() {
                     SsaInst::BinOp {
                         dst: 10,
                         op: PrimOp::Sub,
+                        kind: IntKind::Unresolved,
                         lhs: 4,
                         rhs: 9,
                     },
@@ -259,18 +265,21 @@ fn adr0157_i1_a2_wasm_iterative_force_deep_thunk_chain() {
                     SsaInst::UnOp {
                         dst: 15,
                         op: PrimOp::RefGet,
+                        kind: IntKind::Unresolved,
                         arg: 1,
                     },
                     SsaInst::Drop { src: 1 },
                     SsaInst::BinOp {
                         dst: 16,
                         op: PrimOp::Add,
+                        kind: IntKind::Unresolved,
                         lhs: 13,
                         rhs: 14,
                     },
                     SsaInst::BinOp {
                         dst: 17,
                         op: PrimOp::Add,
+                        kind: IntKind::Unresolved,
                         lhs: 16,
                         rhs: 15,
                     },
@@ -369,6 +378,7 @@ fn adr0157_i2_a4_wasm_force_unwind_on_exception() {
                     SsaInst::BinOp {
                         dst: 5,
                         op: PrimOp::Eq,
+                        kind: IntKind::Unresolved,
                         lhs: 2,
                         rhs: 4,
                     },
@@ -395,6 +405,7 @@ fn adr0157_i2_a4_wasm_force_unwind_on_exception() {
                     SsaInst::BinOp {
                         dst: 8,
                         op: PrimOp::Sub,
+                        kind: IntKind::Unresolved,
                         lhs: 2,
                         rhs: 7,
                     },
@@ -421,12 +432,14 @@ fn adr0157_i2_a4_wasm_force_unwind_on_exception() {
                     SsaInst::BinOp {
                         dst: 18,
                         op: PrimOp::Add,
+                        kind: IntKind::Unresolved,
                         lhs: 11,
                         rhs: 14,
                     },
                     SsaInst::BinOp {
                         dst: 19,
                         op: PrimOp::Add,
+                        kind: IntKind::Unresolved,
                         lhs: 18,
                         rhs: 17,
                     },

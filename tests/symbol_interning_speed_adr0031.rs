@@ -2,7 +2,7 @@
 use mimoid::compile_ast_json;
 use mimoid::frontend_ir::{
     FrontendAlt, FrontendCoreModule, FrontendCtor, FrontendExpr, FrontendFunc, FrontendHandler,
-    FrontendValType, HandlerKind, MCORE_IR_SCHEMA_VERSION_V2, PrimOp, Purity,
+    FrontendValType, HandlerKind, IntKind, MCORE_IR_SCHEMA_VERSION_V2, PrimOp, Purity,
 };
 #[cfg(feature = "emet-frontend")]
 use mimoid::json::{JsonValue, parse_json};
@@ -144,6 +144,7 @@ fn pure_and_unreachable_module() -> FrontendCoreModule {
                 inline_hint: Default::default(),
                 body: FrontendExpr::Prim {
                     op: PrimOp::Mul,
+                    kind: IntKind::Unresolved,
                     args: vec![FrontendExpr::Var("x".to_owned()), FrontendExpr::IntLit(13)],
                 },
             },
@@ -166,9 +167,11 @@ fn pure_and_unreachable_module() -> FrontendCoreModule {
                         bindings: vec!["x".to_owned(), "y".to_owned()],
                         body: FrontendExpr::Prim {
                             op: PrimOp::Add,
+                            kind: IntKind::Unresolved,
                             args: vec![
                                 FrontendExpr::Prim {
                                     op: PrimOp::Add,
+                                    kind: IntKind::Unresolved,
                                     args: vec![
                                         FrontendExpr::Var("x".to_owned()),
                                         FrontendExpr::Var("y".to_owned()),
@@ -253,6 +256,7 @@ fn mixed_effect_module() -> FrontendCoreModule {
                 inline_hint: Default::default(),
                 body: FrontendExpr::Prim {
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     args: vec![
                         FrontendExpr::Var("x".to_owned()),
                         FrontendExpr::Perform {
@@ -304,6 +308,7 @@ fn mixed_effect_module() -> FrontendCoreModule {
                 inline_hint: Default::default(),
                 body: FrontendExpr::Prim {
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     args: vec![
                         FrontendExpr::Perform {
                             eff: None,
@@ -339,6 +344,7 @@ fn mixed_effect_module() -> FrontendCoreModule {
                         kind: HandlerKind::GeneralCont,
                         body: FrontendExpr::Prim {
                             op: PrimOp::Add,
+                            kind: IntKind::Unresolved,
                             args: vec![
                                 FrontendExpr::IntLit(100),
                                 FrontendExpr::Resume(Box::new(FrontendExpr::IntLit(20))),
@@ -580,6 +586,7 @@ fn adr0044_i2_i3_modes_and_abi() {
         inline_hint: Default::default(),
         body: FrontendExpr::Prim {
             op: PrimOp::Add,
+            kind: IntKind::Unresolved,
             args: operations
                 .into_iter()
                 .map(|op| FrontendExpr::Perform {
@@ -1040,6 +1047,7 @@ fn adr0031_i2_sym_table_handles_hash_collisions_and_dense_indices() {
             inline_hint: Default::default(),
             body: FrontendExpr::Prim {
                 op: PrimOp::Add,
+                kind: IntKind::Unresolved,
                 args: vec![
                     FrontendExpr::Var("x".to_owned()),
                     FrontendExpr::IntLit((i as i64) + 1),
@@ -1061,6 +1069,7 @@ fn adr0031_i2_sym_table_handles_hash_collisions_and_dense_indices() {
             inline_hint: Default::default(),
             body: FrontendExpr::Prim {
                 op: PrimOp::Add,
+                kind: IntKind::Unresolved,
                 args: vec![
                     FrontendExpr::Var("x".to_owned()),
                     FrontendExpr::IntLit((idx as i64) * 10 + 1),
@@ -1080,6 +1089,7 @@ fn adr0031_i2_sym_table_handles_hash_collisions_and_dense_indices() {
             inline_hint: Default::default(),
             body: FrontendExpr::Prim {
                 op: PrimOp::Add,
+                kind: IntKind::Unresolved,
                 args: vec![
                     FrontendExpr::Var("x".to_owned()),
                     FrontendExpr::IntLit((idx as i64) * 10 + 2),
@@ -1100,6 +1110,7 @@ fn adr0031_i2_sym_table_handles_hash_collisions_and_dense_indices() {
         inline_hint: Default::default(),
         body: FrontendExpr::Prim {
             op: PrimOp::Add,
+            kind: IntKind::Unresolved,
             args: vec![
                 FrontendExpr::App {
                     func: "fn_5000".to_owned(),
