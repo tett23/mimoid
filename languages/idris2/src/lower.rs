@@ -1820,7 +1820,7 @@ impl LowerCtx {
                 .map_err(|_| format!("{line}:{col}: `%runElab` Nat literal out of range")),
             ElabTerm::Bool(b) => Ok(bool_lit(*b)),
             ElabTerm::Str(s) => Ok(str_lit(s.clone())),
-            ElabTerm::Unit => Ok(unit()),
+            ElabTerm::Unit => Ok(unit()), // ADR 0307: ElabTerm::Unit is the verified unit term
             ElabTerm::Local { name, .. } => match env.get(name) {
                 Some(Binding::Val { var: v, .. }) => Ok(var(v.clone())),
                 Some(Binding::LocalFn {
