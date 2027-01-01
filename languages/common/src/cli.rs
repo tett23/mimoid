@@ -486,7 +486,11 @@ fn link_with_c(
         }
     }
     let threads = if has_threads {
-        "#include <pthread.h>\n#define H_THREADS 1\n"
+        if base.safepoints {
+            "#include <pthread.h>\n#define H_THREADS 1\n#define H_SAFEPOINTS 1\n"
+        } else {
+            "#include <pthread.h>\n#define H_THREADS 1\n#define H_SAFEPOINTS 0\n"
+        }
     } else {
         "#define H_THREADS 0\n"
     };

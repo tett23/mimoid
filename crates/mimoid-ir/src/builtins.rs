@@ -18,6 +18,8 @@ pub enum ValType {
     Bytes,
     Simd128,
     Simd256,
+    /// Internal identity witness for a polymorphic effect instance (root ADR 0456).
+    EffectWitness,
     Unknown,
 }
 
@@ -27,7 +29,12 @@ impl ValType {
     pub const fn may_be_heap_ptr(self) -> bool {
         matches!(
             self,
-            Self::HeapPtr | Self::SmallInt | Self::HostOpaque | Self::Bytes | Self::Unknown
+            Self::HeapPtr
+                | Self::SmallInt
+                | Self::HostOpaque
+                | Self::Bytes
+                | Self::EffectWitness
+                | Self::Unknown
         )
     }
 
@@ -36,7 +43,12 @@ impl ValType {
     pub const fn trace_in_ptr_mask(self) -> bool {
         matches!(
             self,
-            Self::HeapPtr | Self::SmallInt | Self::HostOpaque | Self::Bytes | Self::Unknown
+            Self::HeapPtr
+                | Self::SmallInt
+                | Self::HostOpaque
+                | Self::Bytes
+                | Self::EffectWitness
+                | Self::Unknown
         )
     }
 }

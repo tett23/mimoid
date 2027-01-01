@@ -5,8 +5,8 @@ use super::{
     combine_infix, is_library_class, promote_if_needed, to_text,
 };
 use crate::classes::{
-    ClassKind, ScalaClassMeta, TAG_INST, is_throwable, linearized_ancestors, vt_call_or,
-    vt_key_method,
+    ClassKind, ScalaClassMeta, TAG_INST, is_throwable, linearized_ancestors, obj_meta_key,
+    vt_call_or, vt_key_method,
 };
 use crate::runtime::{double_text, float_text, is_null, single, string_equals, string_text};
 use crate::typeck::decls::object_type;
@@ -238,11 +238,15 @@ impl LowerCtx {
         if e.is_float && !is_real(ty) || e.is_text() && head != "String" {
             return e;
         }
-        let class = Some(class_of(head))
-            .filter(|c| !is_library_class(c) && self.class_metas.contains_key(*c));
+        let class = match head.strip_suffix('$') {
+            Some(base) => Some(obj_meta_key(base))
+                .filter(|c| !is_library_class(base) && self.class_metas.contains_key(c)),
+            None => Some(head.to_owned())
+                .filter(|c| !is_library_class(c) && self.class_metas.contains_key(c)),
+        };
         // The class of an instance that was just made can be narrower than its type.
         let narrower = e.class_sym.as_deref().is_some_and(|own| {
-            class.is_none_or(|c| {
+            class.as_deref().is_none_or(|c| {
                 linearized_ancestors(own, &self.class_metas)
                     .iter()
                     .any(|a| a == c)
@@ -254,11 +258,7 @@ impl LowerCtx {
             is_float: e.is_float || is_real(ty),
             is_array: e.is_array || head == "Array",
             is_str: e.is_str || head == "String",
-            class_sym: if narrower {
-                e.class_sym
-            } else {
-                class.map(str::to_owned)
-            },
+            class_sym: if narrower { e.class_sym } else { class },
             ty: if keeps { e.ty } else { source_type(ty) },
             full: ty.clone(),
             ..e
@@ -551,7 +551,10 @@ impl LowerCtx {
             ("Float", []) => Shape::Single,
             _ if is_real(ty) => Shape::Real,
             _ => {
-                let meta = self.class_metas.get(class_of(name))?;
+                let meta = match name.strip_suffix('$') {
+                    Some(base) => self.class_metas.get(&obj_meta_key(base)),
+                    None => self.class_metas.get(name),
+                }?;
                 let cases = self.env.inference.data.get(name)?.cases_for(&args)?;
                 // The `case class` would need the method of a class that it extends.
                 let inherits = |c: &DataCase| {

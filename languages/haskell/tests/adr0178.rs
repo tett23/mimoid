@@ -107,6 +107,7 @@ fn expr_refs(expr: &FrontendExpr, out: &mut BTreeSet<String>) {
         | E::BigIntLit { .. }
         | E::FloatLit(_)
         | E::UnitLit
+        | E::MakeEffectWitness { .. }
         | E::Erased => {}
     }
 }
@@ -273,6 +274,7 @@ fn walk(expr: &FrontendExpr, f: &mut dyn FnMut(&FrontendExpr)) {
         | E::BigIntLit { .. }
         | E::FloatLit(_)
         | E::UnitLit
+        | E::MakeEffectWitness { .. }
         | E::Erased => {}
     }
 }

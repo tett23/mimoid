@@ -377,6 +377,7 @@ pub fn perform(
     FrontendExpr::Perform {
         eff,
         op: op.into(),
+        effect_key: None,
         args,
     }
 }
@@ -869,6 +870,24 @@ pub fn rename_func_refs_map(e: &mut FrontendExpr, renames: &BTreeMap<String, Str
     });
 }
 
+fn visit_effect_arg_mut(
+    arg: &mut mimoid::frontend_ir::EffectKeyArgExpr<FrontendExpr>,
+    f: &mut dyn FnMut(&mut FrontendExpr),
+) {
+    use mimoid::frontend_ir::EffectKeyArgExpr;
+    match arg {
+        EffectKeyArgExpr::Type { args, .. } | EffectKeyArgExpr::Tuple(args) => {
+            for child in args {
+                visit_effect_arg_mut(child, f);
+            }
+        }
+        EffectKeyArgExpr::FromValue { value, .. } | EffectKeyArgExpr::RuntimeWitness(value) => {
+            visit_mut(value, f)
+        }
+        EffectKeyArgExpr::Literal(_) | EffectKeyArgExpr::EvidenceParam(_) => {}
+    }
+}
+
 /// Applies `f` to `e` and to every expression in it.
 pub fn visit_mut(e: &mut FrontendExpr, f: &mut dyn FnMut(&mut FrontendExpr)) {
     f(e);
@@ -882,6 +901,7 @@ pub fn visit_mut(e: &mut FrontendExpr, f: &mut dyn FnMut(&mut FrontendExpr)) {
         | FrontendExpr::FloatLit(_)
         | FrontendExpr::UnitLit
         | FrontendExpr::Erased => {}
+        FrontendExpr::MakeEffectWitness { arg } => visit_effect_arg_mut(arg, f),
         FrontendExpr::Let { value, body, .. } | FrontendExpr::LetThunk { value, body, .. } => {
             visit_mut(value, f);
             visit_mut(body, f);
@@ -949,9 +969,21 @@ pub fn visit_mut(e: &mut FrontendExpr, f: &mut dyn FnMut(&mut FrontendExpr)) {
                 visit_mut(a, f);
             }
         }
-        FrontendExpr::HostCall { args, .. } | FrontendExpr::Perform { args, .. } => {
+        FrontendExpr::HostCall { args, .. } => {
             for a in args {
                 visit_mut(a, f);
+            }
+        }
+        FrontendExpr::Perform {
+            args, effect_key, ..
+        } => {
+            for a in args {
+                visit_mut(a, f);
+            }
+            if let Some(key) = effect_key {
+                for arg in &mut key.args {
+                    visit_effect_arg_mut(arg, f);
+                }
             }
         }
         FrontendExpr::Handle {
@@ -961,6 +993,13 @@ pub fn visit_mut(e: &mut FrontendExpr, f: &mut dyn FnMut(&mut FrontendExpr)) {
         } => {
             visit_mut(body, f);
             for h in handlers {
+                if let Some(mimoid::frontend_ir::EffectKeyMatchExpr::Exact(key)) =
+                    &mut h.effect_match
+                {
+                    for arg in &mut key.args {
+                        visit_effect_arg_mut(arg, f);
+                    }
+                }
                 visit_mut(&mut h.body, f);
             }
             if let Some((_, r)) = ret {

@@ -567,7 +567,11 @@ impl LowerCtx {
     ) -> Result<Option<TypedExpr>, String> {
         let name = match path {
             [name] if !env.contains_key(name) && !self.is_defined(name) => name,
-            [module, name] if module == "Printf" && name != "failwithf" && !env.contains_key(module) => name,
+            [module, name]
+                if module == "Printf" && name != "failwithf" && !env.contains_key(module) =>
+            {
+                name
+            }
             _ if super::qualified_failwithf(path) && self.resolve_name(path).is_none() => {
                 &path[path.len() - 1]
             }

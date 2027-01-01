@@ -6,8 +6,11 @@ use super::syntax::{
 };
 use super::{
     ARRAY, BIGINT, BOOL, CHAR, EXN, Expected, FLOAT, FLOAT32, INT, Infer, Kind, LAZY, LIST, OBJ,
-    OPTION, REF, REF_TYPE, SEQ, STRING, Scheme, UNIT, VALUE_OPTION, argument_of,
-    changes_to_sequence, is_integer, is_lazy_create, of, tuple, tuple_items,
+    OPTION, REF, REF_TYPE, SEQ, STRING, STRING_BUILDER, STRING_COMPARISON, STRING_SPLIT_OPTIONS,
+    Scheme, UNIT, VALUE_OPTION, argument_of, changes_to_sequence, char_change_case, char_predicate,
+    double_predicate, is_boolean_try_parse, is_integer, is_lazy_create, is_string_builder,
+    is_string_concat, is_string_equals, is_string_join, is_unchecked_defaultof, of,
+    string_comparison_value, string_split_options_value, tuple, tuple_items,
 };
 use crate::lower::{
     atomic_base_ident, atomic_simple_path, class_path, dot_target_name, exception_type,
@@ -1245,6 +1248,7 @@ impl Infer<'_> {
                 Ty::arrow(t.clone(), of(REF, t))
             }
             "exit" => Ty::arrow(con(INT), self.s.fresh()),
+            "isNull" => Ty::arrow(self.s.fresh(), con(BOOL)),
             "abs" => {
                 let t = self.number(INT);
                 Ty::arrow(t.clone(), t)
@@ -1266,6 +1270,12 @@ impl Infer<'_> {
                 return ty;
             };
             let Some(f) = class_path(new).and_then(|path| self.path_type(&path)) else {
+                if let Some(path) = class_path(new)
+                    && is_string_builder(&path)
+                {
+                    self.expr(arg, Expected::Nothing);
+                    return Ty::con(STRING_BUILDER);
+                }
                 self.expr(arg, Expected::Nothing);
                 return ty;
             };
@@ -1281,6 +1291,7 @@ impl Infer<'_> {
         }
         let t = n
             .child_rule("AppExpr")
+            .or_else(|| n.child_rule("KeywordExpr"))
             .map_or(Ty::Undetermined, |e| self.expr(e, Expected::Nothing));
         if n.has_token("lazy") {
             of(LAZY, t)
@@ -1436,6 +1447,135 @@ impl Infer<'_> {
             self.table.record(place, t.clone());
             return (t, &postfixes[after..]);
         }
+        if let Some(end) = (1..=path.len()).find(|&end| is_unchecked_defaultof(&path[..end]))
+            && self.path_type(&path[..end]).is_none()
+        {
+            let after = taken[end - 1];
+            let mut args = names[..after].iter();
+            let item = match args.find_map(|p| {
+                p.child_rule("DotTarget")
+                    .and_then(|d| d.child_rule("TypeArgsAdj"))
+                    .or_else(|| p.child_rule("TypeArgsAdj"))?
+                    .find_first("Type")
+            }) {
+                Some(t) => self.annotation(t),
+                None => self.s.fresh(),
+            };
+            let place = (place_of(n).0, place_of(names[after - 1]).1);
+            self.table.record(place, item.clone());
+            return (item, &postfixes[after..]);
+        }
+        if let Some(end) = (1..=path.len()).find(|&end| is_string_join(&path[..end]))
+            && self.path_type(&path[..end]).is_none()
+        {
+            let after = taken[end - 1];
+            let t = Ty::arrow(self.s.fresh(), Ty::con(STRING));
+            let place = (place_of(n).0, place_of(names[after - 1]).1);
+            self.table.record(place, t.clone());
+            return (t, &postfixes[after..]);
+        }
+        if let Some(end) = (1..=path.len()).find(|&end| is_string_concat(&path[..end]))
+            && self.path_type(&path[..end]).is_none()
+        {
+            let after = taken[end - 1];
+            let t = Ty::arrow(self.s.fresh(), Ty::con(STRING));
+            let place = (place_of(n).0, place_of(names[after - 1]).1);
+            self.table.record(place, t.clone());
+            return (t, &postfixes[after..]);
+        }
+        if let Some(end) = (1..=path.len()).find(|&end| is_string_builder(&path[..end]))
+            && self.path_type(&path[..end]).is_none()
+        {
+            let after = taken[end - 1];
+            let t = Ty::arrow(self.s.fresh(), Ty::con(STRING_BUILDER));
+            let place = (place_of(n).0, place_of(names[after - 1]).1);
+            self.table.record(place, t.clone());
+            return (t, &postfixes[after..]);
+        }
+        if let Some(end) = (1..=path.len()).find(|&end| is_string_equals(&path[..end]))
+            && self.path_type(&path[..end]).is_none()
+        {
+            let after = taken[end - 1];
+            let top = postfixes.get(after).and_then(|call| {
+                call.has_token("(")
+                    .then(|| call.child_rule("ParenBody")?.child_rule("BlockAt"))
+                    .flatten()
+                    .map(core_of)
+            });
+            let arg = match top {
+                Some(t) if t.kind == "TupleExpr" && t.child_rules("RangeExpr").len() == 3 => {
+                    tuple(vec![
+                        Ty::con(STRING),
+                        Ty::con(STRING),
+                        Ty::con(STRING_COMPARISON),
+                    ])
+                }
+                Some(t) if t.kind == "TupleExpr" && t.child_rules("RangeExpr").len() == 2 => {
+                    tuple(vec![Ty::con(STRING), Ty::con(STRING)])
+                }
+                _ => self.s.fresh(),
+            };
+            let t = Ty::arrow(arg, Ty::con(BOOL));
+            let place = (place_of(n).0, place_of(names[after - 1]).1);
+            self.table.record(place, t.clone());
+            return (t, &postfixes[after..]);
+        }
+        if let Some(end) =
+            (1..=path.len()).find(|&end| string_comparison_value(&path[..end]).is_some())
+            && self.path_type(&path[..end]).is_none()
+        {
+            let after = taken[end - 1];
+            let t = Ty::con(STRING_COMPARISON);
+            let place = (place_of(n).0, place_of(names[after - 1]).1);
+            self.table.record(place, t.clone());
+            return (t, &postfixes[after..]);
+        }
+        if let Some(end) =
+            (1..=path.len()).find(|&end| string_split_options_value(&path[..end]).is_some())
+            && self.path_type(&path[..end]).is_none()
+        {
+            let after = taken[end - 1];
+            let t = Ty::con(STRING_SPLIT_OPTIONS);
+            let place = (place_of(n).0, place_of(names[after - 1]).1);
+            self.table.record(place, t.clone());
+            return (t, &postfixes[after..]);
+        }
+        if let Some(end) = (1..=path.len()).find(|&end| char_change_case(&path[..end]).is_some())
+            && self.path_type(&path[..end]).is_none()
+        {
+            let after = taken[end - 1];
+            let t = Ty::arrow(Ty::con(CHAR), Ty::con(CHAR));
+            let place = (place_of(n).0, place_of(names[after - 1]).1);
+            self.table.record(place, t.clone());
+            return (t, &postfixes[after..]);
+        }
+        if let Some(end) = (1..=path.len()).find(|&end| double_predicate(&path[..end]).is_some())
+            && self.path_type(&path[..end]).is_none()
+        {
+            let after = taken[end - 1];
+            let t = Ty::arrow(Ty::con(FLOAT), Ty::con(BOOL));
+            let place = (place_of(n).0, place_of(names[after - 1]).1);
+            self.table.record(place, t.clone());
+            return (t, &postfixes[after..]);
+        }
+        if let Some(end) = (1..=path.len()).find(|&end| char_predicate(&path[..end]).is_some())
+            && self.path_type(&path[..end]).is_none()
+        {
+            let after = taken[end - 1];
+            let t = Ty::arrow(Ty::con(CHAR), Ty::con(BOOL));
+            let place = (place_of(n).0, place_of(names[after - 1]).1);
+            self.table.record(place, t.clone());
+            return (t, &postfixes[after..]);
+        }
+        if let Some(end) = (1..=path.len()).find(|&end| is_boolean_try_parse(&path[..end]))
+            && self.path_type(&path[..end]).is_none()
+        {
+            let after = taken[end - 1];
+            let t = Ty::arrow(Ty::con(STRING), tuple(vec![Ty::con(BOOL), Ty::con(BOOL)]));
+            let place = (place_of(n).0, place_of(names[after - 1]).1);
+            self.table.record(place, t.clone());
+            return (t, &postfixes[after..]);
+        }
         // `string(x)` and `sprintf("%d")(x)`
         let after = *taken.last().unwrap_or(&0);
         if let Some(call) = postfixes.get(after)
@@ -1573,9 +1713,14 @@ impl Infer<'_> {
             None => match def.members.get(name) {
                 Some(s) => s.clone(),
                 None => {
-                    let bases = def.bases.iter().map(|base| base.subst_vars(&params)).collect::<Vec<_>>();
-                    return bases.iter()
-                        .find_map(|base| self.inherited_member_type(base, name, type_args, visited));
+                    let bases = def
+                        .bases
+                        .iter()
+                        .map(|base| base.subst_vars(&params))
+                        .collect::<Vec<_>>();
+                    return bases.iter().find_map(|base| {
+                        self.inherited_member_type(base, name, type_args, visited)
+                    });
                 }
             },
         };
@@ -1607,6 +1752,20 @@ impl Infer<'_> {
         match (name, collection, option) {
             ("Length" | "Count", Some(_), _) => Ty::con(INT),
             ("Length", ..) if t == Ty::con(STRING) => Ty::con(INT),
+            ("ToLowerInvariant" | "ToUpperInvariant", ..) if t == Ty::con(STRING) => {
+                Ty::arrow(Ty::con(UNIT), Ty::con(STRING))
+            }
+            ("Equals", ..) if t == Ty::con(STRING) => Ty::arrow(self.s.fresh(), Ty::con(BOOL)),
+            ("Split", ..) if t == Ty::con(STRING) => {
+                Ty::arrow(self.s.fresh(), of(ARRAY, Ty::con(STRING)))
+            }
+            ("Length", ..) if t == Ty::con(STRING_BUILDER) => Ty::con(INT),
+            ("Clear", ..) if t == Ty::con(STRING_BUILDER) => {
+                Ty::arrow(Ty::con(UNIT), Ty::con(STRING_BUILDER))
+            }
+            ("Append" | "AppendLine", ..) if t == Ty::con(STRING_BUILDER) => {
+                Ty::arrow(self.s.fresh(), Ty::con(STRING_BUILDER))
+            }
             ("Head", Some(item), _) => item.clone(),
             ("Tail", Some(_), _) => t.clone(),
             ("IsEmpty", Some(_), _) | ("IsSome" | "IsNone", _, Some(_)) => Ty::con(BOOL),

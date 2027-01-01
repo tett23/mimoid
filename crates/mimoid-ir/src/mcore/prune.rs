@@ -130,7 +130,8 @@ pub(super) fn collect_expr_ctors_iter<'a>(
             | CoreExpr::BigIntLit { .. }
             | CoreExpr::FloatLit(_)
             | CoreExpr::UnitLit
-            | CoreExpr::Erased => {}
+            | CoreExpr::Erased
+            | CoreExpr::MakeEffectWitness { .. } => {}
         }
     }
 }
@@ -291,7 +292,8 @@ pub(super) fn collect_func_refs_iter<'a>(
             | CoreExpr::BigIntLit { .. }
             | CoreExpr::FloatLit(_)
             | CoreExpr::UnitLit
-            | CoreExpr::Erased => {}
+            | CoreExpr::Erased
+            | CoreExpr::MakeEffectWitness { .. } => {}
         }
     }
 }

@@ -145,10 +145,7 @@ let () = let y = 1 in
 #[test]
 fn adr0298_i6_unknown_lazy_forms_are_errors() {
     for (source, expected) in [
-        (
-            "let f () = lazy (new c)\n",
-            "unsupported object `new c`",
-        ),
+        ("let f () = lazy (new c)\n", "unsupported object `new c`"),
         (
             "let f x = match x with lazy [||] -> 1 | _ -> 2\n",
             "unsupported array pattern `[||]`",

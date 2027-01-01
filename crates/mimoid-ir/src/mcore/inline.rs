@@ -10,7 +10,8 @@ pub(super) fn expr_node_count(expr: &CoreExpr) -> usize {
         | CoreExpr::BigIntLit { .. }
         | CoreExpr::FloatLit(_)
         | CoreExpr::UnitLit
-        | CoreExpr::Erased => 1,
+        | CoreExpr::Erased
+        | CoreExpr::MakeEffectWitness { .. } => 1,
         CoreExpr::Force(e) | CoreExpr::Resume(e) | CoreExpr::Assume { body: e, .. } => {
             1 + expr_node_count(e)
         }
@@ -502,7 +503,8 @@ pub(super) fn count_static_fn_refs(
             | CoreExpr::BigIntLit { .. }
             | CoreExpr::FloatLit(_)
             | CoreExpr::UnitLit
-            | CoreExpr::Erased => {}
+            | CoreExpr::Erased
+            | CoreExpr::MakeEffectWitness { .. } => {}
         }
     }
 }
