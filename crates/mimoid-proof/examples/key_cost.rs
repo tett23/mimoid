@@ -27,12 +27,6 @@ def Spec.Any (P : Program) (f : FnName) : Prop :=
   PartiallyComputes P f (fun _ (_ : Unit) => True) (fun _ _ => True)
 ";
 
-const PROOF: &str = "\
-import Spec
-open Mimoid
-theorem Proof.any {P : Program} {f : FnName} : Spec.Any P f := fun _ _ _ _ _ => trivial
-";
-
 fn var(x: &str) -> E {
     E::Var(x.to_owned())
 }
@@ -119,14 +113,18 @@ fn main() {
     let dir = std::env::args().nth(1).expect("usage: key_cost <dir>");
     let dir = Path::new(&dir);
     fs::write(dir.join("Spec.lean"), SPEC).unwrap();
-    fs::write(dir.join("Proof.lean"), PROOF).unwrap();
+    let step = |i: usize| name(i * FUNCS / THEOREMS);
+    let mut proof = "import Spec\nimport Prog\nopen Mimoid\n".to_owned();
+    for i in 0..THEOREMS {
+        proof += &format!(
+            "theorem Proof.any{i} (_ : P.Has Prog.program) : Spec.Any P Prog.{} :=\n\
+             \x20 fun _ _ _ _ _ => trivial\n",
+            step(i)
+        );
+    }
+    fs::write(dir.join("Proof.lean"), proof).unwrap();
     let rows: String = (0..THEOREMS)
-        .map(|i| {
-            format!(
-                "lean\t{}\tSpec.Any\tProof.any\n",
-                name(i * FUNCS / THEOREMS)
-            )
-        })
+        .map(|i| format!("lean\t{}\tSpec.Any\tProof.any{i}\n", step(i)))
         .collect();
     let list = dir.join("proofs.tsv");
     fs::write(&list, rows).unwrap();

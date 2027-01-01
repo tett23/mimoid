@@ -3397,7 +3397,8 @@ macOS と Linux のアーカイブの `licenses/` には、libpeghs と peg-runt
 
 - 列の数や種類が違う行と、2 回目の同じ行。`tla` の行は、まだ対応していないというエラーにする。
 - プログラムに無い関数と、証明の行が無い `require` の関数。
-- 命題のファイルが、証明のファイルか `Prog` を読み込むもの。`implemented_by`、`extern`、`unsafe`、`partial` を使うもの。
+- 命題のファイルが、証明のファイルか `Prog` を読み込むもの。Lean のモジュール（`Lean` で始まるもの）を読み込むもの。
+- 命題のファイルのうち、`implemented_by`、`extern`、`unsafe`、`partial` を使うものと、`include_str`、`initialize`、`run_cmd`、`#eval` など、控えの鍵に入らないものを読みうる書きかたをするもの。命題のファイルが読み込むファイルも同じである。
 
 ### 検査の手順
 
@@ -3409,10 +3410,20 @@ macOS と Linux のアーカイブの `licenses/` には、libpeghs と peg-runt
 検査には Lean v4.36.0 を使い、次の順で進める。
 
 1. `Prog` と命題のファイルだけを読み、行ごとの命題 `Goal.g<i>` を作る。そこから届く宣言を `leanexport` で書き出す。
-2. 命題の定義を外側から開き、頭が `Computes`、`ComputesSeq`、`PartiallyComputes` のどれでもなければ失敗とする。
+2. `Goal.g<i>` が下の形であることを確かめる。続けて命題の定義を外側から開き、頭が `Computes`、`ComputesSeq`、`PartiallyComputes` のどれでもなければ失敗とする。
 3. 証明のファイルを読み、`theorem Check.c<i> : Goal.g<i>` を作って、届く宣言を書き出す。
 4. 書き出した宣言で、`Check.c<i>` の型が `Goal.g<i>` そのものであること、`Goal.g<i>` から届く宣言が 1 と同じであること、公理が `propext`、`Classical.choice`、`Quot.sound` だけであることを調べる。
 5. 書き出した宣言を `con-leche` に渡し、全て受理されることを確かめる。
+
+`Goal.g<i>` は、書き出した関数を含む全てのプログラムについての命題で、次の形をしている。
+
+```text
+∀ P : Mimoid.Program, P.Has Prog.program → <命題> P Prog.<関数> …
+```
+
+`P.Has Q` は、`Q` の全ての関数が、同じ番号で `P` にもあることを表す。
+ほかに関数が無いことに頼る命題は、この形では証明できない。
+証明のファイルは、`theorem solve_ok (h : P.Has Prog.program) : TotalsSpec.Solve P Prog.Main__solve` のように、`P` と仮定 `h` を取る定理を書く。
 
 Lean は、`MIMOID_LEAN_BIN` のディレクトリ、`elan` が置いた場所、`PATH` の順に探す。
 検査の要る行があるのに Lean が無ければ失敗とする。
@@ -3422,7 +3433,8 @@ Lean は、`MIMOID_LEAN_BIN` のディレクトリ、`elan` が置いた場所�
 `--proof-check` は、既定の `changed` なら変わった行だけを、`full` なら全ての行を検査する。
 `off` は検査せず、検査しなかった定理の数を警告に出す。
 合格した行は、一覧と同じディレクトリの `.mimoid-proofs/` に、鍵の SHA-256 を名前とするファイルで残す。
-鍵は、行の欄と命題、届く関数の番号を付け直した mCore と注釈、使うコンストラクタと組み込み関数と CAF の宣言、`formal/mcore/` の中身、読み込む `.lean` のファイル、Lean の版、`mimoid-proof` のソース、許す公理から作る。
+鍵は、行の欄と命題、届く関数の名前と `Prog` での番号、変数の番号を付け直した mCore と注釈、使うコンストラクタと組み込み関数と CAF の宣言、`formal/mcore/` の中身、読み込む `.lean` のファイル、Lean の版、`mimoid-proof` のソース、許す公理から作る。
+関数の番号は到達した順に付くので、一覧の途中に行を足すか、ある関数が呼ぶ関数が増減すると、後の番号がずれ、ほかの行も検査し直すことがある。
 循環のエラーが示すソースの位置は鍵に入れないので、コメントの変更では検査し直さない。
 
 ### 合格が意味しないこと
@@ -3457,7 +3469,7 @@ CI は [ADR 0001](adr/0001-ci-docs-only-and-time-budget.md)、[ADR 0005](adr/000
 
 - `docs.yml`: `adr` ジョブによる `adr-guard v0.18.0` の検査（[ADR 0033](adr/0033-update-adr-guard-to-v0.14.0.md)、[ADR 0151](adr/0151-ci-issue-reporting-formal-checks-and-conformance-fixes.md)）。
 - `ci.yml`: `changes`、`rust`、`targets`（対応するターゲットごとの `cargo check`）、`formal`（`formal/**`、`lean-toolchain`、および `scripts/ci/check-mcore-proofs.sh` の対象の変更時のみ起動）、`languages`、`haskell-e2e`、`language-tests` の各ジョブと `ci` ゲート。`languages/<言語>/test-seconds.txt` を持つ言語（Scala 3、OCaml、F#、Koka）の試験ファイルは、`scripts/ci/language-tests.sh` が、このファイルの秒数を使って、`languages` と、その言語の `language-tests` のどれか一つに割り当てる。ファイルを持たない言語の試験は、Haskell のほかは `languages` が全て動かす。`changes` ジョブは `scripts/test-release-assets.sh`、`scripts/test-lang-libs.sh`、および `scripts/test-adr0151.sh` も実行し、予算計測結果を `budget-results-*` アーティファクトとして出力する。
-- `nightly.yml`: 毎晩の `warm-libpeghs-cache`、`windows-nightly`、`peg-hs-head`、`popular-libs-nightly`、`ocaml-compare-bench`（[ADR 0286](adr/0286-compare-ocaml-values-by-structure.md) の実装の前と今の速さの比較。合否にしない）、`formal-nightly`（Lean 4 と TLC 2.19）、および `nightly-budgets`（[docs/scala3/budgets.md](scala3/budgets.md)、[docs/budgets-nightly.md](budgets-nightly.md)）。実機でしか数えられない macOS の命令数の予算（[docs/budgets-manual-macos.md](budgets-manual-macos.md)）は、CI では計らず、手で計る。
+- `nightly.yml`: 毎晩の `warm-libpeghs-cache`、`windows-nightly`、`peg-hs-head`、`popular-libs-nightly`、`ocaml-compare-bench`（[ADR 0286](adr/0286-compare-ocaml-values-by-structure.md) の実装の前と今の速さの比較。合否にしない）、`formal-nightly`（Lean 4、TLC 2.19、および `scripts/ci/check-mcore-proofs.sh`）、および `nightly-budgets`（[docs/scala3/budgets.md](scala3/budgets.md)、[docs/budgets-nightly.md](budgets-nightly.md)）。実機でしか数えられない macOS の命令数の予算（[docs/budgets-manual-macos.md](budgets-manual-macos.md)）は、CI では計らず、手で計る。
 - `official-tests.yml`: 週次および手動実行による 6 言語公式テストスイートの全量実行。
 - `compiler-release.yml`: タグプッシュ等での 3 ホスト配布バンドル生成、添付、および失敗時の `report-ci-failure release` 報告ジョブ。
 - `budget-report.yml`: `CI` と `Nightly verification` の完了時に `--report-from` で `budget-violation` issue を更新する分離報告ワークフロー（最小権限 `contents: read`、`issues: write`、`actions: read`）。

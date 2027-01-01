@@ -23,6 +23,9 @@ def Spec.MaybeOne (P : Program) (f : FnName) : Prop :=
   PartiallyComputes P f (fun args (_ : Unit) => ∃ v, args = [v]) (fun _ r => r = .raw 1)
 /-- A statement in none of the forms. -/
 def Spec.Loose (P : Program) (f : FnName) : Prop := ∀ v r, Calls P f [v] r → r = .raw 1
+/-- `f` stops, and the program has one function. -/
+def Spec.Alone (P : Program) (f : FnName) : Prop :=
+  Computes P f (fun args (_ : Unit) => ∃ v, args = [v]) (fun _ _ => P.find 1 = none)
 ";
 
 /// A file that the statements import.
@@ -32,9 +35,9 @@ const PROOF: &str = "\
 import Spec
 import Prog
 open Mimoid
-theorem Proof.one : Spec.One Prog.program Prog.Main__one := by
-  intro args _ ⟨v, h⟩; subst h
-  exact ⟨_, .mk rfl rfl .int, rfl⟩
+theorem Proof.one (h : P.Has Prog.program) : Spec.One P Prog.Main__one := by
+  intro args _ ⟨v, e⟩; subst e
+  exact ⟨_, .mk (h _ _ rfl) rfl .int, rfl⟩
 ";
 
 /// `Prog` has only the functions that the list reaches, so each of these has its own file.
@@ -42,20 +45,20 @@ const TWO_PROOF: &str = "\
 import Spec
 import Prog
 open Mimoid
-theorem Two.two : Spec.One Prog.program Prog.Main__two := by
-  intro args _ ⟨v, h⟩; subst h
-  exact ⟨_, .mk rfl rfl (.app (.cons (.var rfl) .nil) (.mk rfl rfl .int)), rfl⟩
+theorem Two.two (h : P.Has Prog.program) : Spec.One P Prog.Main__two := by
+  intro args _ ⟨v, e⟩; subst e
+  exact ⟨_, .mk (h _ _ rfl) rfl (.app (.cons (.var rfl) .nil) (.mk (h _ _ rfl) rfl .int)), rfl⟩
 ";
 
 const CLOCK_PROOF: &str = "\
 import Spec
 import Prog
 open Mimoid
-theorem Clock.clock : Spec.MaybeOne Prog.program Prog.Main__clock := by
-  intro args _ r ⟨v, h⟩ c; subst h
+theorem Clock.clock (h : P.Has Prog.program) : Spec.MaybeOne P Prog.Main__clock := by
+  intro args _ r ⟨v, e⟩ c; subst e
   cases c with
   | mk f _ e =>
-    have body := congrArg Fn.body (Option.some.inj (show some Prog.f0 = some _ from f))
+    have body := congrArg Fn.body (Option.some.inj ((h _ Prog.f0 rfl).symm.trans f))
     rw [← body] at e
     simp only [Prog.f0] at e
     cases e
@@ -167,11 +170,54 @@ fn adr0471_i1_weaker_statement_is_rejected() {
     rejected("theorem Bad.one : True := trivial\n", "Type mismatch");
 }
 
+/// What holds only without other functions is false for the goal, although it holds for `Prog`.
+#[test]
+fn adr0471_i5_statement_about_other_functions_is_rejected() {
+    let d = dir("lean\tMain__one\tSpec.Alone\tAlone.one\n");
+    d.write(
+        "Alone.lean",
+        "import Spec\nimport Prog\nopen Mimoid\n\
+         theorem Alone.one : Spec.Alone Prog.program Prog.Main__one := by\n\
+         \x20 intro args _ ⟨v, e⟩; subst e\n\
+         \x20 exact ⟨_, .mk rfl rfl .int, rfl⟩\n\
+         theorem Alone.wrong : ¬ ∀ P : Program, P.Has Prog.program → Spec.Alone P Prog.Main__one := by\n\
+         \x20 intro all\n\
+         \x20 have two : (Program.ofList [Prog.f0, Prog.f0]).Has Prog.program := by\n\
+         \x20   intro k fn e\n\
+         \x20   cases k with\n\
+         \x20   | zero => exact e\n\
+         \x20   | succ k => exact nomatch (show none = some fn from e)\n\
+         \x20 obtain ⟨_, _, e⟩ := all _ two [.unit] () ⟨_, rfl⟩\n\
+         \x20 exact nomatch (show some Prog.f0 = none from e)\n",
+    );
+    let e = d.check(&program(), ProofMode::Changed).unwrap_err();
+    assert!(
+        e.contains("proofs.tsv:1: ") && e.contains("Type mismatch") && e.contains("Alone.one"),
+        "{e}"
+    );
+}
+
+/// A file of the statement that changes how Lean reads the goal.
+#[test]
+fn adr0471_i1_other_goal_is_rejected() {
+    let d = dir(ONE);
+    d.write(
+        "Spec.lean",
+        &format!(
+            "{SPEC}macro_rules | `(Mimoid.Program.Has $_ $_) => `(False)\n\
+             macro_rules | `($f:ident $_ $_) => if f.getId == `Mimoid.Program.Has then `(False) \
+             else Lean.Macro.throwUnsupported\n"
+        ),
+    );
+    let e = d.check(&program(), ProofMode::Changed).unwrap_err();
+    assert!(e.contains("changes how Lean reads the goal"), "{e}");
+}
+
 #[test]
 fn adr0471_i2_sorry_is_rejected() {
     rejected(
         "import Spec\nimport Prog\n\
-         theorem Bad.one : Spec.One Prog.program Prog.Main__one := by sorry\n",
+         theorem Bad.one (P : Mimoid.Program) (_ : P.Has Prog.program) : Spec.One P Prog.Main__one := by sorry\n",
         "the proof uses the axiom sorryAx",
     );
 }
@@ -180,8 +226,8 @@ fn adr0471_i2_sorry_is_rejected() {
 fn adr0471_i2_own_axiom_is_rejected() {
     rejected(
         "import Spec\nimport Prog\n\
-         axiom cheat : Spec.One Prog.program Prog.Main__one\n\
-         theorem Bad.one : Spec.One Prog.program Prog.Main__one := cheat\n",
+         axiom cheat (P : Mimoid.Program) : Spec.One P Prog.Main__one\n\
+         theorem Bad.one (P : Mimoid.Program) (_ : P.Has Prog.program) : Spec.One P Prog.Main__one := cheat P\n",
         "the proof uses the axiom cheat",
     );
 }
@@ -194,7 +240,7 @@ fn adr0471_i2_native_decide_is_rejected() {
          @[implemented_by g] def f (n : Nat) : Nat := n + 1\n\
          theorem wrong : f 1 = 100 := by native_decide\n\
          theorem boom : False := by have := wrong; simp [f] at this\n\
-         theorem Bad.one : Spec.One Prog.program Prog.Main__one := boom.elim\n",
+         theorem Bad.one (P : Mimoid.Program) (_ : P.Has Prog.program) : Spec.One P Prog.Main__one := boom.elim\n",
         "the proof uses the axiom wrong._native.native_decide",
     );
 }
@@ -206,7 +252,7 @@ fn adr0471_i12_skipped_kernel_is_rejected() {
          set_option debug.skipKernelTC true in\n\
          run_elab do\n\
          \x20 addDecl (.thmDecl { name := `hacked, levelParams := [], type := mkConst ``False, value := mkConst ``True.intro })\n\
-         theorem Bad.one : Spec.One Prog.program Prog.Main__one := hacked.elim\n",
+         theorem Bad.one (P : Mimoid.Program) (_ : P.Has Prog.program) : Spec.One P Prog.Main__one := hacked.elim\n",
         "con-leche: invalid: type mismatch in theorem hacked",
     );
 }
@@ -371,9 +417,9 @@ fn adr0471_i1_large_program_is_written() {
     d.write(
         "Big.lean",
         "import Spec\nimport Prog\nopen Mimoid\n\
-         theorem Big.one : Spec.One Prog.program Prog.Main__one := by\n\
-         \x20 intro args _ ⟨v, h⟩; subst h\n\
-         \x20 exact ⟨_, .mk rfl rfl (.let_ (.clo .nil) .int), rfl⟩\n",
+         theorem Big.one (h : P.Has Prog.program) : Spec.One P Prog.Main__one := by\n\
+         \x20 intro args _ ⟨v, e⟩; subst e\n\
+         \x20 exact ⟨_, .mk (h _ _ rfl) rfl (.let_ (.clo .nil) .int), rfl⟩\n",
     );
     d.check(&m, ProofMode::Changed).unwrap();
 }

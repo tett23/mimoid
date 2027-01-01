@@ -1,7 +1,7 @@
 //! One check of a list of proofs.
 
 use crate::cache::Cache;
-use crate::export::{ALLOWED_AXIOMS, FORMAT, Form, Terms};
+use crate::export::{ALLOWED_AXIOMS, FORMAT, Form, Given, Terms};
 use crate::lean::{COMMIT, Lean, VERSION};
 use crate::list::{ProofList, Row};
 use crate::program::Program;
@@ -126,7 +126,7 @@ impl<'l, 'm> Plan<'l, 'm> {
     fn theorem(&mut self, row: &'l Row) -> Result<Theorem<'l>, Vec<String>> {
         let mut errors = Vec::new();
         let mut funcs = Vec::new();
-        let mut goal = vec![absolute(&row.statement), "Prog.program".to_owned()];
+        let mut goal = vec![absolute(&row.statement), "P".to_owned()];
         for f in &row.funcs {
             match (self.program.number(f), lean_name::of_func(f)) {
                 (None, _) => errors.push(format!("the program has no function '{f}'")),
@@ -146,8 +146,12 @@ impl<'l, 'm> Plan<'l, 'm> {
             (Ok(statement_module), Ok(proof_module)) if errors.is_empty() => Ok(Theorem {
                 row,
                 funcs,
-                goal: goal.join(" "),
-                proof: absolute(&row.proof),
+                goal: format!(
+                    "∀ P : Mimoid.Program, Mimoid.Program.Has P Prog.program → {}",
+                    goal.join(" ")
+                ),
+                // `@`, because the proof can take the program as an implicit argument.
+                proof: format!("@{}", absolute(&row.proof)),
                 statement_module,
                 proof_module,
             }),
@@ -193,8 +197,9 @@ impl<'l, 'm> Plan<'l, 'm> {
                 }
             };
             key.add(hash);
-            for f in self.program.reached(&t.funcs) {
-                key.add(f.name).add(f.key);
+            // The numbers as well: a statement can say something about them.
+            for (n, f) in self.program.reached(&t.funcs) {
+                key.count(n).add(f.name).add(f.key);
             }
             keys.push(key.sha256());
         }
@@ -349,9 +354,26 @@ impl<'l, 'm> Plan<'l, 'm> {
                 (goal, terms.name(&["Check", &format!("c{i}")]))
             })
             .collect();
-        let found: Vec<Option<Form>> = (names.iter())
-            .map(|(goal, _)| terms.form(&goals, *goal, &forms))
+        let given = Given {
+            program: terms.name(&["Mimoid", "Program"]),
+            has: terms.name(&["Mimoid", "Program", "Has"]),
+            written: terms.name(&["Prog", "program"]),
+        };
+        let found: Vec<Option<Option<Form>>> = (names.iter())
+            .map(|(goal, _)| {
+                let statement = terms.for_all_programs(&goals, *goal, given)?;
+                Some(terms.form(&goals, statement, &forms))
+            })
             .collect();
+        let errors = (found.iter().zip(theorems).filter(|(f, _)| f.is_none())).map(|(_, t)| {
+            let what = format!(
+                "a file of the statement {} changes how Lean reads the goal",
+                t.row.statement
+            );
+            self.list.at(t.row.line, &what)
+        });
+        ProofError::unless_empty(errors.collect())?;
+        let found: Vec<Option<Form>> = found.into_iter().flatten().collect();
         let errors = (found.iter().zip(theorems).filter(|(f, _)| f.is_none())).map(|(_, t)| {
             let what = format!(
                 "the statement {} is none of Computes, ComputesSeq, and PartiallyComputes",
@@ -571,6 +593,26 @@ mod tests {
             origins: vec![],
             cafs: vec![],
         }
+    }
+
+    /// A statement can name the number of a function.
+    #[test]
+    fn adr0471_i5_numbers_of_the_functions_change_the_key() {
+        let dir = std::env::temp_dir().join(format!("mimoid-proof-number-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("S.lean"), "").unwrap();
+        fs::write(dir.join("P.lean"), "").unwrap();
+        let module = program();
+        let last_key = |rows: &str| {
+            let list = ProofList::parse(&dir.join("proofs.tsv"), rows).unwrap();
+            let plan = Plan::new(&module, &list).unwrap();
+            plan.keys(&Common::CURRENT).unwrap().pop().unwrap()
+        };
+        let row = "lean\tA__f5\tS.s\tP.p\n";
+        let first = last_key(row);
+        assert_eq!(last_key(&format!("# new\n{row}")), first);
+        assert_ne!(last_key(&format!("lean\tA__f9\tS.s\tP.p\n{row}")), first);
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

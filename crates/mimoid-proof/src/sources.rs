@@ -149,6 +149,10 @@ impl Sources {
                     "{path}: a statement gets the program as its argument and cannot import Prog"
                 ));
             }
+            // Code that Lean runs while it reads a file needs its compiler interface.
+            if let Some(i) = (source.imports.iter()).find(|i| i.split('.').next() == Some("Lean")) {
+                return Err(format!("{path}: a statement cannot import {i}"));
+            }
             if let Some(word) = forbidden_word(&source.text) {
                 return Err(format!("{path}: a statement cannot use '{word}'"));
             }
@@ -203,39 +207,83 @@ fn imports(text: &str) -> Result<Vec<String>, String> {
     }
 }
 
-/// A word in `text` that makes what runs differ from what the logic says.
+/// The words that make what runs differ from what the logic says.
+const RUNS_ANOTHER: &[&str] = &["implemented_by", "extern", "unsafe", "partial"];
+
+/// The words with which a file reads something that is not in the key of the cache, or runs code
+/// that can.
+const READS_MORE: &[&str] = &[
+    "include_str",
+    "include_bytes",
+    "includeStr",
+    "includeBytes",
+    "initialize",
+    "builtin_initialize",
+    "#eval",
+    "run_cmd",
+    "run_elab",
+    "run_meta",
+    "run_tac",
+    "by_elab",
+    "elab",
+    "elab_rules",
+    "simproc",
+    "dsimproc",
+    "simproc_decl",
+    "dsimproc_decl",
+    "load_dynlib",
+    "IO",
+];
+
+/// A word of `text` that the file of a statement cannot use. This looks into strings as well,
+/// because one such as `s!"{..}"` can contain code.
 pub(crate) fn forbidden_word(text: &str) -> Option<&'static str> {
     let code = without_comments(text);
     let words: BTreeSet<&str> = code
-        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '#')
         .collect();
-    ["implemented_by", "extern", "unsafe", "partial"]
-        .into_iter()
-        .find(|w| words.contains(w))
+    (RUNS_ANOTHER.iter().chain(READS_MORE).copied()).find(|w| words.contains(w))
 }
 
-/// `text` with a space for each comment and each string literal.
+/// `text` with a space for each comment. What starts like a comment after a quote in the same line
+/// can be in a string inside a string, so it stays.
 fn without_comments(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(c) = rest.chars().next() {
-        let len = if rest.starts_with("--") {
-            rest.find('\n').unwrap_or(rest.len())
-        } else if rest.starts_with("/-") {
-            block_comment(rest)
-        } else if rest.starts_with("'\"'") {
-            3
-        } else if c == '"' {
-            string_literal(rest)
-        } else {
-            out.push(c);
-            rest = &rest[c.len_utf8()..];
+        let quoted = || out.rsplit('\n').next().is_some_and(|l| l.contains('"'));
+        let comment = (rest.starts_with("--") || rest.starts_with("/-")) && !quoted();
+        if comment {
+            let len = match rest.starts_with("--") {
+                true => rest.find('\n').unwrap_or(rest.len()),
+                false => block_comment(rest),
+            };
+            out.push(' ');
+            rest = &rest[len..];
             continue;
+        }
+        let in_name = out.ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '\'');
+        let len = match c {
+            '\'' if rest.starts_with("'\"'") => 3,
+            '\'' if rest.starts_with("'\\\"'") => 4,
+            '"' => string_literal(rest),
+            'r' if !in_name => raw_string(rest).unwrap_or(1),
+            _ => c.len_utf8(),
         };
-        out.push(' ');
+        out.push_str(&rest[..len]);
         rest = &rest[len..];
     }
     out
+}
+
+/// The length of the literal `r".."` or `r#".."#` at the start of `text`, in which `\` is a
+/// character like others.
+fn raw_string(text: &str) -> Option<usize> {
+    let marks = text[1..].bytes().take_while(|b| *b == b'#').count();
+    let inside = text[1 + marks..].strip_prefix('"')?;
+    let end = format!("\"{}", "#".repeat(marks));
+    let len = inside.find(&end).map_or(inside.len(), |n| n + end.len());
+    Some(2 + marks + len)
 }
 
 /// The length of the comment at the start of `text`. Comments nest.
@@ -298,21 +346,47 @@ mod tests {
 
     #[test]
     fn adr0471_i2_words_that_change_what_runs_are_found() {
-        assert_eq!(
-            forbidden_word("/- partial -/ def x := \"unsafe\" -- extern"),
-            None
-        );
-        assert_eq!(forbidden_word("def partially := '\"'"), None);
-        assert_eq!(
-            forbidden_word("def c := '\"'\npartial def f := f"),
-            Some("partial")
-        );
-        assert_eq!(
-            forbidden_word("@[implemented_by g] def f := 1"),
-            Some("implemented_by")
-        );
-        assert_eq!(forbidden_word("@[extern \"c\"] def f := 1"), Some("extern"));
-        assert_eq!(forbidden_word("unsafe def f := 1"), Some("unsafe"));
+        for good in [
+            "/- partial -/ def x := 1 -- extern",
+            "def partially := '\"' -- partial",
+            "def x := Op.eval -- #eval",
+            "def x := '\\\"' /- \n partial -/",
+        ] {
+            let found = forbidden_word(good);
+            // A quote keeps what follows it in its line.
+            assert!(found.is_none() || good.contains('"'), "{good}: {found:?}");
+        }
+        for (bad, want) in [
+            ("def c := '\"'\npartial def f := f", "partial"),
+            ("@[implemented_by g] def f := 1", "implemented_by"),
+            ("@[extern \"c\"] def f := 1", "extern"),
+            ("unsafe def f := 1", "unsafe"),
+            ("def a := r\"\\\"\npartial def f := f -- \"", "partial"),
+            ("def a := r#\"\"\\\"#\npartial def f := f -- \"", "partial"),
+        ] {
+            assert_eq!(forbidden_word(bad), Some(want), "{bad}");
+        }
+    }
+
+    #[test]
+    fn adr0471_i5_ways_to_read_more_are_found() {
+        for (bad, want) in [
+            ("def a := include_str \"a.txt\"", "include_str"),
+            ("def a := include_bytes \"a.txt\"", "include_bytes"),
+            ("initialize x : Nat ← pure 1", "initialize"),
+            ("run_cmd pure ()", "run_cmd"),
+            ("#eval 1", "#eval"),
+            ("#eval! 1", "#eval"),
+            ("def a := s!\"{include_str \"a\"}\"", "include_str"),
+            (
+                "def a := s!\"{f \"--\" ++ include_str \"a\"}\"",
+                "include_str",
+            ),
+            ("elab \"a\" : term => f", "elab"),
+        ] {
+            assert_eq!(forbidden_word(bad), Some(want), "{bad}");
+        }
+        assert_eq!(forbidden_word("def eval := Op.eval"), None);
     }
 
     #[test]

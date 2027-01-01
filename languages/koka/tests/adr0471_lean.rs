@@ -28,7 +28,7 @@ const PROOF: &str = "\
 import AwaySpec
 import Prog
 open Mimoid
-theorem AwayProof.away_ok : AwaySpec.Away Prog.program Prog.away__away := by
+theorem AwayProof.away_ok (h : P.Has Prog.program) : AwaySpec.Away P Prog.away__away := by
   rintro _ ⟨x, y⟩ rfl
   show CallStops _ _ _ _
   mcore_call

@@ -357,12 +357,53 @@ impl Terms {
         })
     }
 
-    /// The form of the statement `goal` in `file`: unfolds its definitions from the outside until
-    /// a name of `forms` is at the head.
-    pub(crate) fn form(&self, file: &Export, goal: Id, forms: &[(Id, Form)]) -> Option<Form> {
-        let mut term = Closure {
-            expr: file.decl(goal)?.record.expr("value")?,
+    /// The statement in `goal`, which is `∀ P, P.Has Prog.program → statement`. `None` when the
+    /// goal is anything else.
+    pub(crate) fn for_all_programs(
+        &self,
+        file: &Export,
+        goal: Id,
+        given: Given,
+    ) -> Option<Statement> {
+        let value = file.decl(goal).filter(|d| d.kind == "def")?;
+        let value = value.record.expr("value")?;
+        let for_all = |e| match self.exprs.get(e) {
+            Expr::Forall(_, binder, ty, body) if binder == "default" => Some((*ty, *body)),
+            _ => None,
+        };
+        let is = |e, name| matches!(self.exprs.get(e), Expr::Const(n, us) if *n == name && us.is_empty());
+        let app = |e| match self.exprs.get(e) {
+            Expr::App(f, a) => Some((*f, *a)),
+            _ => None,
+        };
+        let (program, rest) = for_all(value)?;
+        let (has, body) = for_all(rest)?;
+        let (has, written) = app(has)?;
+        let (has, bound) = app(has)?;
+        let right = is(program, given.program)
+            && is(has, given.has)
+            && matches!(self.exprs.get(bound), Expr::Bvar(0))
+            && is(written, given.written);
+        right.then_some(Statement { body, goal: value })
+    }
+
+    /// The form of `statement` in `file`: unfolds its definitions from the outside until a name of
+    /// `forms` is at the head.
+    pub(crate) fn form(
+        &self,
+        file: &Export,
+        statement: Statement,
+        forms: &[(Id, Form)],
+    ) -> Option<Form> {
+        // The program and what it has are variables. The goal stands for them: it is a term that
+        // has no form.
+        let unknown = || Closure {
+            expr: statement.goal,
             env: Env(None),
+        };
+        let mut term = Closure {
+            expr: statement.body,
+            env: Env(None).with(unknown()).with(unknown()),
         };
         let mut args: Vec<Closure> = Vec::new();
         for _ in 0..10_000 {
@@ -502,6 +543,21 @@ impl Export {
     }
 }
 
+/// The names in the part of a goal that is the same for all statements.
+#[derive(Clone, Copy)]
+pub(crate) struct Given {
+    pub(crate) program: Id,
+    pub(crate) has: Id,
+    pub(crate) written: Id,
+}
+
+/// The part of a goal after `∀ P, P.Has Prog.program →`.
+#[derive(Clone, Copy)]
+pub(crate) struct Statement {
+    body: Id,
+    goal: Id,
+}
+
 /// A term with the values of its free variables.
 #[derive(Clone)]
 struct Closure {
@@ -608,30 +664,68 @@ mod tests {
     #[test]
     fn adr0471_i14_form_is_the_head_of_the_statement() {
         let mut t = Terms::new();
-        // G := (fun x => x) S, and G := S → S
-        let call = [
+        let given = Given {
+            program: t.name(&["P"]),
+            has: t.name(&["H"]),
+            written: t.name(&["W"]),
+        };
+        let terms = [
+            r#"{"in":5,"str":{"pre":0,"str":"P"}}"#,
+            r#"{"in":6,"str":{"pre":0,"str":"H"}}"#,
+            r#"{"in":7,"str":{"pre":0,"str":"W"}}"#,
+            r#"{"const":{"name":5,"us":[]},"ie":10}"#,
+            r#"{"const":{"name":6,"us":[]},"ie":11}"#,
+            r#"{"const":{"name":7,"us":[]},"ie":12}"#,
             r#"{"bvar":0,"ie":4}"#,
+            r#"{"bvar":1,"ie":13}"#,
+            // 15 is `H #0 W`, and 16 is `H #0 S`.
+            r#"{"app":{"arg":4,"fn":11},"ie":14}"#,
+            r#"{"app":{"arg":12,"fn":14},"ie":15}"#,
+            r#"{"app":{"arg":1,"fn":14},"ie":16}"#,
+            // The statements: `(fun x => x) S` is 6, `S → S` is 7, and `S #1` is 8.
             r#"{"ie":5,"lam":{"binderInfo":"default","body":4,"name":4,"type":0}}"#,
             r#"{"app":{"arg":1,"fn":5},"ie":6}"#,
             r#"{"forallE":{"binderInfo":"default","body":1,"name":4,"type":1},"ie":7}"#,
+            r#"{"app":{"arg":13,"fn":1},"ie":8}"#,
         ];
-        let with = |v: u32| {
-            let g = G.replace("\"value\":1", &format!("\"value\":{v}"));
-            file(&[&call[..], &[S, &g]].concat())
-        };
         let forms = [(t.name(&["S"]), Form::Partial)];
         let goal = t.name(&["G"]);
-        for (value, want) in [
+        // `∀ _ : program, has → statement`, or the statement alone.
+        let mut form = |program: u32, binder: &str, has: u32, statement: u32| {
+            let for_all = |ty: u32, body: u32, ie: u32| {
+                format!(
+                    r#"{{"forallE":{{"binderInfo":"{binder}","body":{body},"name":4,"type":{ty}}},"ie":{ie}}}"#
+                )
+            };
+            let inner = for_all(has, statement, 20);
+            let outer = for_all(program, 20, 21);
+            let g = G.replace("\"value\":1", "\"value\":21");
+            let text = file(&[&terms[..], &[&inner, &outer, S, &g]].concat());
+            let f = t.read(&text, COMMIT).unwrap();
+            let statement = t.for_all_programs(&f, goal, given)?;
+            Some(t.form(&f, statement, &forms))
+        };
+        for (statement, want) in [
             (1, Some(Form::Partial)),
             (6, Some(Form::Partial)),
+            (8, Some(Form::Partial)),
             (7, None),
             (5, None),
+            (13, None),
+            (2, None), // the goal itself
         ] {
-            let f = t.read(&with(value), COMMIT).unwrap();
-            assert_eq!(t.form(&f, goal, &forms), want, "{value}");
+            assert_eq!(
+                form(10, "default", 15, statement),
+                Some(want),
+                "{statement}"
+            );
         }
-        let f = t.read(&with(2), COMMIT).unwrap();
-        assert_eq!(t.form(&f, goal, &forms), None, "a definition of itself");
+        assert_eq!(form(1, "default", 15, 1), None, "not about programs");
+        assert_eq!(form(10, "default", 16, 1), None, "another program");
+        assert_eq!(form(10, "default", 1, 1), None, "another hypothesis");
+        assert_eq!(form(10, "implicit", 15, 1), None, "another binder");
+        let f = t.read(&file(&[S, G]), COMMIT).unwrap();
+        assert!(t.for_all_programs(&f, goal, given).is_none(), "no programs");
     }
 
     #[test]

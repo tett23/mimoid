@@ -71,8 +71,8 @@ impl<'a> Program<'a> {
         }
     }
 
-    /// The functions that the ones in `roots` reach, which are numbers.
-    pub(crate) fn reached(&self, roots: &[usize]) -> Vec<&Written<'a>> {
+    /// The functions that the ones in `roots` reach, with their numbers. `roots` has numbers.
+    pub(crate) fn reached(&self, roots: &[usize]) -> Vec<(usize, &Written<'a>)> {
         let mut seen = vec![false; self.written.len()];
         let mut order = Vec::new();
         let add = |order: &mut Vec<usize>, seen: &mut [bool], fs: &[usize]| {
@@ -88,7 +88,7 @@ impl<'a> Program<'a> {
             add(&mut order, &mut seen, &self.written[f].uses);
             next += 1;
         }
-        order.into_iter().map(|f| &self.written[f]).collect()
+        order.into_iter().map(|f| (f, &self.written[f])).collect()
     }
 
     /// The Lean module `Prog`.
@@ -912,7 +912,7 @@ mod tests {
             let all: Vec<_> = p
                 .reached(&[root])
                 .iter()
-                .map(|w| (w.name.to_owned(), w.key))
+                .map(|(_, w)| (w.name.to_owned(), w.key))
                 .collect();
             all
         };

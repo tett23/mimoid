@@ -19,9 +19,9 @@ const PROOF: &str = "\
 import SecretSpec
 import Prog
 open Mimoid
-theorem SecretProof.one : SecretSpec.One Prog.program Prog.Main__one := by
-  intro args _ ⟨v, h⟩; subst h
-  exact ⟨_, .mk rfl rfl .int, rfl⟩
+theorem SecretProof.one (h : P.Has Prog.program) : SecretSpec.One P Prog.Main__one := by
+  intro args _ ⟨v, e⟩; subst e
+  exact ⟨_, .mk (h _ _ rfl) rfl .int, rfl⟩
 ";
 
 #[test]
