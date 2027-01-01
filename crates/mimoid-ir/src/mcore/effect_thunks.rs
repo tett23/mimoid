@@ -3,6 +3,7 @@
 //! Such a thunk becomes a cell and a function. A request calls the function, so the effect analysis
 //! finds the `Perform` at the place of the request and gives it to the clause in force there.
 
+use super::effect_thunk_outside::stop_outside_handlers;
 use super::*;
 
 pub(super) const TAG_ET_TODO: u32 = 0x4554_5444;
@@ -155,7 +156,7 @@ pub(super) fn internal_func(
     }
 }
 
-fn take(e: &mut CoreExpr) -> CoreExpr {
+pub(super) fn take(e: &mut CoreExpr) -> CoreExpr {
     std::mem::replace(e, CoreExpr::UnitLit)
 }
 
@@ -544,6 +545,7 @@ pub(super) fn lower_effect_thunks(
         f.body = rw.expr(take(&mut f.body));
     }
     let dispatchers = std::mem::take(&mut rw.dispatchers);
+    let by_tag: BTreeSet<SymId> = dispatchers.values().copied().collect();
     for (thunks, name) in dispatchers {
         let f = rw.dispatcher(&thunks, name);
         rw.lifted.push(f);
@@ -560,10 +562,14 @@ pub(super) fn lower_effect_thunks(
         ctors.insert(site.ctor, info);
     }
     funcs.extend(lifted);
-    funcs.extend(holder_functions(&mut Build { syms, fresh }));
     for f in funcs.iter_mut() {
         f.body = order_operands(take(&mut f.body), &mut Build { syms, fresh });
     }
+    program.rebuild_func_index();
+    stop_outside_handlers(program, &by_tag, fresh);
+    let syms = &mut program.syms;
+    let holders = holder_functions(&mut Build { syms, fresh });
+    program.funcs.extend(holders);
     program.rebuild_func_index();
     Some(EffectThunks { catches })
 }
@@ -630,10 +636,41 @@ impl Rewrite<'_> {
             };
         }
         let thunks = self.flow.of(&thunk);
-        let thunk = self.expr(thunk);
         if thunks.is_empty() {
-            return CoreExpr::Force(Box::new(thunk));
+            return CoreExpr::Force(Box::new(self.expr(thunk)));
         }
+        let thunk = match thunk {
+            // A request in a branch can know its thunk, and then it needs no constructor.
+            CoreExpr::If {
+                cond,
+                then_br,
+                else_br,
+            } => {
+                return CoreExpr::If {
+                    cond: Box::new(self.expr(*cond)),
+                    then_br: Box::new(self.request(*then_br)),
+                    else_br: Box::new(self.request(*else_br)),
+                };
+            }
+            CoreExpr::Case {
+                scrutinee,
+                alts,
+                default,
+            } => {
+                return CoreExpr::Case {
+                    scrutinee: Box::new(self.expr(*scrutinee)),
+                    alts: alts
+                        .into_iter()
+                        .map(|a| CoreAlt {
+                            body: self.request(a.body),
+                            ..a
+                        })
+                        .collect(),
+                    default: default.map(|d| Box::new(self.request(*d))),
+                };
+            }
+            other => self.expr(other),
+        };
         let name = format!("__et_force_{}", self.dispatchers.len());
         let syms = &mut *self.b.syms;
         let func = *self
@@ -708,10 +745,14 @@ impl Rewrite<'_> {
         let remade = dependents(&others, &names);
         let (again, once): (Vec<_>, Vec<_>) =
             others.into_iter().partition(|b| remade.contains(&b.name));
-        let captures = self.captures(
-            free_vars(thunks.iter().chain(&again).map(|b| &b.value)),
-            &names,
-        );
+        let values = || {
+            let requested = |b: &CoreRecBinding| CoreExpr::Force(Box::new(b.value.clone()));
+            let again = again.iter().map(|b| b.value.clone());
+            thunks.iter().map(requested).chain(again)
+        };
+        let all: Vec<CoreExpr> = values().collect();
+        let held: Vec<CoreExpr> = values().map(|e| self.without_requests(e)).collect();
+        let captures = self.captures(&free_vars(&all), &free_vars(&held), &names);
         let params: Vec<SymId> = cells
             .iter()
             .copied()
@@ -750,16 +791,61 @@ impl Rewrite<'_> {
         }
     }
 
+    /// `e` without the requests that know their thunk. They take its cells and captures, and not
+    /// the thunk itself.
+    fn without_requests(&self, e: CoreExpr) -> CoreExpr {
+        rewrite_bottom_up(e, &mut |e| match e {
+            CoreExpr::Force(thunk) => self.without_known(*thunk),
+            other => other,
+        })
+    }
+
+    fn without_known(&self, thunk: CoreExpr) -> CoreExpr {
+        match thunk {
+            CoreExpr::Var(v) if self.sites.contains_key(&v) => CoreExpr::UnitLit,
+            CoreExpr::If {
+                cond,
+                then_br,
+                else_br,
+            } => CoreExpr::If {
+                cond,
+                then_br: Box::new(self.without_known(*then_br)),
+                else_br: Box::new(self.without_known(*else_br)),
+            },
+            CoreExpr::Case {
+                scrutinee,
+                alts,
+                default,
+            } => CoreExpr::Case {
+                scrutinee,
+                alts: alts
+                    .into_iter()
+                    .map(|a| CoreAlt {
+                        body: self.without_known(a.body),
+                        ..a
+                    })
+                    .collect(),
+                default: default.map(|d| Box::new(self.without_known(*d))),
+            },
+            other => other,
+        }
+    }
+
     /// The local variables that the evaluations of a group take. The request of an outer thunk
     /// takes the cells and the captures of that thunk.
-    fn captures(&self, free: BTreeSet<SymId>, names: &BTreeSet<SymId>) -> BTreeSet<SymId> {
+    fn captures(
+        &self,
+        free: &BTreeSet<SymId>,
+        held: &BTreeSet<SymId>,
+        names: &BTreeSet<SymId>,
+    ) -> BTreeSet<SymId> {
         let outer = free
             .iter()
             .filter(|v| !names.contains(v))
             .filter_map(|v| self.sites.get(v))
             .flat_map(|site| site.params.iter().copied());
         outer
-            .chain(free.iter().copied())
+            .chain(held.iter().copied())
             .filter(|v| !names.contains(v) && !self.top.contains(v))
             .collect()
     }

@@ -840,6 +840,32 @@ fn keyed_operations() -> Vec<Case> {
     ]
 }
 
+/// The requests of `possible_requests` where the operation has a key.
+fn possible_keyed_requests() -> Vec<Case> {
+    let keyed = |key: &str, value| FrontendHandler {
+        effect_match: Some(EffectKeyMatchExpr::Exact(src_key(key))),
+        ..general("Src.get", add(int(1000), resume(int(value))))
+    };
+    let hd = || func("hd", &["l"], uncons(var("l"), "h", "t", force("h")));
+    let seed = || {
+        let get = E::Perform {
+            eff: Some("Src".to_owned()),
+            op: "Src.get".to_owned(),
+            effect_key: Some(src_key("Int")),
+            args: vec![int(1)],
+        };
+        let request = app("hd", vec![list(vec![var("n")])]);
+        lazy("n", get, handle(request, vec![keyed("Int", 50)]))
+    };
+    let plain = || app("hd", vec![list(vec![int(5)])]);
+    let within = |key| add(seed(), handle(plain(), vec![keyed(key, 50)]));
+    vec![
+        case("keyed_outside", vec![hd()], add(seed(), plain()), 1055),
+        case("keyed_other", vec![hd()], within("String"), 1055),
+        case("keyed_same", vec![hd()], within("Int"), 1055),
+    ]
+}
+
 fn call_raw(value: E) -> E {
     E::Case {
         scrutinee: Box::new(var("k")),
@@ -883,6 +909,209 @@ fn adr0472_keyed_operations_keep_the_thunk() {
     check(&keyed_operations());
 }
 
+/// Programs where a value that only could be an effectful thunk is requested. `seed` puts one
+/// into a list, a cell, an array, a closure, and an exception. `plain` uses ordinary values there.
+fn possible_requests() -> Vec<Case> {
+    fn number(name: &str) -> E {
+        E::Force(Box::new(var(name)))
+    }
+    fn apply(f: &str, x: E) -> E {
+        E::Force(Box::new(call(var(f), vec![x])))
+    }
+    let ref_of = |v| {
+        let cell = prim(PrimOp::RefNew, vec![v]);
+        E::Force(Box::new(prim(PrimOp::RefGet, vec![cell])))
+    };
+    let array_of = |v| {
+        let array = prim(PrimOp::ArrayNew, vec![int(2), v]);
+        E::Force(Box::new(prim(PrimOp::ArrayGet, vec![array, int(1)])))
+    };
+    let thrown = |v| catch(app("fail", vec![v]), number("e"));
+    let hd = |v| app("hd", vec![list(vec![v])]);
+    let through_closure = |v| app("with", vec![closure("succ", vec![]), v]);
+    let funcs = || {
+        let walk = add(number("h"), app("sum", vec![var("t")]));
+        let cons = |h, t| E::MakeCon {
+            tag: 1,
+            ctor_name: "Cons".to_owned(),
+            fields: vec![h, t],
+        };
+        let nil = list(vec![]);
+        let mut map = uncons(
+            var("l"),
+            "h",
+            "t",
+            cons(
+                call(var("f"), vec![var("h")]),
+                app("map", vec![var("f"), var("t")]),
+            ),
+        );
+        if let E::Case { default, .. } = &mut map {
+            *default = Some(Box::new(nil.clone()));
+        }
+        let up = cons(var("i"), app("up", vec![add(var("i"), int(-1))]));
+        vec![
+            func("hd", &["l"], uncons(var("l"), "h", "t", number("h"))),
+            func("sum", &["l"], uncons(var("l"), "h", "t", walk)),
+            func("map", &["f", "l"], map),
+            func("up", &["i"], if_(gt(var("i"), 0), up, nil)),
+            func("with", &["f", "v"], apply("f", var("v"))),
+            func("succ", &["v"], add(number("v"), int(1))),
+            func(
+                "fail",
+                &["v"],
+                if_(gt(app("id", vec![int(1)]), 0), throw(var("v")), int(0)),
+            ),
+            func("id", &["v"], var("v")),
+        ]
+    };
+    let seed = |kind: fn(&str, E) -> FrontendHandler, clause: E, rest: E| {
+        let places = [
+            hd(var("n")),
+            ref_of(var("n")),
+            array_of(var("n")),
+            through_closure(var("n")),
+            thrown(var("n")),
+        ];
+        let sum = places.into_iter().fold(rest, add);
+        lazy("n", get(), handle(sum, vec![kind("Src.get", clause)]))
+    };
+    let mapped = |n: i64| {
+        let up = app("up", vec![int(n)]);
+        app("sum", vec![app("map", vec![closure("succ", vec![]), up])])
+    };
+    let plain = || {
+        [
+            app("sum", vec![list(vec![int(5), int(4)])]),
+            ref_of(int(6)),
+            array_of(int(7)),
+            through_closure(int(8)),
+            thrown(int(9)),
+            hd(lazy(
+                "m",
+                app("sum", vec![app("up", vec![int(3)])]),
+                var("m"),
+            )),
+            mapped(3),
+        ]
+        .into_iter()
+        .fold(int(0), add)
+    };
+    let sum_to = |n: i64| app("sum", vec![app("up", vec![int(n)])]);
+    let many = || add(int(1000), resume(int(50)));
+    let other = |body, clause| handle(body, vec![clause]);
+    let asks = || add(plain(), perform("Oth.ask", int(1)));
+    let of = |name, main, expected: i64| case(name, funcs(), main, expected);
+    // The seed gives 251, and 1251 with the general clause. `plain` gives 55.
+    let deep = 100_000;
+    let deep_sum = deep * (deep + 1) / 2;
+    vec![
+        of(
+            "outside_tail",
+            add(seed(tail, int(50), int(0)), plain()),
+            251 + PLAIN,
+        ),
+        of(
+            "outside_general",
+            add(seed(general, many(), int(0)), plain()),
+            1251 + PLAIN,
+        ),
+        of("inside_tail", seed(tail, int(50), plain()), 251 + PLAIN),
+        of(
+            "inside_general",
+            seed(general, many(), plain()),
+            1251 + PLAIN,
+        ),
+        of(
+            "other_handlers",
+            add(
+                seed(general, many(), int(0)),
+                add(
+                    other(asks(), tail("Oth.ask", int(9))),
+                    other(asks(), general("Oth.ask", add(int(100), resume(int(9))))),
+                ),
+            ),
+            1251 + 2 * PLAIN + 118,
+        ),
+        of(
+            "nested_handlers",
+            seed(
+                general,
+                many(),
+                other(asks(), general("Oth.ask", add(int(100), resume(int(9))))),
+            ),
+            1251 + PLAIN + 109,
+        ),
+        of(
+            "deep_outside",
+            add(
+                seed(general, many(), int(0)),
+                add(sum_to(deep), mapped(deep)),
+            ),
+            1251 + 2 * deep_sum + deep,
+        ),
+        of(
+            "deep_inside_tail",
+            seed(tail, int(50), add(sum_to(deep), mapped(deep))),
+            251 + 2 * deep_sum + deep,
+        ),
+        of(
+            "deep_inside_general",
+            seed(general, many(), add(sum_to(deep), mapped(deep))),
+            1251 + 2 * deep_sum + deep,
+        ),
+    ]
+}
+
+/// What `plain` of `possible_requests` gives.
+const PLAIN: i64 = 9 + 6 + 7 + 9 + 9 + 6 + 9;
+
+#[test]
+fn adr0472_a_possible_request_needs_no_handler() {
+    check(&possible_requests());
+    check(&possible_keyed_requests());
+}
+
+/// `n` leaves its handler in a list, and then the program requests it.
+fn escaped(use_it: E) -> Case {
+    let hd = func("hd", &["l"], uncons(var("l"), "h", "t", force("h")));
+    let kept = handle(
+        let_(
+            "u",
+            app("hd", vec![list(vec![int(1)])]),
+            list(vec![var("n")]),
+        ),
+        vec![tail("Src.get", int(50))],
+    );
+    case(
+        "escaped",
+        vec![hd],
+        lazy("n", get(), let_("l", kept, use_it)),
+        "mimoid: runtime error 14: unsupported operation",
+    )
+}
+
+#[test]
+fn adr0472_a_real_request_outside_the_handlers_stops() {
+    check(&[escaped(app("hd", vec![var("l")]))]);
+    let mut unused = escaped(app("hd", vec![list(vec![int(4)])]));
+    unused.expected = "4".to_owned();
+    check(&[unused]);
+}
+
+#[test]
+fn adr0472_a_certain_request_outside_the_handlers_does_not_compile() {
+    let mut c = with_n("certain", force("n"), by_get(tail, int(50)), 1, "");
+    c.main = add(c.main, app("g", vec![int(1)]));
+    for optimize in [true, false] {
+        let out = run(&c, TargetTriple::Wasm32Wasip1, optimize);
+        assert!(
+            out.contains("unhandled algebraic effect operation 'Src.get'"),
+            "{out}"
+        );
+    }
+}
+
 /// `n` gives a function that holds the cell of `n`.
 fn holds_its_cell() -> Case {
     let value = let_("u", get(), closure("own", vec![var("n"), var("u")]));
@@ -916,10 +1145,12 @@ fn adr0472_cells_are_reclaimed() {
         left_by_an_exception(),
         shared_results(),
         keyed_operations(),
+        possible_requests(),
         vec![holds_its_cell()],
     ];
     check(&[holds_its_cell()]);
-    for c in all.iter().flatten().filter(|c| c.expected != CYCLE) {
+    let gives_a_value = |c: &&Case| c.expected != CYCLE && !c.name.starts_with("deep");
+    for c in all.iter().flatten().filter(gives_a_value) {
         for optimize in [true, false] {
             let mut m = ir(c);
             for f in m.funcs.iter_mut().filter(|f| f.name == "main") {
@@ -1000,6 +1231,7 @@ fn adr0472_a1_backends_agree() {
         left_by_an_exception(),
         shared_results(),
         keyed_operations(),
+        possible_requests(),
     ]
     .into_iter()
     .flatten()

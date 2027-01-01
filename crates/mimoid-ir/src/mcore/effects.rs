@@ -1131,11 +1131,15 @@ fn captured_resume_wrappers(handler: &CoreHandler) -> Vec<SymId> {
     });
     wrappers
 }
+/// The operations that leave the body of each function, and the closures it can call.
+struct PerformedOps {
+    fn_syms: SymTable,
+    fn_closure_targets: Vec<BitSet>,
+    sets: EffectSetTable,
+    captured_ops: Vec<BitSet>,
+}
 
-pub(super) fn analyze_program_effects(
-    program: &CoreProgram,
-    forced_bounce: &BTreeSet<String>,
-) -> EffectProgramInfo {
+fn performed_ops(program: &CoreProgram) -> PerformedOps {
     let mut fn_syms = SymTable::with_capacity(program.funcs.len());
     let mut func_ids = Vec::with_capacity(program.funcs.len());
     for f in &program.funcs {
@@ -1237,6 +1241,55 @@ pub(super) fn analyze_program_effects(
             break;
         }
     }
+
+    PerformedOps {
+        fn_syms,
+        fn_closure_targets,
+        sets,
+        captured_ops,
+    }
+}
+
+/// The same operations by name, for the functions of `fn_syms`.
+pub(super) struct Performed {
+    pub(super) fn_syms: SymTable,
+    pub(super) closure_targets: Vec<BitSet>,
+    pub(super) ops: Vec<BTreeSet<String>>,
+}
+
+impl Performed {
+    pub(super) fn of(program: &CoreProgram) -> Self {
+        let performed = performed_ops(program);
+        let sets = &performed.sets;
+        let ops = sets.can_perform.iter().map(|s| sets.bitset_to_names(s));
+        Self {
+            ops: ops.collect(),
+            closure_targets: performed.fn_closure_targets,
+            fn_syms: performed.fn_syms,
+        }
+    }
+}
+
+pub(super) fn analyze_program_effects(
+    program: &CoreProgram,
+    forced_bounce: &BTreeSet<String>,
+) -> EffectProgramInfo {
+    let PerformedOps {
+        fn_syms,
+        fn_closure_targets,
+        mut sets,
+        captured_ops,
+    } = performed_ops(program);
+    let func_ids: Vec<usize> = program
+        .funcs
+        .iter()
+        .map(|f| fn_syms.get(&f.name).expect("interned").as_usize())
+        .collect();
+    let n = fn_syms.len();
+    let n_ops = sets.op_syms.len();
+    let mut closure_ops = BitSet::with_bits(n_ops);
+    let mut next_ops = BitSet::with_bits(n_ops);
+    let mut scratch: Vec<BitSet> = Vec::new();
 
     let mut definite = vec![BitSet::with_bits(n_ops); n];
     let no_closure_ops = BitSet::with_bits(n_ops);
@@ -7471,15 +7524,43 @@ pub(super) fn bind_bounce(
         body: rhs_bounce,
     });
 
+    let captures: Vec<CoreExpr> = caps.into_iter().map(CoreExpr::Var).collect();
     let k_clo = CoreExpr::Closure {
         func: k_fn_sym,
-        captures: caps.into_iter().map(CoreExpr::Var).collect(),
+        captures: captures.clone(),
     };
     let eff_bind = ctx.syms.intern("__eff_bind");
-    CoreExpr::App {
+    let bind = |bounce| CoreExpr::App {
         func: eff_bind,
-        args: vec![lhs_bounce, k_clo],
+        args: vec![bounce, k_clo],
         is_tail: false,
+    };
+    if !ctx.effect_thunks {
+        return bind(lhs_bounce);
+    }
+    // A request that only can perform makes ordinary recursive functions yield. Their recursion
+    // must not hide in a closure, where it would use the stack.
+    let mut b = Build {
+        syms: ctx.syms,
+        fresh,
+    };
+    let [bounce, value] = ["__et_b_", "__et_w_"].map(|prefix| b.fresh(prefix));
+    let next = CoreExpr::App {
+        func: k_fn_sym,
+        args: captures.into_iter().chain([CoreExpr::Var(value)]).collect(),
+        is_tail: false,
+    };
+    let done = b.alt("__EffDone", TAG_EFF_DONE, vec![value], next);
+    let by_state = CoreExpr::Case {
+        scrutinee: Box::new(CoreExpr::Var(bounce)),
+        alts: vec![done],
+        default: Some(Box::new(bind(CoreExpr::Var(bounce)))),
+    };
+    CoreExpr::Let {
+        name: bounce,
+        purity: infer_expr_purity(&lhs_bounce),
+        value: Box::new(lhs_bounce),
+        body: Box::new(by_state),
     }
 }
 

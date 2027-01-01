@@ -1,6 +1,7 @@
 mod analysis;
 mod effect_keys;
 mod effect_thunk_cells;
+mod effect_thunk_outside;
 mod effect_thunks;
 mod effects;
 mod inline;
