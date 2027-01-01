@@ -1,4 +1,5 @@
 //! Root ADR 0472: a thunk that performs an effect is evaluated at the place of the request.
+//! Root ADR 0477: it stops the program only when it performs outside its handlers.
 
 #[path = "support/busy_exe.rs"]
 mod busy_exe;
@@ -905,7 +906,7 @@ fn adr0472_i7_resumptions_share_the_result() {
 }
 
 #[test]
-fn adr0472_keyed_operations_keep_the_thunk() {
+fn adr0472_i2_i3_keyed_operations_keep_the_thunk() {
     check(&keyed_operations());
 }
 
@@ -1103,12 +1104,14 @@ fn adr0472_a_real_request_outside_the_handlers_stops() {
 fn adr0472_a_certain_request_outside_the_handlers_does_not_compile() {
     let mut c = with_n("certain", force("n"), by_get(tail, int(50)), 1, "");
     c.main = add(c.main, app("g", vec![int(1)]));
-    for optimize in [true, false] {
-        let out = run(&c, TargetTriple::Wasm32Wasip1, optimize);
-        assert!(
-            out.contains("unhandled algebraic effect operation 'Src.get'"),
-            "{out}"
-        );
+    for target in targets() {
+        for optimize in [true, false] {
+            let out = run(&c, target, optimize);
+            assert!(
+                out.contains("unhandled algebraic effect operation 'Src.get'"),
+                "{target:?} optimize={optimize}: {out}"
+            );
+        }
     }
 }
 
@@ -1135,7 +1138,7 @@ fn holds_its_cell() -> Case {
 }
 
 #[test]
-fn adr0472_cells_are_reclaimed() {
+fn adr0472_a1_cells_are_reclaimed() {
     if Command::new("node").arg("--version").output().is_err() {
         return;
     }
@@ -1247,4 +1250,108 @@ fn adr0472_a1_backends_agree() {
             c.name
         );
     }
+}
+
+/// `g x = handle (n + 1) with { Src.get a -> body } where { n = perform Src.get 1 }`
+fn emet_clause(name: &'static str, body: E, expected: impl ToString) -> Case {
+    let inner = handle(add(force("n"), int(1)), vec![general("Src.get", body)]);
+    let main = |call| {
+        handle(
+            handle(call, vec![abort("Pick.pick", int(0))]),
+            vec![tail("Src.get", int(55))],
+        )
+    };
+    let mut c = with_n(name, inner, main, 1, expected);
+    c.funcs.extend([
+        func("call", &["f", "a"], call(var("f"), vec![var("a")])),
+        func("add_n", &["n", "y"], add(force("n"), var("y"))),
+        func("same", &["y"], var("y")),
+        func(
+            "map",
+            &["f", "l"],
+            E::Case {
+                scrutinee: Box::new(var("l")),
+                alts: vec![FrontendAlt {
+                    tag: 1,
+                    ctor_name: "Cons".to_owned(),
+                    bindings: vec!["h".to_owned(), "t".to_owned()],
+                    body: E::MakeCon {
+                        tag: 1,
+                        ctor_name: "Cons".to_owned(),
+                        fields: vec![
+                            call(var("f"), vec![var("h")]),
+                            app("map", vec![var("f"), var("t")]),
+                        ],
+                    },
+                }],
+                default: Some(Box::new(list(vec![]))),
+            },
+        ),
+        func(
+            "sum",
+            &["l"],
+            uncons(
+                var("l"),
+                "h",
+                "t",
+                add(var("h"), app("sum", vec![var("t")])),
+            ),
+        ),
+        func("plus", &["a", "b"], add(var("a"), var("b"))),
+    ]);
+    c
+}
+
+/// The clauses of Emet `tests/adr0190.rs`, named after its tests.
+fn emet_adr0190() -> Vec<Case> {
+    let picked = |e| if_(gt(var("x"), 0), e, resume(int(2)));
+    let asked = handle(
+        perform("Ask.ask", int(0)),
+        vec![general("Ask.ask", add(int(1), resume(int(1))))],
+    );
+    let mapped = app(
+        "map",
+        vec![closure("add_n", vec![var("n")]), list(vec![int(1), int(2)])],
+    );
+    let called = app("call", vec![closure("add_n", vec![var("n")]), int(1)]);
+    let i1 = "adr0190_i1_path_without_resume";
+    let i2 = "adr0190_i2_before_a_resume";
+    let captured = "adr0190_i1_i2_captured";
+    vec![
+        emet_clause(i1, picked(add(force("n"), int(0))), 55),
+        emet_clause(i1, picked(add(int(0), force("n"))), 55),
+        emet_clause(i1, picked(if_(gt(force("n"), 0), int(55), int(0))), 55),
+        emet_clause(i1, app("plus", vec![picked(force("n")), int(1)]), 56),
+        emet_clause(i1, app("plus", vec![int(1), picked(force("n"))]), 56),
+        emet_clause(i1, add(picked(force("n")), int(1)), 56),
+        emet_clause(
+            i1,
+            picked(let_("m", force("n"), add(var("m"), force("n")))),
+            110,
+        ),
+        emet_clause(i1, picked(add(force("n"), asked)), 57),
+        emet_clause(i1, picked(app("sum", vec![mapped])), 113),
+        emet_clause(i2, add(force("n"), resume(int(2))), CYCLE),
+        emet_clause(i2, add(int(1), resume(force("n"))), CYCLE),
+        emet_clause(
+            i2,
+            add(if_(gt(force("n"), 0), int(1), int(2)), resume(int(2))),
+            CYCLE,
+        ),
+        emet_clause(
+            captured,
+            picked(app("call", vec![closure("same", vec![]), force("n")])),
+            55,
+        ),
+        emet_clause(
+            captured,
+            if_(gt(var("x"), 0), add(called, resume(int(2))), int(0)),
+            CYCLE,
+        ),
+    ]
+}
+
+#[test]
+fn emet_adr0190_clauses_agree() {
+    check(&emet_adr0190());
 }
