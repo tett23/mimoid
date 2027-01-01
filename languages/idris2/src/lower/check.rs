@@ -3341,11 +3341,17 @@ impl LowerCtx {
                     let norm_exp = normalize_ty(&tc.t, &tc.s.apply(expected));
                     if let Ty::Con(name) = &norm_exp
                         && name != "List"
-                        && let Some((nil, cons, elem_ty)) = self.nullary_list_ctors(tc, name)
+                        && let Some(ctors) = self.nullary_list_ctors(tc, name)
                     {
-                        tc.decided.push((key(node), Decision::ListOf { nil, cons }));
+                        tc.decided.push((
+                            key(node),
+                            Decision::ListOf {
+                                nil: ctors.nil,
+                                cons: ctors.cons,
+                            },
+                        ));
                         for e in le.child_rules("Expr") {
-                            self.tc_pat(tc, e, &elem_ty, env);
+                            self.tc_pat(tc, e, &ctors.elem_ty, env);
                         }
                         return;
                     }
@@ -3469,11 +3475,7 @@ impl LowerCtx {
 
     /// Constructors for a nullary user-defined type that declares `Nil` and `(::)` (so list
     /// literals like `[]` and `[x]` can be checked against it without a `f a` container meta).
-    fn nullary_list_ctors(
-        &self,
-        tc: &mut Tc,
-        name: &str,
-    ) -> Option<((String, u32), (String, u32), Ty)> {
+    fn nullary_list_ctors(&self, tc: &mut Tc, name: &str) -> Option<NullaryListCtors> {
         let data = tc.t.data_defs.get(name)?;
         let nil = data
             .ctors
@@ -3492,7 +3494,7 @@ impl LowerCtx {
             }
             None => Ty::Undetermined,
         };
-        Some((nil, cons, elem_ty))
+        Some(NullaryListCtors { nil, cons, elem_ty })
     }
 
     fn tc_nullary_list(
@@ -3510,15 +3512,20 @@ impl LowerCtx {
         if name == "List" {
             return Ok(false);
         }
-        let Some((nil, cons, elem_ty)) = self.nullary_list_ctors(tc, &name) else {
+        let Some(ctors) = self.nullary_list_ctors(tc, &name) else {
             return Ok(false);
         };
         for entry in list.child_rules("Expr") {
-            let elem_ty = normalize_ty(&tc.t, &tc.s.apply(&elem_ty));
+            let elem_ty = normalize_ty(&tc.t, &tc.s.apply(&ctors.elem_ty));
             self.tc_check(tc, entry, &elem_ty, env)?;
         }
-        tc.decided
-            .push((key(syntax), Decision::ListOf { nil, cons }));
+        tc.decided.push((
+            key(syntax),
+            Decision::ListOf {
+                nil: ctors.nil,
+                cons: ctors.cons,
+            },
+        ));
         Ok(true)
     }
 
@@ -4173,7 +4180,13 @@ impl LowerCtx {
                     lt = tc.forced_at(at[0], lt);
                     rt = tc.forced_at(at[1], rt);
                 }
-                let res = self.op_ty(tc, op_node, op, &lt, &rt, at.map(Some), expected)?;
+                let res = self.op_ty(
+                    tc,
+                    op_node,
+                    op,
+                    [(&lt, Some(at[0])), (&rt, Some(at[1]))],
+                    expected,
+                )?;
                 tc.operands.push((key(op_node), lt, res.clone()));
                 Ok(res)
             }
@@ -4831,9 +4844,7 @@ impl LowerCtx {
                     tc,
                     op,
                     sym,
-                    &l,
-                    &operand,
-                    [None, Some(extent(core(e)))],
+                    [(&l, None), (&operand, Some(extent(core(e))))],
                     None,
                 )?;
                 tc.operands.push((key(op), l.clone(), res.clone()));
@@ -4857,8 +4868,13 @@ impl LowerCtx {
                 if self.is_strict_op(tc, op, &sym) {
                     l = tc.forced(item, l);
                 }
-                let at = [Some(extent(core(item))), None];
-                let res = self.op_ty(tc, op, &sym, &l, &r, at, None)?;
+                let res = self.op_ty(
+                    tc,
+                    op,
+                    &sym,
+                    [(&l, Some(extent(core(item)))), (&r, None)],
+                    None,
+                )?;
                 tc.operands.push((key(op), l, res.clone()));
                 return Ok(Ty::arrow(r, res));
             }
@@ -5250,11 +5266,11 @@ impl LowerCtx {
         tc: &mut Tc,
         op_node: &CstNode,
         op: &str,
-        l: &Ty,
-        r: &Ty,
-        at: [Option<Place>; 2],
+        sides: [(&Ty, Option<Place>); 2],
         expected: Option<&Ty>,
     ) -> Result<Ty, String> {
+        let [(l, l_at), (r, r_at)] = sides;
+        let at = [l_at, r_at];
         let rn = op_node;
         // The operand that a section leaves out has no place.
         let supply = |tc: &mut Tc, i: usize, expected: &Ty, actual: &Ty| match at[i] {
@@ -6269,6 +6285,12 @@ fn match_type_pattern(pat: &Ty, ty: &Ty, binds: &mut BTreeMap<String, Ty>) -> bo
         }
         _ => false,
     }
+}
+
+struct NullaryListCtors {
+    nil: (String, u32),
+    cons: (String, u32),
+    elem_ty: Ty,
 }
 
 fn has_cons_con(ty: &Ty) -> bool {
