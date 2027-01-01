@@ -58,7 +58,7 @@ fn in_range(byte: &FrontendExpr, low: u8, high: u8) -> FrontendExpr {
 }
 
 fn whitespace(byte: &FrontendExpr) -> FrontendExpr {
-    [b' ', b'\t', b'\r', b'\n']
+    (*b" \t\r\n")
         .into_iter()
         .rev()
         .fold(bool_lit(false), |rest, c| {
