@@ -4931,6 +4931,12 @@ impl LowerCtx {
             let value = self.lower_app_expr(e, env, scope)?;
             return Ok(self.lazy_value(value.expr));
         }
+        if ah.has_token("lazy")
+            && let Some(e) = ah.child_rule("KeywordExpr")
+        {
+            let value = self.lower_keyword_expr(e, env, scope)?;
+            return Ok(self.lazy_value(value.expr));
+        }
         // `assert`
         Err(unsupported_expression(ah))
     }
