@@ -377,7 +377,7 @@ mod tests {
     }
 
     #[test]
-    fn adr0471_i5_ways_to_read_more_are_found() {
+    fn adr0474_i4_ways_to_read_more_are_found() {
         for (bad, want) in [
             ("def a := include_str \"a.txt\"", "include_str"),
             ("def a := include_bytes \"a.txt\"", "include_bytes"),

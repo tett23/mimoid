@@ -134,7 +134,7 @@ mod lean_tests {
             write(&dir, module, &text);
             let named = text.lines().filter_map(|l| l.strip_prefix("theorem "));
             let names = named.filter_map(|l| l.split([' ', ':']).next());
-            let tests = names.filter(|n| n.starts_with("adr0471_"));
+            let tests = names.filter(|n| n.starts_with("adr04"));
             theorems.extend(tests.map(|n| format!("{module}.{n}")));
         }
         std::thread::scope(|s| {

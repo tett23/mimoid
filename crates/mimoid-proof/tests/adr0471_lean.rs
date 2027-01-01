@@ -172,7 +172,7 @@ fn adr0471_i1_weaker_statement_is_rejected() {
 
 /// What holds only without other functions is false for the goal, although it holds for `Prog`.
 #[test]
-fn adr0471_i5_statement_about_other_functions_is_rejected() {
+fn adr0474_i2_statement_about_other_functions_is_rejected() {
     let d = dir("lean\tMain__one\tSpec.Alone\tAlone.one\n");
     d.write(
         "Alone.lean",
@@ -343,6 +343,15 @@ fn adr0471_i5_only_what_changed_is_checked_again() {
     // A failure is not in the cache, and the earlier results still are.
     assert!(d.check(&wrong, ProofMode::Changed).is_err());
     assert_eq!(checks(&d, &base), [false, false]);
+}
+
+#[test]
+fn adr0474_i2_unrelated_function_does_not_matter() {
+    let d = dir(ONE);
+    let mut m = program();
+    assert_eq!(checks(&d, &m), [true]);
+    m.funcs[2].body = FrontendExpr::IntLit(7);
+    assert_eq!(checks(&d, &m), [false]);
 }
 
 #[test]

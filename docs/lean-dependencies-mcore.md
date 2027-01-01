@@ -270,7 +270,7 @@ flowchart TB
 | `Computes P f pre post` | 前提 `pre` を満たす全ての引数で、`f` は停止し、`post` を満たす値を返す |
 | `PartiallyComputes P f pre post` | `f` が値を返すなら、その値は `post` を満たす。停止は述べない |
 | `ComputesSeq P calls pre post` | 呼び出しの列が停止し、その結果の列が `post` を満たす |
-| `P.Has Q` | `Q` の全ての関数が、同じ番号で `P` にもある。`mimoid-proof` は、`P.Has Prog.program` を満たす全ての `P` についての命題を検査する |
+| `P.Has Q` | `Q` の全ての関数が、同じ番号で `P` にもある。`mimoid-proof` は、`P.Has Prog.program` を満たす全ての `P` についての命題を検査する（[ADR 0474](adr/0474-prove-statements-for-every-program-containing-the-functions.md)） |
 
 `calls` の一つは、関数と、引数の場所の組である。
 場所 `0, 1, …` は、初めに渡した値と、その後に続く前の呼び出しの結果を、順に指す。
@@ -434,7 +434,7 @@ flowchart TB
 | --- | --- |
 | `tests/Ops.lean` | 境界の入力での演算の値 (I7)、意味なしの式が値を持たないこと (I6)、値が一つであること (I13) |
 | `tests/Folds.lean` | Haskell の `foldr`、`Integer`、`Maybe`、組、条件を使う四つの関数の証明 |
-| `tests/Library.lean` | 知らない条件の場合分け、引数の足りない呼び出し、`assume` の証明 |
+| `tests/Library.lean` | 知らない条件の場合分け、引数の足りない呼び出し、`assume`、書き出したプログラムに無い関数を受け取る `map` の証明 |
 | `tests/Totals.lean` | 定理は無い。[ADR 0471](adr/0471-check-lean-proofs-about-mcore-at-compile-time.md) の六組の入力で、解釈器とモデルの結果が同じことを `#guard` で確かめる |
 
 `Ops`、`Folds`、`Library` は `crates/mimoid-proof/src/formal.rs` が、`Totals` は `languages/haskell/tests/adr0471_lean.rs` が検査する。

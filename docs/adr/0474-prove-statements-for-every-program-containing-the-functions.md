@@ -1,6 +1,6 @@
 # ADR 0474: 証明する命題を、対象の関数を含む全てのプログラムについて述べる
 
-Status: proposed {"depends":["docs/adr/0471-check-lean-proofs-about-mcore-at-compile-time.md"]}
+Status: accepted {"depends":["docs/adr/0471-check-lean-proofs-about-mcore-at-compile-time.md"]}
 
 ## 文脈
 

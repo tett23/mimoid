@@ -597,7 +597,7 @@ mod tests {
 
     /// A statement can name the number of a function.
     #[test]
-    fn adr0471_i5_numbers_of_the_functions_change_the_key() {
+    fn adr0474_i3_numbers_of_the_functions_change_the_key() {
         let dir = std::env::temp_dir().join(format!("mimoid-proof-number-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("S.lean"), "").unwrap();

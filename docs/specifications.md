@@ -3415,7 +3415,7 @@ macOS と Linux のアーカイブの `licenses/` には、libpeghs と peg-runt
 4. 書き出した宣言で、`Check.c<i>` の型が `Goal.g<i>` そのものであること、`Goal.g<i>` から届く宣言が 1 と同じであること、公理が `propext`、`Classical.choice`、`Quot.sound` だけであることを調べる。
 5. 書き出した宣言を `con-leche` に渡し、全て受理されることを確かめる。
 
-`Goal.g<i>` は、書き出した関数を含む全てのプログラムについての命題で、次の形をしている。
+`Goal.g<i>` は、書き出した関数を含む全てのプログラムについての命題で、次の形をしている（[ADR 0474](adr/0474-prove-statements-for-every-program-containing-the-functions.md)）。
 
 ```text
 ∀ P : Mimoid.Program, P.Has Prog.program → <命題> P Prog.<関数> …
