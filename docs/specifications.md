@@ -3452,6 +3452,8 @@ Lean は、`MIMOID_LEAN_BIN` のディレクトリ、`elan` が置いた場所�
 - GHC と mimoid の意味の違い。
 
 `PartiallyComputes` の命題は停止を述べないので、合格の報告にそのことを書く。
+文字を Lean の `Char` で表す命題（`IsChar`）は、Haskell の `Char` にあるサロゲート（U+D800 から U+DFFF）を含まない。
+`shortKagi` の命題もこれに当たり、サロゲートを含む文字の列については何も述べない。
 
 ### `mimoid-proof`
 
@@ -3459,7 +3461,9 @@ Lean は、`MIMOID_LEAN_BIN` のディレクトリ、`elan` が置いた場所�
 Lean を動かす試験は `cargo test` に入れず、`scripts/ci/check-mcore-proofs.sh` が CI の `formal` ジョブで動かす。
 このスクリプトは `formal/mcore/` も検査し、次のことを確かめる。
 
+- 意味の定義と付属の補題に、`sorry` や `axiom` などの禁止した語が無い。主な定理は `con-leche` に受理され、許した公理だけを使う。禁止した語の検査は `cargo test -p mimoid-proof` でも動く。
 - `formal/mcore/examples/` の `proofs.tsv` が、`mimoid-hs` でコンパイルした `Totals.hs` で合格する。足し算を引き算に変えると失敗する。
+- golem の関数 `shortKagi` についての証明が、`formal/mcore/examples/golem/` に写した `NestedKagi.hs` を使うプログラムで合格する。同じ検査の 2 回目は控えを使い、かぎ括弧の対を変えると失敗して出力を残さない。20 個の入力で、解釈器と、最適化ありとなしの生成物が同じ値を出す。
 - Koka の `int` の関数についての証明が、`mimoid-koka` で合格する。
 - `Int` と `Integer` を混ぜて自動で作った関数と、リストをたどる関数で、解釈器 `callN` が値を返す入力では、最適化ありとなしの生成物が同じ値を出す。意味の無い式に当たった入力は数えて表示し、1 割を超えれば失敗とする。
 

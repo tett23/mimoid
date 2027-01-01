@@ -1,11 +1,11 @@
 # Lean の公理と定理の依存関係 (mCore の意味の定義)
 
-- 調べたコミット: `2494a7ffab967fcb23efa5e2022786df65b972e9`
+- 調べたコミット: `4bc3120097219c5bbbac078fdb52a18e18cba26d`
 - Lean のバージョン: `Lean (version 4.36.0, arm64-apple-darwin24.6.0, commit 611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9, Release)`
 - 範囲: `formal/mcore/` ([ADR 0471](adr/0471-check-lean-proofs-about-mcore-at-compile-time.md) の段階 1)
 - 更新した日付: 2027-01-01
 
-`formal/mcore/check.sh` に `Prog.lean` の場所を渡すと、この文書の範囲の全てのファイルを検査する。
+`scripts/ci/check-mcore-proofs.sh` が、この文書の範囲の全てのファイルを検査する。
 `sorry` と独自の公理は無い。
 定理と、依存の情報を持つ型クラスのインスタンスは、合わせて 183 個ある。
 
@@ -340,7 +340,7 @@ flowchart TB
 
 目的は、ADR 0471 の試作の定理を、新しい名前で書き直した例である。
 命題は `examples/TotalsSpec.lean` に、プログラムは `examples/Totals.hs` にある。
-`scripts/ci/check-mcore-proofs.sh` が、`mimoid-hs` と `mimoid-proof` でこのプログラムを `Prog.lean` に書き出し、`check.sh` に渡す。
+`languages/haskell/tests/adr0471_lean.rs` が、`mimoid-hs --proofs` でこのプログラムをビルドしながら検査する。
 
 | 名前 | 内容 | 使われる先 | 行 |
 | --- | --- | --- | --- |
@@ -376,7 +376,14 @@ flowchart TB
 ## examples/golem/NestedKagiProof
 
 目的は、golem の実際の関数 `Golem.Layout.NestedKagi.shortKagi` についての証明である (ADR 0471 の A7)。
-命題は `examples/golem/NestedKagiSpec.lean` に、`shortKagi` から到達する 191 個の関数は `examples/golem/Prog.lean` にある。
+命題は `examples/golem/NestedKagiSpec.lean` に、golem から写した `NestedKagi.hs` は `examples/golem/Golem/Layout/` にある。
+`languages/haskell/tests/adr0471_lean.rs` が、`shortKagi` を使うプログラムをビルドしながら検査する。
+`shortKagi` から到達する関数は 190 個である。
+
+`shortKagi` は引数の無い形で定義されている。
+そのため命題は、`shortKagi` が停止して関数を返し、その関数が全ての有限の文字の列で停止することを述べる。
+`mimoid-hs` は、`NestedKagi.hs` だけをコンパイルすると、引数を一つ取る入口をこの関数に足す。
+命題と証明は、ほかのモジュールから使うプログラムでの形についてのものである。
 
 定理は、`P.Has program` を満たす全ての `P` について述べる。
 入力のリストの、遅延した部分が `program` に無い関数を呼んでも、定理は成り立つ。
@@ -384,19 +391,16 @@ flowchart TB
 文字は Lean の `Char` で表す。
 Haskell の `Char` にあるサロゲートのコードポイントは、Lean の `Char` に無いので、命題の範囲に入らない。
 
-`Prog.lean` の印は仮のものである。
-`BigIntLit` の絡む演算を `exact`、ほかを `wrap64` とした。
-
 | 名前 | 内容 | 使われる先 | 行 |
 | --- | --- | --- | --- |
-| `traverse_ok` | リストの `traverse` は、状態を渡す動作の列を、`mapAccumL` と同じ一つの動作にする | `mapAccumL_ok` | 12 |
-| `mapAccumL_ok` | プログラムの `mapAccumL` は `IsMapAccumL` を満たす | `shortKagi_ok` | 44 |
-| `mapAccumL_step` | モデルは、一文字の規則の `mapAccumL` である | `shortKagi_ok` | 61 |
-| `compare_ne` | 違う文字の比較は偽になる | `shortKagi_ok` | 67 |
-| `shortKagi_ok` | `ShortKagi` の証明。`shortKagi` は停止し、モデルと同じ列を返す | `onlyKagi_ok` | 75 |
-| `short_is_kagi` | モデルの性質。一文字の規則で short になるのは、かぎ括弧だけである | `shortFrom_only_kagi` | 139 |
-| `shortFrom_only_kagi` | モデルの性質。長さは入力と同じで、short になるのはかぎ括弧だけである | `onlyKagi_ok` | 150 |
-| `onlyKagi_ok` | `OnlyKagi` の証明 | (結論) | 160 |
+| `traverse_ok` | リストの `traverse` は、状態を渡す動作の列を、`mapAccumL` と同じ一つの動作にする | `mapAccumL_ok` | 16 |
+| `mapAccumL_ok` | プログラムの `mapAccumL` は `IsMapAccumL` を満たす | `shortKagi_ok` | 47 |
+| `mapAccumL_step` | モデルは、一文字の規則の `mapAccumL` である | `shortKagi_ok` | 65 |
+| `compare_ne` | 違う文字の比較は偽になる | `shortKagi_ok` | 71 |
+| `shortKagi_ok` | `ShortKagi` の証明。`shortKagi` は停止し、モデルと同じ列を返す | `onlyKagi_ok` | 78 |
+| `short_is_kagi` | モデルの性質。一文字の規則で short になるのは、かぎ括弧だけである | `shortFrom_only_kagi` | 141 |
+| `shortFrom_only_kagi` | モデルの性質。長さは入力と同じで、short になるのはかぎ括弧だけである | `onlyKagi_ok` | 152 |
+| `onlyKagi_ok` | `OnlyKagi` の証明 | (結論) | 162 |
 
 ```mermaid
 flowchart TB
@@ -433,7 +437,8 @@ flowchart TB
 | `tests/Library.lean` | 知らない条件の場合分け、引数の足りない呼び出し、`assume` の証明 |
 | `tests/Totals.lean` | 定理は無い。ADR 0471 の六組の入力で、解釈器とモデルの結果が同じことを `#guard` で確かめる |
 
-`check.sh` は、`solve` の足し算を引き算に変えたプログラムで、`TotalsProof.lean` が通らないことも確かめる。
+`Ops`、`Folds`、`Library` は `crates/mimoid-proof/src/formal.rs` が、`Totals` は `languages/haskell/tests/adr0471_lean.rs` が検査する。
+後者は、`solve` の足し算を引き算に変えたプログラムと、`shortKagi` の括弧の対を変えたプログラムで、証明が通らないことも確かめる。
 
 ## `sorry` の位置と感染
 
@@ -444,4 +449,4 @@ flowchart TB
 
 - 機械に合わせた別の命令の選び方 (定数との足し算、比較と分岐の組、SIMD) は読んでいない。
 - 正確な整数のライブラリの関数と、null の文字列の出どころは読んでいない。
-- 解釈器と生成物の結果の比較 (I15) は、この範囲に含まない。
+- サロゲートの文字を含む入力での `shortKagi` は、命題の範囲に入らない。
