@@ -1068,7 +1068,7 @@ fn possible_requests() -> Vec<Case> {
 const PLAIN: i64 = 9 + 6 + 7 + 9 + 9 + 6 + 9;
 
 #[test]
-fn adr0472_a_possible_request_needs_no_handler() {
+fn adr0477_i1_i5_a_possible_request_needs_no_handler() {
     check(&possible_requests());
     check(&possible_keyed_requests());
 }
@@ -1093,7 +1093,7 @@ fn escaped(use_it: E) -> Case {
 }
 
 #[test]
-fn adr0472_a_real_request_outside_the_handlers_stops() {
+fn adr0477_i2_a_real_request_outside_the_handlers_stops() {
     check(&[escaped(app("hd", vec![var("l")]))]);
     let mut unused = escaped(app("hd", vec![list(vec![int(4)])]));
     unused.expected = "4".to_owned();
@@ -1101,7 +1101,7 @@ fn adr0472_a_real_request_outside_the_handlers_stops() {
 }
 
 #[test]
-fn adr0472_a_certain_request_outside_the_handlers_does_not_compile() {
+fn adr0477_i3_a_certain_request_outside_the_handlers_does_not_compile() {
     let mut c = with_n("certain", force("n"), by_get(tail, int(50)), 1, "");
     c.main = add(c.main, app("g", vec![int(1)]));
     for target in targets() {
