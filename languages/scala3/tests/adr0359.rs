@@ -14,10 +14,14 @@ fn adr0359_i1_a1_overloads_keep_symbols() {
   println(f.unapply("a"))
   println(f.unapply(1))
 }"#;
-    let modules = compile_program(&FRONTEND, &[
-        (Path::new("Main.scala"), main),
-        (Path::new("Overloaded.scala"), library),
-    ]).expect("compile");
+    let modules = compile_program(
+        &FRONTEND,
+        &[
+            (Path::new("Main.scala"), main),
+            (Path::new("Overloaded.scala"), library),
+        ],
+    )
+    .expect("compile");
     assert_e2e_without_and_with_optimization(&modules, "true\nfalse\n");
 }
 
@@ -32,7 +36,8 @@ fn adr0359_i3_a2_delegates_in_order() {
   println(new Aux("outer").number)
 }
 "#;
-    let modules = compile_program(&FRONTEND, &[(Path::new("Main.scala"), source)]).expect("compile");
+    let modules =
+        compile_program(&FRONTEND, &[(Path::new("Main.scala"), source)]).expect("compile");
     assert_e2e_without_and_with_optimization(&modules, "37\nouter\n37\n37\n");
 }
 

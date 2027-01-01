@@ -283,7 +283,11 @@ impl LowerCtx {
         let Some(owner) = ancestors.iter().find(declares) else {
             return plain;
         };
-        let names = self.needed_types(&format!("{owner}__{name}")).to_vec();
+        let owner_sym = self
+            .class_metas
+            .get(owner)
+            .map_or(owner.as_str(), |m| m.symbol.as_str());
+        let names = self.needed_types(&format!("{owner_sym}__{name}")).to_vec();
         if names.is_empty() {
             return plain;
         }
@@ -299,7 +303,13 @@ impl LowerCtx {
         symbol: &str,
     ) -> Option<(u32, FrontendExpr)> {
         let count = (ancestors.iter())
-            .map(|c| self.needed_types(&format!("{c}__{}", method.name)).len())
+            .map(|c| {
+                let sym = self
+                    .class_metas
+                    .get(c)
+                    .map_or(c.as_str(), |m| m.symbol.as_str());
+                self.needed_types(&format!("{sym}__{}", method.name)).len()
+            })
             .find(|count| *count > 0)?;
         let key = vt_key_method(&typed(&method.name));
         if self.needed_types(symbol).len() == count {

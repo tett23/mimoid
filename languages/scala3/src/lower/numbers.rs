@@ -6,8 +6,8 @@ use crate::typeck::infer::{BIG_INT, is_integral, promoted};
 use mimoid::frontend_ir::{FrontendExpr, PrimOp};
 use mimoid_lang_common::exact;
 use mimoid_lang_common::ir::{and, app, float_lit, if_else, int, let_in, prim, var, while_loop};
-use mimoid_lang_common::peghs::CstNode;
 use mimoid_lang_common::names::{ModulePath, qualified_symbol};
+use mimoid_lang_common::peghs::CstNode;
 use mimoid_lang_common::read_number::low_word;
 use mimoid_lang_common::types::Ty;
 use mimoid_lang_common::width;
@@ -246,7 +246,10 @@ impl LowerCtx {
             || (array(&dst_ty) && src_ty == null)
             || (src_ty == null && dst_ty == null);
         if !supported {
-            return Err(super::unsupported_jdk_symbol(node, "java.lang.System.arraycopy"));
+            return Err(super::unsupported_jdk_symbol(
+                node,
+                "java.lang.System.arraycopy",
+            ));
         }
         let [a, from, b, to, n] =
             ["_src", "_from", "_dst", "_to", "_count"].map(|name| self.fresh.fresh(name));

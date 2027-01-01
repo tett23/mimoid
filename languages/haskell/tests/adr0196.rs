@@ -606,13 +606,13 @@ missing bytes: does not exist missing
     }
     assert_output("linked with C", &run, 0, &expected, b"");
 
-    // wasm32-wasip1 has no files.
+    // wasm32-wasip1 has no `.` preopen here and no write modes (ADR 0382).
     let src = format!(
         "{}  report \"open\" (openAndClose ReadMode \"a.txt\")\n  report \"write\" (writeFile \"a.txt\" \"\")\n",
         include_str!("adr0196/files_header.hs")
     );
     let run = run_wasi(&compile(&src), b"");
-    let expected = "open: unsupported operation a.txt\nwrite: unsupported operation a.txt\n";
+    let expected = "open: permission denied a.txt\nwrite: unsupported operation a.txt\n";
     assert_output("wasm32-wasip1", &run, 0, expected, b"");
 }
 

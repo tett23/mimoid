@@ -690,6 +690,7 @@ fn adr0098_i4_impure_or_small_int_loops_are_not_vectorized() {
                 FrontendExpr::Perform {
                     eff: Some("Eff".to_owned()),
                     op: "tick".to_owned(),
+                    effect_key: None,
                     args: vec![var("i")],
                 },
                 app_tail(

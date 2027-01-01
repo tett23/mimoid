@@ -43,8 +43,12 @@ printfn "%d" x.Value
 "#;
     let modules = compile_program(
         &FRONTEND,
-        &[(Path::new("Main.fs"), main), (Path::new("Interfaces.fs"), library)],
-    ).expect("compile");
+        &[
+            (Path::new("Main.fs"), main),
+            (Path::new("Interfaces.fs"), library),
+        ],
+    )
+    .expect("compile");
     assert_e2e_without_and_with_optimization(&modules, "5\n");
 }
 

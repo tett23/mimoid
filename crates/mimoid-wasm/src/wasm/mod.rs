@@ -1221,7 +1221,7 @@ fn emit_wasm_with_flavor(
         .wasi_imports()
         .into_iter()
         .map(|(name, params)| {
-            let ty = intern_type(&mut types, vec![VALTYPE_I32; params], vec![VALTYPE_I32]);
+            let ty = intern_type(&mut types, params.to_vec(), vec![VALTYPE_I32]);
             (name, ty)
         })
         .collect();

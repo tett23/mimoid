@@ -1071,6 +1071,24 @@ struct CafCandidate {
     source_name: String,
 }
 
+fn collect_effect_arg_refs(
+    arg: &mimoid::frontend_ir::EffectKeyArgExpr<E>,
+    out: &mut BTreeSet<String>,
+) {
+    use mimoid::frontend_ir::EffectKeyArgExpr;
+    match arg {
+        EffectKeyArgExpr::Type { args, .. } | EffectKeyArgExpr::Tuple(args) => {
+            for child in args {
+                collect_effect_arg_refs(child, out);
+            }
+        }
+        EffectKeyArgExpr::FromValue { value, .. } | EffectKeyArgExpr::RuntimeWitness(value) => {
+            collect_expr_refs(value, out);
+        }
+        EffectKeyArgExpr::Literal(_) | EffectKeyArgExpr::EvidenceParam(_) => {}
+    }
+}
+
 fn collect_expr_refs(expr: &E, out: &mut BTreeSet<String>) {
     match expr {
         E::App { func, args, .. } => {
@@ -1140,9 +1158,21 @@ fn collect_expr_refs(expr: &E, out: &mut BTreeSet<String>) {
                 collect_expr_refs(a, out);
             }
         }
-        E::HostCall { args, .. } | E::Perform { args, .. } => {
+        E::HostCall { args, .. } => {
             for a in args {
                 collect_expr_refs(a, out);
+            }
+        }
+        E::Perform {
+            args, effect_key, ..
+        } => {
+            for a in args {
+                collect_expr_refs(a, out);
+            }
+            if let Some(key) = effect_key {
+                for arg in &key.args {
+                    collect_effect_arg_refs(arg, out);
+                }
             }
         }
         E::Handle {
@@ -1152,6 +1182,11 @@ fn collect_expr_refs(expr: &E, out: &mut BTreeSet<String>) {
         } => {
             collect_expr_refs(body, out);
             for h in handlers {
+                if let Some(mimoid::frontend_ir::EffectKeyMatchExpr::Exact(key)) = &h.effect_match {
+                    for arg in &key.args {
+                        collect_effect_arg_refs(arg, out);
+                    }
+                }
                 collect_expr_refs(&h.body, out);
             }
             if let Some((_, r)) = ret {
@@ -1187,6 +1222,7 @@ fn collect_expr_refs(expr: &E, out: &mut BTreeSet<String>) {
         | E::FloatLit(_)
         | E::UnitLit
         | E::Erased => {}
+        E::MakeEffectWitness { arg } => collect_effect_arg_refs(arg, out),
     }
 }
 

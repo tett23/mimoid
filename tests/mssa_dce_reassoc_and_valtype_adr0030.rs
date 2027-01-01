@@ -319,6 +319,7 @@ fn adr0030_i1_dce_and_invariant_block_arg_removal_preserve_side_effects() {
                     FrontendExpr::Perform {
                         eff: Some("Trace".to_owned()),
                         op: "ping".to_owned(),
+                        effect_key: None,
                         args: vec![var("n")],
                     },
                     let_in(

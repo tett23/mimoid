@@ -83,6 +83,7 @@ fn expr_calls_any(expr: &FrontendExpr, substrs: &[&str]) -> bool {
         | FrontendExpr::BigIntLit { .. }
         | FrontendExpr::FloatLit(_)
         | FrontendExpr::UnitLit
+        | FrontendExpr::MakeEffectWitness { .. }
         | FrontendExpr::Erased => false,
     }
 }

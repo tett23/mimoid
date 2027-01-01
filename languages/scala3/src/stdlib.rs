@@ -270,7 +270,8 @@ fn collect_expr_refs(e: &FrontendExpr, fn_refs: &mut Vec<String>, ctor_refs: &mu
             | FrontendExpr::BigIntLit { .. }
             | FrontendExpr::FloatLit(_)
             | FrontendExpr::UnitLit
-            | FrontendExpr::Erased => {}
+            | FrontendExpr::MakeEffectWitness { .. } => {}
+            FrontendExpr::Erased => {}
             FrontendExpr::Let { value, body, .. } => {
                 stack.push(value);
                 stack.push(body);

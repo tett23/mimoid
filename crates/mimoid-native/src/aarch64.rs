@@ -29,7 +29,7 @@ use super::{
     DATA_OFF_RUN_STACK_BASE, DATA_OFF_RUN_STACK_KEY, DATA_OFF_RUN_STACK_KEY_STATE,
     RUN_STACK_BODY_SUFFIX, RUN_STACK_ENTRY_SYM, RUN_STACK_MT_IMPORTS, RunStackPlan,
 };
-use super::{THREAD_STATE_WORDS, initial_depth};
+use super::{THREAD_STATE_WORDS, initial_depth, swap_thread_state_sym, thread_state_words};
 use mimoid_ir::RUN_STACK_GUARD_BYTES;
 use mimoid_ir::builtins::ValType;
 use mimoid_ir::cycle_rt::{
@@ -749,7 +749,12 @@ pub fn emit_aarch64_program_with_options(
     as_exe: bool,
 ) -> Result<NativeObject, LowerError> {
     let fn_lookup = NativeFuncLookup::from_program(program);
-    let mut rodata = RodataPool::collect(program, &fn_lookup, opts.counts_mutable_cells());
+    let mut rodata = RodataPool::collect(
+        program,
+        &fn_lookup,
+        opts.counts_mutable_cells(),
+        opts.safepoints,
+    );
     let mut asm = ArmAsm::default();
     let mut symbols = Vec::new();
     let is_library = opts.emit.is_library();
@@ -846,6 +851,7 @@ pub fn emit_aarch64_program_with_options(
         &fn_lookup.adapter_funcs,
         rodata.bounce_slot.map(|(at, _)| at),
         rodata.thunk_wait,
+        rodata.safepoint_state,
         &user_sym,
     )?;
 
@@ -1101,6 +1107,7 @@ fn emit_rt_helpers<F>(
     _adapter_funcs: &[&SsaFunc],
     bounce_slot: Option<usize>,
     thunk_wait: Option<usize>,
+    safepoint_state: Option<usize>,
     user_sym: &F,
 ) -> Result<(), LowerError>
 where
@@ -3064,8 +3071,8 @@ where
         asm.adrp_add(T0, RelocTarget::Data(slot));
         asm.str_base(0, T0, 0);
         asm.ret();
-        push_rt(symbols, "__mimoid_swap_thread_state", asm.pos());
-        emit_swap_thread_state_arm(asm, initial_depth(opts));
+        push_rt(symbols, swap_thread_state_sym(safepoint_state), asm.pos());
+        emit_swap_thread_state_arm(asm, initial_depth(opts), safepoint_state);
     }
 
     if is_library || metering_active {
@@ -5307,29 +5314,45 @@ fn emit_thunk_wait_arm(asm: &mut ArmAsm, slot: usize, cell_reg: u8, retry: usize
     asm.ldp_fp_lr_post();
 }
 
-/// `__mimoid_swap_thread_state(save: x0, load: x1)`: keeps the words of this thread at `save`,
-/// unless it is null, and takes those at `load`, or those of a new thread if it is null
-/// (ADR 0216).
-fn emit_swap_thread_state_arm(asm: &mut ArmAsm, depth: u64) {
+/// `__mimoid_swap_thread_state(save: x0, load: x1)` (or `_15` with safepoints): keeps the words
+/// of this thread at `save`, unless it is null, and takes those at `load`, or those of a new
+/// thread if it is null (ADR 0216, 0459).
+fn emit_swap_thread_state_arm(asm: &mut ArmAsm, depth: u64, safepoint_state: Option<usize>) {
     let load = asm.new_label();
     let fresh = asm.new_label();
     asm.adrp_add(T0, RelocTarget::Data(0));
+    if let Some(base) = safepoint_state {
+        asm.adrp_add(T2, RelocTarget::Data(base));
+    }
+    let words = thread_state_words(safepoint_state);
     asm.cbz_label(0, load);
-    for (i, &off) in THREAD_STATE_WORDS.iter().enumerate() {
-        asm.ldr_base(T1, T0, off);
+    for (i, &off) in words.iter().enumerate() {
+        let (base_reg, field_off) = match safepoint_state {
+            Some(base) if i >= THREAD_STATE_WORDS.len() => (T2, off - base),
+            _ => (T0, off),
+        };
+        asm.ldr_base(T1, base_reg, field_off);
         asm.str_base(T1, 0, i * 8);
     }
     asm.bind(load);
     asm.cbz_label(1, fresh);
-    for (i, &off) in THREAD_STATE_WORDS.iter().enumerate() {
+    for (i, &off) in words.iter().enumerate() {
+        let (base_reg, field_off) = match safepoint_state {
+            Some(base) if i >= THREAD_STATE_WORDS.len() => (T2, off - base),
+            _ => (T0, off),
+        };
         asm.ldr_base(T1, 1, i * 8);
-        asm.str_base(T1, T0, off);
+        asm.str_base(T1, base_reg, field_off);
     }
     asm.ret();
     asm.bind(fresh);
     asm.mov_imm64(T1, 0);
-    for off in THREAD_STATE_WORDS {
-        asm.str_base(T1, T0, off);
+    for (i, &off) in words.iter().enumerate() {
+        let (base_reg, field_off) = match safepoint_state {
+            Some(base) if i >= THREAD_STATE_WORDS.len() => (T2, off - base),
+            _ => (T0, off),
+        };
+        asm.str_base(T1, base_reg, field_off);
     }
     asm.mov_imm64(T1, depth);
     asm.str_base(T1, T0, DATA_OFF_DEPTH);
