@@ -72,6 +72,23 @@ actual_formal_tc=$(printf 'lean-toolchain\n' | sh "$ci_dir/needs-build.sh" --for
 assert_eq "ADR 0151: --formal true on lean-toolchain change" "true" "$actual_formal_tc"
 actual_formal_no=$(printf 'docs/roadmap.md\n' | sh "$ci_dir/needs-build.sh" --formal)
 assert_eq "ADR 0151: --formal false on docs change" "false" "$actual_formal_no"
+for path in crates/mimoid-proof/src/lib.rs formal/mcore/Mimoid/Eval.lean crates/mimoid-ir/src/frontend_ir.rs \
+  crates/mimoid-ir/src/expr.rs crates/mimoid-ir/src/mcore/ir.rs languages/common/src/cli.rs \
+  languages/common/tests/adr0471_lean.rs scripts/ci/check-mcore-proofs.sh; do
+  actual_formal_0471=$(printf '%s\n' "$path" | sh "$ci_dir/needs-build.sh" --formal)
+  assert_eq "ADR 0471: --formal true on $path" "true" "$actual_formal_0471"
+done
+for path in crates/mimoid-ir/src/mcore/inline.rs crates/mimoid-native/src/lib.rs languages/haskell/src/lib.rs; do
+  actual_formal_0471=$(printf '%s\n' "$path" | sh "$ci_dir/needs-build.sh" --formal)
+  assert_eq "ADR 0471: --formal false on $path" "false" "$actual_formal_0471"
+done
+# mimoid-proof embeds these files.
+check_needs_build "ADR 0471: formal/mcore returns build=true" "true" "formal/mcore/Mimoid/Eval.lean
+"
+check_needs_build "ADR 0471: crates/mimoid-proof returns build=true" "true" "crates/mimoid-proof/src/lib.rs
+"
+actual_languages_0471=$(printf 'formal/mcore/Mimoid/Eval.lean\n' | sh "$ci_dir/needs-build.sh" --languages)
+assert_eq "ADR 0471: --languages has common on formal/mcore" '["common"]' "$actual_languages_0471"
 
 # I3 / I4: changed-paths.sh in temporary git repo with non-ASCII path and rename
 tmp=$(mktemp -d)

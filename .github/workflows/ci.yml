@@ -292,6 +292,15 @@ jobs:
           "$HOME/.elan/bin/elan" toolchain install "$(cat lean-toolchain)"
       - name: Verify Lean 4 proofs and zero sorry/admit/sorryAx
         run: sh scripts/ci/check-formal.sh
+      - name: Install Lean v4.36.0 and Rust for the proofs about mCore
+        run: |
+          "$HOME/.elan/bin/elan" toolchain install leanprover/lean4:v4.36.0
+          rustup toolchain install stable --profile minimal
+      - name: Check proofs about mCore (root ADR 0471)
+        env:
+          RUSTUP_TOOLCHAIN: stable
+          CARGO_INCREMENTAL: '0'
+        run: sh scripts/ci/check-mcore-proofs.sh
 
   languages:
     needs: changes

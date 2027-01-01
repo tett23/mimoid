@@ -1,0 +1,19 @@
+[package]
+name = "mimoid-proof"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Checks Lean proofs about mCore functions at compile time (root ADR 0471)"
+build = "build.rs"
+
+[features]
+# The tests that run Lean v4.36.0, which scripts/ci/check-mcore-proofs.sh turns on.
+lean-tests = []
+
+[dependencies]
+mimoid-ir = { path = "../mimoid-ir" }
+
+[[test]]
+name = "adr0471_lean"
+required-features = ["lean-tests"]

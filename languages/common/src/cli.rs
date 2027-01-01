@@ -8,11 +8,14 @@ use mimoid::{
     CompileOptions, EmitKind, HostDispatchMode, RtHostEffects, TargetTriple, WasmStackMode,
     compile_frontend_core, link_frontend_modules,
 };
+use mimoid_proof::{ProofList, ProofMode, check_proofs};
+use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, exit};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread::JoinHandle;
 
 /// Numbers the link directories of one process, so that parallel links never share one.
 static LINK_SEQ: AtomicUsize = AtomicUsize::new(0);
@@ -79,7 +82,9 @@ pub fn compile_to_host_native_exe_with_options(
     base: &CompileOptions,
     out_path: &Path,
 ) -> Result<(), String> {
-    link_with_c(module, base, &CLink::default(), CArtifact::Exe, out_path)
+    let c = CLink::default();
+    let proofs = ProofCheck::none();
+    link_with_c(module, base, &c, CArtifact::Exe, out_path, &proofs)
 }
 
 /// The function of `handles.c` that carries out the host effect `op` (ADR 0196).
@@ -185,6 +190,37 @@ pub fn remove_system_effects(module: &mut FrontendCoreModule, keep_delay: bool) 
     module.host_effects.retain(|h| constant(&h.op).is_none());
 }
 
+/// The check of the proofs about a program, which runs while the program is compiled (root ADR
+/// 0471).
+struct ProofCheck(Cell<Option<JoinHandle<Result<String, String>>>>);
+
+impl ProofCheck {
+    fn none() -> Self {
+        Self(Cell::new(None))
+    }
+
+    fn start(module: Arc<FrontendCoreModule>, list: ProofList, mode: ProofMode) -> Self {
+        let check = move || match check_proofs(&module, &list, mode) {
+            Ok(table) => Ok(table.report()),
+            Err(e) => Err(format!("proof check failed:\n{e}")),
+        };
+        Self(Cell::new(Some(std::thread::spawn(check))))
+    }
+
+    /// Waits for the check and shows its result. Call this before the output is written: a
+    /// program whose proofs fail has none.
+    fn finish(&self) -> Result<(), String> {
+        let Some(check) = self.0.take() else {
+            return Ok(());
+        };
+        let report = check
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
+        eprintln!("{report}");
+        Ok(())
+    }
+}
+
 /// What [`link_with_c`] makes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CArtifact {
@@ -213,13 +249,14 @@ fn executable_module(module: &FrontendCoreModule, c: &CLink) -> Result<FrontendC
 }
 
 /// Compiles `module`, the C that carries out its host effects, and the C of `c`, and links
-/// them with the C compiler.
+/// them with the C compiler after `proofs`.
 fn link_with_c(
     module: &FrontendCoreModule,
     base: &CompileOptions,
     c: &CLink,
     artifact: CArtifact,
     out_path: &Path,
+    proofs: &ProofCheck,
 ) -> Result<(), String> {
     let mut own;
     let module = if artifact == CArtifact::Exe {
@@ -244,6 +281,7 @@ fn link_with_c(
             },
         )
         .map_err(|e| format!("mimoid compile error: {e}"))?;
+        proofs.finish()?;
         write_exe_bytes(out_path, &out.artifact)?;
         return Ok(());
     }
@@ -259,6 +297,7 @@ fn link_with_c(
         },
     )
     .map_err(|e| format!("mimoid compile error: {e}"))?;
+    proofs.finish()?;
 
     let tmp = std::env::temp_dir().join(format!(
         "mimoid_lang_link_{}_{}",
@@ -1093,6 +1132,13 @@ where
     )
 }
 
+const PROOFS_HELP: &str = "  \
+  --proofs <file>                       check the Lean proofs listed in this file against the
+                                        program
+  --proof-check <changed|full|off>      check what changed since the last success (default),
+                                        check everything again, or check nothing and warn
+";
+
 const WASM_STACK_HELP: &str = "  \
   --wasm-stack <host|heap>              deep evaluation on Wasm: use the stack of the host
                                         (default), or move suspended frames to the heap
@@ -1112,9 +1158,9 @@ where
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
         eprintln!(
-            "usage: mimoid-{lang} <main_src> [<dep_src> ...] -o <out> [--target <triple>] [--emit <auto|exe|obj|staticlib|sharedlib|mcor>] [--export <symbol>] [--dump-cst] [--dump-mcore] [--dump-mssa] [--stats] [--no-opt] [--wasm-stack <host|heap>]"
+            "usage: mimoid-{lang} <main_src> [<dep_src> ...] -o <out> [--target <triple>] [--emit <auto|exe|obj|staticlib|sharedlib|mcor>] [--export <symbol>] [--dump-cst] [--dump-mcore] [--dump-mssa] [--stats] [--no-opt] [--wasm-stack <host|heap>] [--proofs <file>] [--proof-check <changed|full|off>]"
         );
-        eprint!("{WASM_STACK_HELP}");
+        eprint!("{WASM_STACK_HELP}{PROOFS_HELP}");
         eprint!("{}", flags.help);
         return if args.is_empty() {
             Err("no input files".to_owned())
@@ -1134,6 +1180,8 @@ where
     let mut dump_mssa = false;
     let mut show_stats = false;
     let mut wasm_stack = WasmStackMode::Host;
+    let mut proofs: Option<PathBuf> = None;
+    let mut proof_mode: Option<ProofMode> = None;
     let mut options = O::default();
 
     let mut i = 0;
@@ -1176,6 +1224,18 @@ where
                     None => return Err("missing host or heap after --wasm-stack".to_owned()),
                 };
             }
+            "--proofs" => {
+                i += 1;
+                let p = args.get(i).ok_or("missing file after --proofs")?;
+                proofs = Some(PathBuf::from(p));
+            }
+            "--proof-check" => {
+                i += 1;
+                let mode =
+                    (args.get(i)).ok_or("missing changed, full, or off after --proof-check")?;
+                let known = ProofMode::from_name(mode);
+                proof_mode = Some(known.ok_or(format!("unknown --proof-check '{mode}'"))?);
+            }
             "--no-opt" => optimize = false,
             "--dump-cst" => dump_cst = true,
             "--dump-mcore" => dump_mcore = true,
@@ -1193,6 +1253,13 @@ where
     if inputs.is_empty() {
         return Err("missing input source file(s)".to_owned());
     }
+    if proof_mode.is_some() && proofs.is_none() {
+        return Err("--proof-check needs --proofs <file>".to_owned());
+    }
+    let proofs = proofs
+        .map(|p| ProofList::read(&p))
+        .transpose()
+        .map_err(|e| e.to_string())?;
     (flags.set_target)(&mut options, target);
     CompileOptions {
         target,
@@ -1250,12 +1317,19 @@ where
         let sleeps = emit == OutputEmit::Exe && target == TargetTriple::Wasm32Wasip1;
         remove_system_effects(&mut linked, sleeps);
     }
+    // From here on only the optimizer changes the program.
+    let linked = Arc::new(linked);
+    let proofs = match proofs {
+        Some(list) => ProofCheck::start(Arc::clone(&linked), list, proof_mode.unwrap_or_default()),
+        None => ProofCheck::none(),
+    };
 
     if matches!(
         emit,
         OutputEmit::Mcor | OutputEmit::Obj | OutputEmit::StaticLib
     ) && !c.sources.is_empty()
     {
+        proofs.finish()?;
         let mut dir = out_p.clone().into_os_string();
         dir.push(".ffi");
         let dir = PathBuf::from(dir);
@@ -1265,6 +1339,7 @@ where
 
     if emit == OutputEmit::Mcor {
         let bytes = linked.to_binary_bytes();
+        proofs.finish()?;
         if let Some(parent) = out_p.parent()
             && !parent.as_os_str().is_empty()
         {
@@ -1291,7 +1366,7 @@ where
             target,
             ..CompileOptions::default()
         };
-        return link_with_c(&linked, &options, &c, CArtifact::Exe, &out_p);
+        return link_with_c(&linked, &options, &c, CArtifact::Exe, &out_p, &proofs);
     }
     if emit == OutputEmit::SharedLib && c.needed_by.is_some() {
         let options = CompileOptions {
@@ -1299,7 +1374,7 @@ where
             target,
             ..CompileOptions::default()
         };
-        return link_with_c(&linked, &options, &c, CArtifact::SharedLib, &out_p);
+        return link_with_c(&linked, &options, &c, CArtifact::SharedLib, &out_p, &proofs);
     }
 
     let mim_emit = match emit {
@@ -1330,6 +1405,7 @@ where
         },
     )
     .map_err(|e| format!("mimoid compile error: {e}"))?;
+    proofs.finish()?;
 
     if dump_mcore {
         println!("{}", out.mcore_ir);

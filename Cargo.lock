@@ -24,6 +24,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "mimoid-proof"
+version = "0.1.0"
+dependencies = [
+ "mimoid-ir",
+]
+
+[[package]]
 name = "mimoid-wasm"
 version = "0.1.0"
 dependencies = [
