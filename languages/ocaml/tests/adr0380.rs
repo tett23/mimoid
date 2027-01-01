@@ -39,7 +39,7 @@ let () =
 }
 
 #[test]
-fn adr0380_rejects_type_components_in_static_packages() {
+fn adr0380_i1_rejects_type_components_in_static_packages() {
     let source = r#"
 module type S = sig type t val get : unit -> int end
 module A = struct type t = int let get () = 42 end

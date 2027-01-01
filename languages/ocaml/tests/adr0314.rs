@@ -43,7 +43,7 @@ fn assert_errors(cases: &[(&str, &str)]) {
 }
 
 #[test]
-fn adr0314_complete_record_uses_the_selected_field_shape() {
+fn adr0314_i1_complete_record_uses_the_selected_field_shape() {
     let source = r#"
 type writer = { data : int -> output; port : int }
 and output = named:int -> int -> int
@@ -55,7 +55,7 @@ let () = print_int chosen.port
 }
 
 #[test]
-fn adr0314_paired_interface_contributes_labels_without_defining_externals() {
+fn adr0314_i1_paired_interface_contributes_labels_without_defining_externals() {
     let files = [
         (
             "main.ml",
@@ -401,7 +401,7 @@ fn adr0314_i1_nested_interface_gives_labels() {
 }
 
 #[test]
-fn adr0314_record_fields_agree_on_call_shape_across_result_types() {
+fn adr0314_i1_record_fields_agree_on_call_shape_across_result_types() {
     let source = r#"
 module Parser = struct
   type 'a t = Done of 'a
@@ -427,7 +427,7 @@ let () =
 }
 
 #[test]
-fn adr0314_record_fields_with_different_parameter_labels_remain_ambiguous() {
+fn adr0314_i4_record_fields_with_different_parameter_labels_remain_ambiguous() {
     let source = r#"
 type first = { continue : off:int -> int }
 type second = { continue : len:int -> int }
