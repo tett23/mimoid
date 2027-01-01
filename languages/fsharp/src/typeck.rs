@@ -190,12 +190,78 @@ pub(crate) fn is_regex(path: &[String]) -> bool {
 }
 
 /// The `(enum_type_name, value)` of a known .NET enum constant (`StringComparison`,
-/// `StringSplitOptions`, `RegexOptions`).
+/// `StringSplitOptions`, `RegexOptions`, `NumberStyles`).
 pub(crate) fn builtin_enum_value(path: &[String]) -> Option<(&'static str, i64)> {
     string_comparison_value(path)
         .map(|v| (STRING_COMPARISON, v))
         .or_else(|| string_split_options_value(path).map(|v| (STRING_SPLIT_OPTIONS, v)))
         .or_else(|| regex_options_value(path).map(|v| (REGEX_OPTIONS, v)))
+        .or_else(|| number_styles_value(path).map(|v| (NUMBER_STYLES, v)))
+}
+
+pub(crate) const NUMBER_STYLES: &str = "NumberStyles";
+
+/// The integer value of a `System.Globalization.NumberStyles` member.
+pub(crate) fn number_styles_value(path: &[String]) -> Option<i64> {
+    let path = path.strip_prefix(&["System".to_owned()]).unwrap_or(path);
+    let path = path
+        .strip_prefix(&["Globalization".to_owned()])
+        .unwrap_or(path);
+    let [ty, member] = path else {
+        return None;
+    };
+    if ty != NUMBER_STYLES {
+        return None;
+    }
+    Some(match member.as_str() {
+        "None" => 0,
+        "AllowLeadingWhite" => 1,
+        "AllowTrailingWhite" => 2,
+        "AllowLeadingSign" => 4,
+        "AllowTrailingSign" => 8,
+        "AllowParentheses" => 16,
+        "AllowDecimalPoint" => 32,
+        "AllowThousands" => 64,
+        "AllowExponent" => 128,
+        "AllowCurrencySymbol" => 256,
+        "AllowHexSpecifier" => 512,
+        "AllowBinarySpecifier" => 1024,
+        "Integer" => 7,
+        "HexNumber" => 515,
+        "Number" => 111,
+        "Float" => 167,
+        "Currency" => 383,
+        "Any" => 511,
+        "BinaryNumber" => 1027,
+        _ => return None,
+    })
+}
+
+pub(crate) const HASH_SET: &str = "System.Collections.Generic.HashSet";
+
+/// Whether `path` is `HashSet`, `Generic.HashSet`, `Collections.Generic.HashSet`, or
+/// `System.Collections.Generic.HashSet` (with optional `` `1 `` generic arity suffix).
+pub(crate) fn is_hash_set(path: &[String]) -> bool {
+    let path = path.strip_prefix(&["System".to_owned()]).unwrap_or(path);
+    let path = path
+        .strip_prefix(&["Collections".to_owned()])
+        .unwrap_or(path);
+    let path = path.strip_prefix(&["Generic".to_owned()]).unwrap_or(path);
+    matches!(path, [name] if name == "HashSet" || name == "HashSet`1")
+}
+
+/// Whether `path` is `Object.ReferenceEquals` or `System.Object.ReferenceEquals`.
+pub(crate) fn is_object_reference_equals(path: &[String]) -> bool {
+    let path = path.strip_prefix(&["System".to_owned()]).unwrap_or(path);
+    path.iter().eq(["Object", "ReferenceEquals"])
+}
+
+/// Whether `path` is `String` or `System.String` (constructor call).
+pub(crate) fn is_system_string_ctor(path: &[String]) -> bool {
+    path.strip_prefix(&["System".to_owned()])
+        .unwrap_or(path)
+        .iter()
+        .eq(["String"])
 }
 
 /// A constant numeric bound or special value on a .NET primitive type.
@@ -397,7 +463,7 @@ pub(crate) fn argument_of<'a>(ty: &'a Ty, con: &str) -> Option<&'a Ty> {
     }
 }
 
-fn of(con: &str, arg: Ty) -> Ty {
+pub(crate) fn of(con: &str, arg: Ty) -> Ty {
     Ty::app(Ty::con(con), arg)
 }
 
@@ -1191,6 +1257,7 @@ fn infer_program(
         (STRING_COMPARISON, "System.StringComparison"),
         (STRING_SPLIT_OPTIONS, "System.StringSplitOptions"),
         (REGEX_OPTIONS, "System.Text.RegularExpressions.RegexOptions"),
+        (NUMBER_STYLES, "System.Globalization.NumberStyles"),
     ] {
         if sources.iter().any(|s| contains_ident(&s.text, short)) && !data.contains_key(short) {
             data.insert(
