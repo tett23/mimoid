@@ -820,8 +820,8 @@ fn what_has_no_lowering_for_its_type_is_an_error() {
         ),
         (
             "",
-            "printLn ([1, 2] ++ [3])",
-            "`++` is not supported for `List Integer`",
+            "printLn (Just 1 ++ Just 2)",
+            "`++` is not supported for `Maybe Integer`",
         ),
         (
             "",

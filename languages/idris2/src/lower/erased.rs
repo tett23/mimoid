@@ -454,6 +454,15 @@ impl LowerCtx {
             let mask = self.arguments_without_value(head, &f);
             return [false, mask.get(args).copied().unwrap_or(false)];
         }
+        if op == "::"
+            && self
+                .typed_ctors
+                .borrow()
+                .get(&op_node.span.start.offset)
+                .is_some_and(|(s, t)| s == "Cons" && *t == super::TAG_CONS)
+        {
+            return [false; 2];
+        }
         let Ok(f) = self.resolve(op_node, op, env) else {
             return [false; 2];
         };
