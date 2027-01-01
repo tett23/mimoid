@@ -1,13 +1,13 @@
 # Lean の公理と定理の依存関係 (mCore の意味の定義)
 
-- 調べたコミット: `ff540d717c52c31c3433c31a4a6da098dba61ce2`
+- 調べたコミット: `2494a7ffab967fcb23efa5e2022786df65b972e9`
 - Lean のバージョン: `Lean (version 4.36.0, arm64-apple-darwin24.6.0, commit 611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9, Release)`
 - 範囲: `formal/mcore/` ([ADR 0471](adr/0471-check-lean-proofs-about-mcore-at-compile-time.md) の段階 1)
 - 更新した日付: 2027-01-01
 
 `formal/mcore/check.sh` が、この文書の範囲の全てのファイルを検査する。
 `sorry` と独自の公理は無い。
-定理と、依存の情報を持つ型クラスのインスタンスは、合わせて 167 個ある。
+定理と、依存の情報を持つ型クラスのインスタンスは、合わせて 183 個ある。
 
 ## 公理の一覧
 
@@ -15,7 +15,7 @@
 
 | 公理 | 概要 | なぜ必要か | 由来 | 依存する定理の数 |
 | --- | --- | --- | --- | --- |
-| `propext` | 同値な命題は等しい | `simp` と、`match` の式についての補題から入る | Lean の標準 | 164 |
+| `propext` | 同値な命題は等しい | `simp` と、`match` の式についての補題から入る | Lean の標準 | 180 |
 | `Quot.sound` | 関係のある値は、商で等しい | 関数の外延性 (`funext`) と、標準ライブラリの `BitVec` の補題から入る | Lean の標準 | 8 |
 | `Classical.choice` | 空でない型から値を選べる | 標準ライブラリの `BitVec` と `Int` の補題から入る | Lean の標準 | 4 |
 
@@ -31,6 +31,7 @@ flowchart TB
   Spec["Mimoid.Spec"]
   Lib["Mimoid.Lib"]
   TotalsProof["examples/TotalsProof"]
+  NestedKagiProof["examples/golem/NestedKagiProof"]
   Folds["tests/Folds"]
   Library["tests/Library"]
   Ops["tests/Ops"]
@@ -41,6 +42,7 @@ flowchart TB
   Run --> Ops
   Spec --> Library
   Lib --> TotalsProof
+  Lib --> NestedKagiProof
   Lib --> Folds
   Lib --> Library
 ```
@@ -261,19 +263,20 @@ flowchart TB
 
 ## Mimoid.Spec
 
-目的は、命題の三つの形を定めることである。
+目的は、命題の三つの形と、証明の対象にするプログラムの条件を定めることである。
 
 | 定義 | 意味 |
 | --- | --- |
 | `Computes P f pre post` | 前提 `pre` を満たす全ての引数で、`f` は停止し、`post` を満たす値を返す |
 | `PartiallyComputes P f pre post` | `f` が値を返すなら、その値は `post` を満たす。停止は述べない |
+| `P.Has Q` | `P` は `Q` の関数を同じ番号で全て持つ。`Q` に無い関数を持ってもよい |
 | `ComputesSeq P calls pre post` | 呼び出しの列が停止し、その結果の列が `post` を満たす |
 
 `calls` の一つは、関数と、引数の場所の組である。
 場所 `0, 1, …` は、初めに渡した値と、その後に続く前の呼び出しの結果を、順に指す。
 たとえば、二つの値を渡す `[(f, [0, 1]), (g, [2])]` は、`f` の結果で `g` を呼ぶ。
 
-結論の定理 `Computes.partially` (48 行目) は、`Computes` から `PartiallyComputes` を導く。
+結論の定理 `Computes.partially` (47 行目) は、`Computes` から `PartiallyComputes` を導く。
 I13 を使う。
 
 ```mermaid
@@ -290,6 +293,8 @@ flowchart TB
 tactic `mcore` は、式が次の規則を決める間、これを繰り返す。
 関数の呼び出しと、分からない条件で止まる。
 `mcore_call` は、呼び出す関数の中へ進んでから `mcore` を行う。
+`mcore_run` は、呼び出しのたびに関数の中へ進む。
+関数の本体は、既知のプログラムか、仮定 `P.Has Q` の既知の `Q` から引く。
 
 `IsMap` と `IsFoldr` は、関数の一段分の性質である。
 関数の番号にも、コードの形にも触れないので、`map` の形が変わっても、`mcore_call` が一段を示せれば、使う側の証明は変わらない。
@@ -299,9 +304,13 @@ tactic `mcore` は、式が次の規則を決める間、これを繰り返す�
 | 役割 | 定理 | 内容 |
 | --- | --- | --- |
 | 一つの式に一つの規則 | `Stops.*`、`AllStop.*`、`CaseStops.con`、`IteStops.*`、`JumpStops.of`、`PrimStops.of`、`CloStops.clo`、`CallStops.enter`、`ForceStops.*` | 「停止して、性質を満たす」という目標を、式の部分についての目標に変える。`mcore` が使う |
-| 遅延した値 | `Forces.not_delayed`、`Forces.iff`、`Lazy.*`、`instLazy*` | 遅延した式を、その式の値と同じに扱う |
+| 遅延した値 | `Forces.not_delayed`、`Forces.iff`、`Lazy.*`、`instLazy*`、`ForceStops.again`、`IsList.force` | 遅延した式を、その式の値と同じに扱う |
 | Lean の値との対応 | `IsInt.*`、`IsExact.*`、`IsBool.*`、`IsList.*`、`IsMaybe.*`、`IsPair.*` | 作り終えた値について、対応を示す |
 | 演算 | `ofInt_tdiv`、`ofInt_tmod`、`ofNat_land`、`ofNat_lor`、`ofNat_xor`、`neg_sub_one`、`Op.eval_exactSmallVal`、`Op.eval_exactFromSmall` | 演算の結果を `BitVec` の演算に直す。条件のある演算の結果を示す |
+| 文字 | `decide_char_eq` | コードポイントの比較を、文字の比較に直す |
+| 定数 | `IsConst.thunk` | 型クラスの辞書のような定数を遅延した値について、定数の関数へ進む |
+| 状態を渡す動作 | `IsAction.run` | 状態を受け取り、次の状態と結果の組を返す関数を使う |
+| 全体のプログラム | `CallStops.enterOf` | 切れ端の関数を、全体のプログラムから引く |
 | 呼び出しの列 | `SeqStops.nil`、`SeqStops.cons` | `ComputesSeq` の目標を、一つずつの呼び出しに分ける |
 | リストの関数 | `IsMap.stops`、`IsFoldr.stops` | `map` と `foldr` の、型どおりの性質 |
 | 性質を弱める | `CallStops.mono`、`Stops.mono`、`ForceStops.mono`、`CloStops.mono`、`ApplyStops.mono` | 得た結果を、別の性質に変える |
@@ -362,6 +371,55 @@ flowchart TB
   TotalsProof_solve_stops --> TotalsProof_reuse_ok
   TotalsProof_solve_stops --> TotalsProof_solve_ok
   TotalsProof_totals_moved --> TotalsProof_reuse_ok
+```
+
+## examples/golem/NestedKagiProof
+
+目的は、golem の実際の関数 `Golem.Layout.NestedKagi.shortKagi` についての証明である (ADR 0471 の A7)。
+命題は `examples/golem/NestedKagiSpec.lean` に、`shortKagi` から到達する 191 個の関数は `examples/golem/Prog.lean` にある。
+
+定理は、`P.Has program` を満たす全ての `P` について述べる。
+入力のリストの、遅延した部分が `program` に無い関数を呼んでも、定理は成り立つ。
+
+文字は Lean の `Char` で表す。
+Haskell の `Char` にあるサロゲートのコードポイントは、Lean の `Char` に無いので、命題の範囲に入らない。
+
+`Prog.lean` の印は仮のものである。
+`BigIntLit` の絡む演算を `exact`、ほかを `wrap64` とした。
+
+| 名前 | 内容 | 使われる先 | 行 |
+| --- | --- | --- | --- |
+| `traverse_ok` | リストの `traverse` は、状態を渡す動作の列を、`mapAccumL` と同じ一つの動作にする | `mapAccumL_ok` | 12 |
+| `mapAccumL_ok` | プログラムの `mapAccumL` は `IsMapAccumL` を満たす | `shortKagi_ok` | 44 |
+| `mapAccumL_step` | モデルは、一文字の規則の `mapAccumL` である | `shortKagi_ok` | 61 |
+| `compare_ne` | 違う文字の比較は偽になる | `shortKagi_ok` | 67 |
+| `shortKagi_ok` | `ShortKagi` の証明。`shortKagi` は停止し、モデルと同じ列を返す | `onlyKagi_ok` | 75 |
+| `short_is_kagi` | モデルの性質。一文字の規則で short になるのは、かぎ括弧だけである | `shortFrom_only_kagi` | 139 |
+| `shortFrom_only_kagi` | モデルの性質。長さは入力と同じで、short になるのはかぎ括弧だけである | `onlyKagi_ok` | 150 |
+| `onlyKagi_ok` | `OnlyKagi` の証明 | (結論) | 160 |
+
+```mermaid
+flowchart TB
+  subgraph axioms["公理"]
+    propext["propext"]
+  end
+  NestedKagiProof_shortFrom_only_kagi["shortFrom_only_kagi"]
+  NestedKagiProof_mapAccumL_ok["mapAccumL_ok"]
+  NestedKagiProof_compare_ne["compare_ne"]
+  NestedKagiProof_traverse_ok["traverse_ok"]
+  NestedKagiProof_shortKagi_ok["shortKagi_ok"]
+  NestedKagiProof_mapAccumL_step["mapAccumL_step"]
+  NestedKagiProof_onlyKagi_ok["onlyKagi_ok"]
+  NestedKagiProof_short_is_kagi["short_is_kagi"]
+  propext -.-> NestedKagiProof_mapAccumL_step
+  propext -.-> NestedKagiProof_short_is_kagi
+  NestedKagiProof_compare_ne --> NestedKagiProof_shortKagi_ok
+  NestedKagiProof_mapAccumL_ok --> NestedKagiProof_shortKagi_ok
+  NestedKagiProof_mapAccumL_step --> NestedKagiProof_shortKagi_ok
+  NestedKagiProof_shortFrom_only_kagi --> NestedKagiProof_onlyKagi_ok
+  NestedKagiProof_shortKagi_ok --> NestedKagiProof_onlyKagi_ok
+  NestedKagiProof_short_is_kagi --> NestedKagiProof_shortFrom_only_kagi
+  NestedKagiProof_traverse_ok --> NestedKagiProof_mapAccumL_ok
 ```
 
 ## テスト
