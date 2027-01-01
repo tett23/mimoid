@@ -117,8 +117,15 @@ pub(super) fn case(scrutinee: CoreExpr, alts: Vec<CoreAlt>) -> CoreExpr {
     }
 }
 
+/// The only integer operations that this pass makes are on the number of holders. It is at most the
+/// number of suspended computations in memory, so 64 bits hold it.
 pub(super) fn prim(op: PrimOp, args: Vec<CoreExpr>) -> CoreExpr {
-    CoreExpr::Prim { op, args }
+    let kind = if op.has_int_kind() {
+        IntKind::Wrap64
+    } else {
+        IntKind::Unresolved
+    };
+    CoreExpr::Prim { op, kind, args }
 }
 
 pub(super) fn set(cell: SymId, state: CoreExpr) -> CoreExpr {
@@ -418,6 +425,7 @@ impl Flow {
             CoreExpr::Prim {
                 op: PrimOp::RefNew | PrimOp::RefSet | PrimOp::ArrayNew | PrimOp::ArraySet,
                 args,
+                ..
             } => {
                 for a in args {
                     self.put(Place::Memory, self.of(a));
