@@ -636,7 +636,7 @@ impl LowerCtx {
 
     /// The pattern `null` at `node`.
     pub(super) fn null_pattern(&mut self, node: &CstNode) -> Pat {
-        let table = self.env.inference.tables.get(self.input_index);
+        let table = self.active_table();
         let ty = table.and_then(|t| t.get(place_of(node))).cloned();
         let is_known = ty.as_ref().is_some_and(is_determined);
         if ty.as_ref().is_some_and(is_object) {
@@ -859,7 +859,7 @@ impl LowerCtx {
         if !is_library {
             return Ok(None);
         }
-        let table = self.env.inference.tables.get(self.input_index);
+        let table = self.active_table();
         let ty = table.and_then(|t| t.get(place_of(core))).cloned();
         let ty = ty.unwrap_or(Ty::Undetermined);
         // `seq` is the builder of `seq { ... }` too.
@@ -879,7 +879,7 @@ impl LowerCtx {
             .take_while(|c| !std::ptr::eq(*c, target))
             .filter(|c| c.kind == "HatExpr" || c.kind == "AppType")
             .last();
-        let table = self.env.inference.tables.get(self.input_index);
+        let table = self.active_table();
         let ty = before.and_then(|b| table?.get(place_of(b)));
         ty.cloned().unwrap_or(Ty::Undetermined)
     }
