@@ -114,8 +114,13 @@ object Main {
         .iter()
         .find(|f| f.name == "Main__go")
         .expect("Main__go");
+    // ADR 0471 added the integer kinds to the operations later.
+    let body = format!("{:#?}\n", go.body);
+    let lines = body.split_inclusive('\n');
     assert_eq!(
-        format!("{:#?}\n", go.body),
+        lines
+            .filter(|l| l.trim() != "kind: Unresolved,")
+            .collect::<String>(),
         include_str!("adr0316/unchanged.ir")
     );
     assert_e2e_without_and_with_optimization(&mods, "10\n");

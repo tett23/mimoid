@@ -166,7 +166,52 @@ pub enum PrimOp {
     ClosureArity,
 }
 
+/// Whether an integer operation wraps at 64 bits or is exact (root ADR 0471). The frontend that
+/// knows the types sets it, and the lowering to mSSA stops when the operation it chose differs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum IntKind {
+    /// The operation is on 64-bit integers, modulo `2^64`.
+    Wrap64,
+    /// The operation is on exact integers.
+    Exact,
+    /// The kind is not known. Nothing is checked.
+    #[default]
+    Unresolved,
+}
+
+impl IntKind {
+    /// The kind of an operation that takes the place of both an operation of kind `self` and one
+    /// of kind `other`, or `None` when no operation can.
+    #[must_use]
+    pub const fn join(self, other: Self) -> Option<Self> {
+        match (self, other) {
+            (kind, Self::Unresolved) | (Self::Unresolved, kind) => Some(kind),
+            (Self::Wrap64, Self::Wrap64) => Some(Self::Wrap64),
+            (Self::Exact, Self::Exact) => Some(Self::Exact),
+            (Self::Wrap64, Self::Exact) | (Self::Exact, Self::Wrap64) => None,
+        }
+    }
+}
+
 impl PrimOp {
+    /// Whether the operation is on 64-bit or on exact integers, so that an [`IntKind`] says which.
+    #[must_use]
+    pub const fn has_int_kind(self) -> bool {
+        matches!(
+            self,
+            Self::Add
+                | Self::Sub
+                | Self::Mul
+                | Self::Neg
+                | Self::Eq
+                | Self::Ne
+                | Self::Lt
+                | Self::Le
+                | Self::Gt
+                | Self::Ge
+        )
+    }
+
     /// Returns `true` for an operation whose result is always a raw 64-bit integer, a boolean,
     /// or a byte, never an exact integer (root ADR 0170). `Add`, `Sub`, `Mul`, and `Neg` follow
     /// their operands and are not listed.
@@ -610,8 +655,12 @@ pub fn fmt_core_expr(f: &mut fmt::Formatter<'_>, expr: &CoreExpr, syms: &SymTabl
             fmt_core_expr_list(f, args, syms)?;
             f.write_str("] }")
         }
-        CoreExpr::Prim { op, args } => {
-            write!(f, "Prim {{ op: {op:?}, args: [")?;
+        CoreExpr::Prim { op, kind, args } => {
+            write!(f, "Prim {{ op: {op:?}, ")?;
+            if *kind != IntKind::Unresolved {
+                write!(f, "kind: {kind:?}, ")?;
+            }
+            f.write_str("args: [")?;
             fmt_core_expr_list(f, args, syms)?;
             f.write_str("] }")
         }
@@ -889,7 +938,7 @@ pub(crate) fn expr_result_val_type(expr: &CoreExpr) -> ValType {
         CoreExpr::StrLit(_) | CoreExpr::MakeCon { .. } | CoreExpr::Closure { .. } => {
             ValType::HeapPtr
         }
-        CoreExpr::Prim { op, args } => match op {
+        CoreExpr::Prim { op, args, .. } => match op {
             // These work on exact integers when an operand is one. The dataflow finds out about
             // an operand whose type does not show here.
             PrimOp::Add | PrimOp::Sub | PrimOp::Mul | PrimOp::Neg => args
@@ -945,6 +994,7 @@ pub(crate) fn variable_for_operand(operand: &CoreExpr, name: SymId) -> CoreExpr 
     };
     CoreExpr::Prim {
         op: PrimOp::Add,
+        kind: IntKind::Unresolved,
         args: vec![var, zero],
     }
 }

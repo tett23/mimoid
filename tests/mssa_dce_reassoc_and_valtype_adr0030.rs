@@ -1,6 +1,6 @@
 use mimoid::builtins::ValType;
 use mimoid::frontend_ir::{
-    FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendHostEffect, FrontendValType,
+    FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendHostEffect, FrontendValType, IntKind,
     MCORE_IR_SCHEMA_VERSION, PrimOp, Purity,
 };
 use mimoid::mcore::OptimizationStats;
@@ -57,7 +57,11 @@ fn int(v: i64) -> FrontendExpr {
 }
 
 fn prim(op: PrimOp, args: Vec<FrontendExpr>) -> FrontendExpr {
-    FrontendExpr::Prim { op, args }
+    FrontendExpr::Prim {
+        op,
+        kind: IntKind::Unresolved,
+        args,
+    }
 }
 
 fn let_in(name: &str, value: FrontendExpr, body: FrontendExpr) -> FrontendExpr {
@@ -454,12 +458,14 @@ fn adr0030_i1_dce_and_invariant_block_arg_removal_preserve_side_effects() {
                     SsaInst::BinOp {
                         dst: 2,
                         op: PrimOp::Add,
+                        kind: IntKind::Unresolved,
                         lhs: 0,
                         rhs: 1,
                     },
                     SsaInst::BinOp {
                         dst: 3,
                         op: PrimOp::Add,
+                        kind: IntKind::Unresolved,
                         lhs: 0,
                         rhs: 1,
                     },
@@ -523,12 +529,14 @@ fn adr0030_i1_dce_and_invariant_block_arg_removal_preserve_side_effects() {
                 SsaInst::BinOp {
                     dst: 4,
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     lhs: 0,
                     rhs: 1,
                 },
                 SsaInst::UnOp {
                     dst: 5,
                     op: PrimOp::Neg,
+                    kind: IntKind::Unresolved,
                     arg: 4,
                 },
                 SsaInst::Copy { dst: 6, src: 5 },

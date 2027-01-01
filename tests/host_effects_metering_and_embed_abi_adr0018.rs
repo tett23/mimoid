@@ -1,6 +1,6 @@
 use mimoid::frontend_ir::{
     FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendHandler, FrontendHostEffect,
-    FrontendValType, HandlerKind, MAX_EXACT_INT_WORDS, MCORE_BIN_FLAG_BIGINT_LITS,
+    FrontendValType, HandlerKind, IntKind, MAX_EXACT_INT_WORDS, MCORE_BIN_FLAG_BIGINT_LITS,
     MCORE_BIN_FLAG_HOST_EFFECTS, MCORE_BIN_MAGIC, MCORE_IR_SCHEMA_VERSION,
     MCORE_IR_SCHEMA_VERSION_V2, PrimOp, Purity, parse_frontend_core_binary,
 };
@@ -164,6 +164,7 @@ fn adr0018_i1_mcor_v1_compat_and_v2_schema_flags() {
         inline_hint: Default::default(),
         body: FrontendExpr::Prim {
             op: PrimOp::Add,
+            kind: IntKind::Unresolved,
             args: vec![FrontendExpr::Var("x".to_owned()), FrontendExpr::IntLit(1)],
         },
     }]);
@@ -212,6 +213,7 @@ fn adr0018_i1_mcor_v1_compat_and_v2_schema_flags() {
                 }),
                 body: Box::new(FrontendExpr::Prim {
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     args: vec![
                         FrontendExpr::Var("big".to_owned()),
                         FrontendExpr::Perform {
@@ -349,6 +351,7 @@ fn adr0018_i2_host_effects_purity_and_wasm_imports() {
                 body: FrontendExpr::Handle {
                     body: Box::new(FrontendExpr::Prim {
                         op: PrimOp::Add,
+                        kind: IntKind::Unresolved,
                         args: vec![
                             FrontendExpr::Perform {
                                 eff: Some("State".to_owned()),
@@ -398,9 +401,11 @@ fn adr0018_i2_host_effects_purity_and_wasm_imports() {
                         }),
                         body: Box::new(FrontendExpr::Prim {
                             op: PrimOp::Add,
+                            kind: IntKind::Unresolved,
                             args: vec![
                                 FrontendExpr::Prim {
                                     op: PrimOp::Mul,
+                                    kind: IntKind::Unresolved,
                                     args: vec![
                                         FrontendExpr::Var("a".to_owned()),
                                         FrontendExpr::IntLit(100),
@@ -662,6 +667,7 @@ fn adr0018_i4_deterministic_fuel_depth_and_heap_limits() {
             body: FrontendExpr::If {
                 cond: Box::new(FrontendExpr::Prim {
                     op: PrimOp::Le,
+                    kind: IntKind::Unresolved,
                     args: vec![FrontendExpr::Var("n".to_owned()), FrontendExpr::IntLit(0)],
                 }),
                 then_br: Box::new(FrontendExpr::IntLit(0)),
@@ -669,6 +675,7 @@ fn adr0018_i4_deterministic_fuel_depth_and_heap_limits() {
                     func: "spin_tail".to_owned(),
                     args: vec![FrontendExpr::Prim {
                         op: PrimOp::Sub,
+                        kind: IntKind::Unresolved,
                         args: vec![FrontendExpr::Var("n".to_owned()), FrontendExpr::IntLit(1)],
                     }],
                     is_tail: true,
@@ -689,17 +696,20 @@ fn adr0018_i4_deterministic_fuel_depth_and_heap_limits() {
             body: FrontendExpr::If {
                 cond: Box::new(FrontendExpr::Prim {
                     op: PrimOp::Le,
+                    kind: IntKind::Unresolved,
                     args: vec![FrontendExpr::Var("n".to_owned()), FrontendExpr::IntLit(0)],
                 }),
                 then_br: Box::new(FrontendExpr::IntLit(0)),
                 else_br: Box::new(FrontendExpr::Prim {
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     args: vec![
                         FrontendExpr::IntLit(1),
                         FrontendExpr::App {
                             func: "deep_nontail".to_owned(),
                             args: vec![FrontendExpr::Prim {
                                 op: PrimOp::Sub,
+                                kind: IntKind::Unresolved,
                                 args: vec![
                                     FrontendExpr::Var("n".to_owned()),
                                     FrontendExpr::IntLit(1),
@@ -804,6 +814,7 @@ fn adr0018_i5_library_modes_abi_and_value_exchange() {
                 inline_hint: Default::default(),
                 body: FrontendExpr::Prim {
                     op: PrimOp::Append,
+                    kind: IntKind::Unresolved,
                     args: vec![
                         FrontendExpr::StrLit("hi:".to_owned()),
                         FrontendExpr::Var("s".to_owned()),
@@ -963,6 +974,7 @@ inst.exports.__mimoid_drop(xsOut);
             inline_hint: Default::default(),
             body: FrontendExpr::Prim {
                 op: PrimOp::Mul,
+                kind: IntKind::Unresolved,
                 args: vec![FrontendExpr::Var("x".to_owned()), FrontendExpr::IntLit(3)],
             },
         }]);
@@ -1045,6 +1057,7 @@ int main(void) {{
                         func: "spin".to_owned(),
                         args: vec![FrontendExpr::Prim {
                             op: PrimOp::Add,
+                            kind: IntKind::Unresolved,
                             args: vec![FrontendExpr::Var("n".to_owned()), FrontendExpr::IntLit(1)],
                         }],
                         is_tail: true,
@@ -1084,6 +1097,7 @@ int main(void) {{
                     inline_hint: Default::default(),
                     body: FrontendExpr::Prim {
                         op: PrimOp::Add,
+                        kind: IntKind::Unresolved,
                         args: vec![
                             FrontendExpr::BigIntLit {
                                 neg: false,
@@ -1310,6 +1324,7 @@ fn adr0018_i7_exact_int_smallint_and_overflow() {
                 inline_hint: Default::default(),
                 body: FrontendExpr::Prim {
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     args: vec![
                         FrontendExpr::BigIntLit {
                             neg: false,
@@ -1358,6 +1373,7 @@ fn adr0018_i7_exact_int_smallint_and_overflow() {
                             bindings: vec!["h".to_owned(), "_t".to_owned()],
                             body: FrontendExpr::Prim {
                                 op: PrimOp::Eq,
+                                kind: IntKind::Unresolved,
                                 args: vec![
                                     FrontendExpr::Var("h".to_owned()),
                                     FrontendExpr::BigIntLit {

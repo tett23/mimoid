@@ -7,7 +7,8 @@ use mimoid_ir::frontend_ir::{
     MCORE_IR_SCHEMA_VERSION, lower_frontend_core,
 };
 use mimoid_ir::mcore::{
-    CoreExpr, CoreProgram, PrimOp, Purity, infer_expr_purity, optimize_core_program_profiled,
+    CoreExpr, CoreProgram, IntKind, PrimOp, Purity, infer_expr_purity,
+    optimize_core_program_profiled,
 };
 use mimoid_ir::mssa::{
     RuntimeFailure, SsaProgram, SsaTerm, lower_to_ssa_profiled_with_worklist_and_simd,
@@ -32,7 +33,11 @@ fn if_(c: FrontendExpr, t: FrontendExpr, e: FrontendExpr) -> FrontendExpr {
 }
 
 fn prim(op: PrimOp, args: Vec<FrontendExpr>) -> FrontendExpr {
-    FrontendExpr::Prim { op, args }
+    FrontendExpr::Prim {
+        op,
+        kind: IntKind::Unresolved,
+        args,
+    }
 }
 
 fn builtin(name: &str, args: Vec<FrontendExpr>) -> FrontendExpr {

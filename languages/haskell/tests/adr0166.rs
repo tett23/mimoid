@@ -1,7 +1,8 @@
 //! ADR 0166: instances in `HaskellInterface` and calls with dictionaries from outside.
 
 use mimoid::frontend_ir::{
-    CycleMode, FrontendCoreModule, FrontendExpr, FrontendValType, PrimOp, wrap_thunk_boundary,
+    CycleMode, FrontendCoreModule, FrontendExpr, FrontendValType, IntKind, PrimOp,
+    wrap_thunk_boundary,
 };
 use mimoid_hs::program::{
     HaskellCompileOptions, HaskellCompileOutput, HaskellDict, HaskellDictError,
@@ -305,9 +306,11 @@ impl Caller<'_> {
 fn print_line(e: FrontendExpr, rest: FrontendExpr) -> FrontendExpr {
     let text = FrontendExpr::Prim {
         op: PrimOp::Append,
+        kind: IntKind::Unresolved,
         args: vec![
             FrontendExpr::Prim {
                 op: PrimOp::IntToStr,
+                kind: IntKind::Unresolved,
                 args: vec![e],
             },
             FrontendExpr::StrLit("\n".to_owned()),

@@ -32,7 +32,7 @@ pub use frontend_ir::{
     FrontendBuiltin, FrontendCoreModule, FrontendCtor, FrontendExpr, FrontendFunc,
     FrontendHostEffect,
 };
-pub use mcore::{OptimizationStats, PrimOp, Purity};
+pub use mcore::{IntKind, OptimizationStats, PrimOp, Purity};
 pub use mimoid_ir::{
     AbiCtorSig, AbiFuncSig, AbiManifest, CompileOptions, DEFAULT_HOST_IMPORT_MODULE,
     DEFAULT_RUN_STACK_BYTES, EmitKind, HostDispatchMode, MeteringMode, NativeCodeMetrics,

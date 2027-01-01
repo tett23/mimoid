@@ -1,5 +1,5 @@
 use mimoid::builtins::ValType;
-use mimoid::mcore::{OptimizationStats, PrimOp, Purity, elaborate_and_optimize};
+use mimoid::mcore::{IntKind, OptimizationStats, PrimOp, Purity, elaborate_and_optimize};
 use mimoid::mssa::{
     SsaBlock, SsaFunc, SsaInst, SsaProgram, SsaTerm, VReg, lower_to_ssa, lower_trampolines,
 };
@@ -69,6 +69,7 @@ fn adr0007_i1_linear_scan_no_overlap_spills_and_unused_params() {
         insts_bb0.push(SsaInst::BinOp {
             dst,
             op: PrimOp::Add,
+            kind: IntKind::Unresolved,
             lhs: acc,
             rhs: v,
         });
@@ -210,12 +211,14 @@ fn adr0007_i2_call_crossing_and_post_uses_separation() {
                 SsaInst::BinOp {
                     dst: 11,
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     lhs: 6,
                     rhs: 7,
                 },
                 SsaInst::BinOp {
                     dst: 12,
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     lhs: 11,
                     rhs: 10,
                 },
@@ -343,24 +346,28 @@ fn build_stress_ssa_program() -> SsaProgram {
                 SsaInst::BinOp {
                     dst: 6,
                     op: PrimOp::Mul,
+                    kind: IntKind::Unresolved,
                     lhs: 1,
                     rhs: 4,
                 },
                 SsaInst::BinOp {
                     dst: 7,
                     op: PrimOp::Mul,
+                    kind: IntKind::Unresolved,
                     lhs: 2,
                     rhs: 5,
                 },
                 SsaInst::BinOp {
                     dst: 8,
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     lhs: 6,
                     rhs: 7,
                 },
                 SsaInst::BinOp {
                     dst: 9,
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     lhs: 8,
                     rhs: 3,
                 },
@@ -386,12 +393,14 @@ fn build_stress_ssa_program() -> SsaProgram {
         t8_insts.push(SsaInst::BinOp {
             dst: p,
             op: PrimOp::Mul,
+            kind: IntKind::Unresolved,
             lhs: i,
             rhs: c,
         });
         t8_insts.push(SsaInst::BinOp {
             dst: s,
             op: PrimOp::Add,
+            kind: IntKind::Unresolved,
             lhs: acc,
             rhs: p,
         });
@@ -419,6 +428,7 @@ fn build_stress_ssa_program() -> SsaProgram {
         tc_insts.push(SsaInst::BinOp {
             dst: 9 + i,
             op: PrimOp::Add,
+            kind: IntKind::Unresolved,
             lhs: 0,
             rhs: 1 + i,
         });
@@ -464,6 +474,7 @@ fn build_stress_ssa_program() -> SsaProgram {
         ds_insts.push(SsaInst::BinOp {
             dst: d,
             op: PrimOp::Add,
+            kind: IntKind::Unresolved,
             lhs: ds_acc,
             rhs: 1 + i,
         });
@@ -503,6 +514,7 @@ fn build_stress_ssa_program() -> SsaProgram {
                     SsaInst::BinOp {
                         dst: 7,
                         op: PrimOp::Gt,
+                        kind: IntKind::Unresolved,
                         lhs: 5,
                         rhs: 6,
                     },
@@ -510,6 +522,7 @@ fn build_stress_ssa_program() -> SsaProgram {
                     SsaInst::BinOp {
                         dst: 9,
                         op: PrimOp::Sub,
+                        kind: IntKind::Unresolved,
                         lhs: 5,
                         rhs: 8,
                     },
@@ -530,12 +543,14 @@ fn build_stress_ssa_program() -> SsaProgram {
                     SsaInst::BinOp {
                         dst: 13,
                         op: PrimOp::Mul,
+                        kind: IntKind::Unresolved,
                         lhs: 10,
                         rhs: 12,
                     },
                     SsaInst::BinOp {
                         dst: 14,
                         op: PrimOp::Add,
+                        kind: IntKind::Unresolved,
                         lhs: 13,
                         rhs: 11,
                     },
@@ -641,18 +656,21 @@ fn build_stress_ssa_program() -> SsaProgram {
                 SsaInst::BinOp {
                     dst: 10,
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     lhs: 1,
                     rhs: 3,
                 },
                 SsaInst::BinOp {
                     dst: 11,
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     lhs: 10,
                     rhs: 7,
                 },
                 SsaInst::BinOp {
                     dst: 12,
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     lhs: 11,
                     rhs: 9,
                 },
@@ -750,30 +768,35 @@ fn adr0007_i3_x86_64_rex_sib_callee_save_and_tailcall_encoding() {
                 SsaInst::BinOp {
                     dst: 6,
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     lhs: 0,
                     rhs: 1,
                 },
                 SsaInst::BinOp {
                     dst: 7,
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     lhs: 2,
                     rhs: 3,
                 },
                 SsaInst::BinOp {
                     dst: 8,
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     lhs: 4,
                     rhs: 5,
                 },
                 SsaInst::BinOp {
                     dst: 9,
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     lhs: 6,
                     rhs: 7,
                 },
                 SsaInst::BinOp {
                     dst: 10,
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     lhs: 9,
                     rhs: 8,
                 },
@@ -819,12 +842,14 @@ fn adr0007_i3_x86_64_rex_sib_callee_save_and_tailcall_encoding() {
                 SsaInst::BinOp {
                     dst: 10,
                     op: PrimOp::Mul,
+                    kind: IntKind::Unresolved,
                     lhs: 3,
                     rhs: 4,
                 },
                 SsaInst::BinOp {
                     dst: 11,
                     op: PrimOp::Eq,
+                    kind: IntKind::Unresolved,
                     lhs: 8,
                     rhs: 5,
                 },

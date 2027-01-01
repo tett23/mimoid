@@ -399,6 +399,7 @@ pub fn lower_trampolines(
                     SsaInst::BinOp {
                         dst: is_more_v,
                         op: PrimOp::Eq,
+                        kind: IntKind::Unresolved,
                         lhs: tag_v,
                         rhs: more_tag_v,
                     },
@@ -526,6 +527,7 @@ pub fn lower_trampolines(
                     SsaInst::BinOp {
                         dst: is_more_v,
                         op: PrimOp::Eq,
+                        kind: IntKind::Unresolved,
                         lhs: tag_v,
                         rhs: more_tag_v,
                     },
@@ -611,6 +613,7 @@ pub fn lower_trampolines(
                 SsaInst::BinOp {
                     dst: is_step_v,
                     op: PrimOp::Gt,
+                    kind: IntKind::Unresolved,
                     lhs: flags_v,
                     rhs: neg1_v,
                 },
@@ -642,6 +645,7 @@ pub fn lower_trampolines(
                 SsaInst::BinOp {
                     dst: is_oneshot,
                     op: PrimOp::Ge,
+                    kind: IntKind::Unresolved,
                     lhs: flags_v,
                     rhs: oneshot_thresh,
                 },

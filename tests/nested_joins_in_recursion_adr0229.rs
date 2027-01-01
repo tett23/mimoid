@@ -7,7 +7,7 @@ mod busy_exe;
 use mimoid::builtins::ValType;
 use mimoid::frontend_ir::{
     FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendHandler, HandlerKind,
-    InlineHint, MCORE_IR_SCHEMA_VERSION, PrimOp,
+    InlineHint, IntKind, MCORE_IR_SCHEMA_VERSION, PrimOp,
 };
 use mimoid::{CompileOptions, EmitKind, TargetTriple, compile_frontend_core};
 use std::collections::BTreeSet;
@@ -27,6 +27,7 @@ fn int(n: i64) -> E {
 fn prim(op: PrimOp, a: E, b: E) -> E {
     E::Prim {
         op,
+        kind: IntKind::Unresolved,
         args: vec![a, b],
     }
 }

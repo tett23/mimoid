@@ -11,6 +11,18 @@ build = "build.rs"
 [features]
 default = ["peghs"]
 peghs = []
+# The tests that run Lean v4.36.0, which scripts/ci/check-mcore-proofs.sh turns on.
+lean-tests = []
 
 [dependencies]
 mimoid = { path = "../.." }
+mimoid-proof = { path = "../../crates/mimoid-proof" }
+
+[[bin]]
+name = "mcor-cli"
+path = "tests/support/mcor_cli.rs"
+test = false
+
+[[test]]
+name = "adr0471_lean"
+required-features = ["lean-tests"]

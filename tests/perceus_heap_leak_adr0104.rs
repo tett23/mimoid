@@ -1,7 +1,7 @@
 use mimoid::builtins::{CtorInfo, ValType};
 use mimoid::frontend_ir::{
     FrontendAlt, FrontendCoreModule, FrontendCtor, FrontendExpr, FrontendFunc, FrontendValType,
-    MCORE_IR_SCHEMA_VERSION_V2, PrimOp as FPrimOp,
+    IntKind, MCORE_IR_SCHEMA_VERSION_V2, PrimOp as FPrimOp,
 };
 use mimoid::mcore::{CoreAlt, CoreExpr, CoreFunc, CoreProgram, OptimizationStats, PrimOp, Purity};
 use mimoid::mssa::{SsaInst, SsaProgram, analyze_local_allocs, lower_to_ssa};
@@ -148,10 +148,12 @@ fn adr0104_i1_unused_heap_values_drop_on_all_paths() {
                     purity: Purity::TotalPure,
                     value: Box::new(CoreExpr::Prim {
                         op: PrimOp::BytesNew,
+                        kind: IntKind::Unresolved,
                         args: vec![CoreExpr::Var(syms.intern("n"))],
                     }),
                     body: Box::new(CoreExpr::Prim {
                         op: PrimOp::BytesLen,
+                        kind: IntKind::Unresolved,
                         args: vec![CoreExpr::Var(syms.intern("b"))],
                     }),
                 },
@@ -224,6 +226,7 @@ fn adr0104_i1_unused_heap_values_drop_on_all_paths() {
                 purity: Purity::TotalPure,
                 body: CoreExpr::Prim {
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     args: vec![
                         CoreExpr::Var(syms.intern("x")),
                         CoreExpr::Var(syms.intern("y")),
@@ -318,6 +321,7 @@ fn adr0104_i2_immortal_local_and_reused_skip_duplicate_drop() {
                             bindings: vec![syms.intern("a"), syms.intern("b")],
                             body: CoreExpr::Prim {
                                 op: PrimOp::Add,
+                                kind: IntKind::Unresolved,
                                 args: vec![
                                     CoreExpr::Var(syms.intern("a")),
                                     CoreExpr::Var(syms.intern("b")),
@@ -529,10 +533,12 @@ fn build_closure_and_trampoline_module() -> FrontendCoreModule {
                         bindings: vec!["a".to_owned(), "b".to_owned()],
                         body: FrontendExpr::Prim {
                             op: FPrimOp::Add,
+                            kind: IntKind::Unresolved,
                             args: vec![
                                 FrontendExpr::Var("a".to_owned()),
                                 FrontendExpr::Prim {
                                     op: FPrimOp::Add,
+                                    kind: IntKind::Unresolved,
                                     args: vec![
                                         FrontendExpr::Var("b".to_owned()),
                                         FrontendExpr::Var("y".to_owned()),
@@ -579,6 +585,7 @@ fn build_closure_and_trampoline_module() -> FrontendCoreModule {
                             }),
                             body: Box::new(FrontendExpr::Prim {
                                 op: FPrimOp::Add,
+                                kind: IntKind::Unresolved,
                                 args: vec![
                                     FrontendExpr::App {
                                         func: "apply1".to_owned(),
@@ -749,6 +756,7 @@ fn build_end_to_end_workload_module() -> FrontendCoreModule {
                 body: FrontendExpr::If {
                     cond: Box::new(FrontendExpr::Prim {
                         op: FPrimOp::Le,
+                        kind: IntKind::Unresolved,
                         args: vec![FrontendExpr::Var("n".to_owned()), FrontendExpr::IntLit(0)],
                     }),
                     then_br: Box::new(FrontendExpr::Var("acc".to_owned())),
@@ -757,6 +765,7 @@ fn build_end_to_end_workload_module() -> FrontendCoreModule {
                         args: vec![
                             FrontendExpr::Prim {
                                 op: FPrimOp::Sub,
+                                kind: IntKind::Unresolved,
                                 args: vec![
                                     FrontendExpr::Var("n".to_owned()),
                                     FrontendExpr::IntLit(1),
@@ -837,6 +846,7 @@ fn build_end_to_end_workload_module() -> FrontendCoreModule {
                 inline_hint: Default::default(),
                 body: FrontendExpr::Prim {
                     op: FPrimOp::Add,
+                    kind: IntKind::Unresolved,
                     args: vec![
                         FrontendExpr::Var("a".to_owned()),
                         FrontendExpr::Var("h".to_owned()),
@@ -859,6 +869,7 @@ fn build_end_to_end_workload_module() -> FrontendCoreModule {
                     purity: None,
                     value: Box::new(FrontendExpr::Prim {
                         op: FPrimOp::BytesNew,
+                        kind: IntKind::Unresolved,
                         args: vec![FrontendExpr::IntLit(16)],
                     }),
                     body: Box::new(FrontendExpr::Let {
@@ -866,6 +877,7 @@ fn build_end_to_end_workload_module() -> FrontendCoreModule {
                         purity: None,
                         value: Box::new(FrontendExpr::Prim {
                             op: FPrimOp::BytesLen,
+                            kind: IntKind::Unresolved,
                             args: vec![FrontendExpr::Var("b".to_owned())],
                         }),
                         body: Box::new(FrontendExpr::Let {

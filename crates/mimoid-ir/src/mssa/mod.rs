@@ -69,7 +69,8 @@ use crate::TailCallMode;
 use crate::TargetTriple;
 use crate::builtins::{CtorInfo, REINTERPRET_BUILTIN, ValType};
 use crate::mcore::{
-    CoreExpr, CoreFunc, CoreHostEffect, CoreProgram, LowerError, OptimizationStats, PrimOp, Purity,
+    CoreExpr, CoreFunc, CoreHostEffect, CoreProgram, IntKind, LowerError, OptimizationStats,
+    PrimOp, Purity,
 };
 use crate::profiler::{PassTimingUs, measure_slot_us};
 use crate::sym::{BitSet, SymTable};
@@ -609,6 +610,7 @@ mod adr0105_tests {
             collect_inputs(&SsaInst::UnOp {
                 dst: 1,
                 op: PrimOp::Neg,
+                kind: IntKind::Unresolved,
                 arg: 7,
             }),
             vec![7]
@@ -617,6 +619,7 @@ mod adr0105_tests {
             collect_inputs(&SsaInst::BinOp {
                 dst: 2,
                 op: PrimOp::Add,
+                kind: IntKind::Unresolved,
                 lhs: 3,
                 rhs: 4,
             }),

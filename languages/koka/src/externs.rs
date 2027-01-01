@@ -14,7 +14,7 @@ use mimoid_lang_common::ir::{
     prim, rt_println, rt_putstr, simple_fn, str_lit, throw_expr, try_catch, unit, unsupported, var,
     while_loop,
 };
-pub(crate) use mimoid_lang_common::ir::{and, bind, cell, get, p1, p2, seq, set};
+pub(crate) use mimoid_lang_common::ir::{and, bind, cell, get, p1, p2, seq, set, w2};
 pub(crate) use mimoid_lang_common::utf8::byte_at;
 use mimoid_lang_common::utf8::{count_chars, for_chars, utf8_decode, utf8_len};
 
@@ -76,9 +76,9 @@ fn wrap(_f: &mut Fresh, x: FrontendExpr, bits: u32) -> FrontendExpr {
 fn clamp(f: &mut Fresh, x: FrontendExpr, lo: FrontendExpr, hi: FrontendExpr) -> FrontendExpr {
     bind(f, x, |_, v| {
         if_else(
-            p2(PrimOp::Gt, var(v), hi.clone()),
+            w2(PrimOp::Gt, var(v), hi.clone()),
             hi,
-            if_else(p2(PrimOp::Lt, var(v), lo.clone()), lo, var(v)),
+            if_else(w2(PrimOp::Lt, var(v), lo.clone()), lo, var(v)),
         )
     })
 }
@@ -110,15 +110,15 @@ pub(crate) fn euclid(
             // The division is computed only for a non-zero divisor (Wasm traps on zero).
             let result = bind(f, p2(PrimOp::Div, var(x), var(y)), |f, q| {
                 bind(f, p2(PrimOp::Mod, var(x), var(y)), |_, r| {
-                    let neg_r = p2(PrimOp::Lt, var(r), int(0));
-                    let pos_y = p2(PrimOp::Gt, var(y), int(0));
+                    let neg_r = w2(PrimOp::Lt, var(r), int(0));
+                    let pos_y = w2(PrimOp::Gt, var(y), int(0));
                     if want_div {
                         if_else(
                             neg_r,
                             if_else(
                                 pos_y,
-                                p2(PrimOp::Sub, var(q), int(1)),
-                                p2(PrimOp::Add, var(q), int(1)),
+                                w2(PrimOp::Sub, var(q), int(1)),
+                                w2(PrimOp::Add, var(q), int(1)),
                             ),
                             var(q),
                         )
@@ -127,15 +127,15 @@ pub(crate) fn euclid(
                             neg_r,
                             if_else(
                                 pos_y,
-                                p2(PrimOp::Add, var(r), var(y)),
-                                p2(PrimOp::Sub, var(r), var(y)),
+                                w2(PrimOp::Add, var(r), var(y)),
+                                w2(PrimOp::Sub, var(r), var(y)),
                             ),
                             var(r),
                         )
                     }
                 })
             });
-            if_else(p2(PrimOp::Eq, var(y), int(0)), zero, result)
+            if_else(w2(PrimOp::Eq, var(y), int(0)), zero, result)
         })
     })
 }
@@ -146,13 +146,13 @@ pub(crate) fn trailing_zeros(f: &mut Fresh, x: FrontendExpr) -> FrontendExpr {
         cell(f, int(0), |f, n| {
             let lp = while_loop(
                 and(
-                    p2(PrimOp::Ne, get(v), int(0)),
-                    p2(PrimOp::Eq, p2(PrimOp::Mod, get(v), int(10)), int(0)),
+                    w2(PrimOp::Ne, get(v), int(0)),
+                    w2(PrimOp::Eq, p2(PrimOp::Mod, get(v), int(10)), int(0)),
                 ),
                 seq(
                     f,
                     vec![set(v, p2(PrimOp::Div, get(v), int(10)))],
-                    set(n, p2(PrimOp::Add, get(n), int(1))),
+                    set(n, w2(PrimOp::Add, get(n), int(1))),
                 ),
             );
             seq(f, vec![lp], get(n))
@@ -205,7 +205,7 @@ pub(crate) fn round_even(f: &mut Fresh, x: FrontendExpr) -> FrontendExpr {
                 p2(PrimOp::FSub, var(r), var(x)),
                 float_lit(0.5),
             );
-            let odd = p2(
+            let odd = w2(
                 PrimOp::Ne,
                 p2(PrimOp::Mod, p1(PrimOp::FloatToInt, var(r)), int(2)),
                 int(0),
@@ -293,7 +293,7 @@ fn fmod(f: &mut Fresh, x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
 pub(crate) fn pad_left_zeros(f: &mut Fresh, s: FrontendExpr, width: FrontendExpr) -> FrontendExpr {
     cell(f, s, |f, c| {
         let lp = while_loop(
-            p2(PrimOp::Lt, p1(PrimOp::StrLen, get(c)), width),
+            w2(PrimOp::Lt, p1(PrimOp::StrLen, get(c)), width),
             set(c, p2(PrimOp::Append, str_lit("0"), get(c))),
         );
         seq(f, vec![lp], get(c))
@@ -313,7 +313,7 @@ fn string_to_vector(f: &mut Fresh, s: FrontendExpr) -> FrontendExpr {
                         seq(
                             f,
                             vec![prim(PrimOp::ArraySet, vec![var(v), get(k), var(cp)])],
-                            set(k, p2(PrimOp::Add, get(k), int(1))),
+                            set(k, w2(PrimOp::Add, get(k), int(1))),
                         )
                     });
                     seq(f, vec![lp], var(v))
@@ -343,7 +343,7 @@ fn concat_upto(
                 let it = item(f, &iv);
                 let add = match sep {
                     Some(sep) => if_else(
-                        p2(PrimOp::Gt, var(&iv), int(0)),
+                        w2(PrimOp::Gt, var(&iv), int(0)),
                         set(
                             acc,
                             p2(
@@ -359,9 +359,9 @@ fn concat_upto(
                 let body = let_in(
                     iv.clone(),
                     get(i),
-                    seq(f, vec![add], set(i, p2(PrimOp::Add, var(&iv), int(1)))),
+                    seq(f, vec![add], set(i, w2(PrimOp::Add, var(&iv), int(1)))),
                 );
-                let lp = while_loop(p2(PrimOp::Lt, get(i), var(n)), body);
+                let lp = while_loop(w2(PrimOp::Lt, get(i), var(n)), body);
                 seq(f, vec![lp], get(acc))
             })
         })
@@ -387,25 +387,25 @@ fn matches_at(f: &mut Fresh, s: &str, sub: &str, i: FrontendExpr) -> FrontendExp
                 let lp = while_loop(
                     and(
                         get(ok),
-                        p2(PrimOp::Lt, get(k), p1(PrimOp::StrLen, var(sub))),
+                        w2(PrimOp::Lt, get(k), p1(PrimOp::StrLen, var(sub))),
                     ),
                     seq(
                         f,
                         vec![if_else(
-                            p2(
+                            w2(
                                 PrimOp::Ne,
-                                byte_at(s, p2(PrimOp::Add, var(i), get(k))),
+                                byte_at(s, w2(PrimOp::Add, var(i), get(k))),
                                 byte_at(sub, get(k)),
                             ),
                             set(ok, bool_lit(false)),
                             unit(),
                         )],
-                        set(k, p2(PrimOp::Add, get(k), int(1))),
+                        set(k, w2(PrimOp::Add, get(k), int(1))),
                     ),
                 );
-                let fits = p2(
+                let fits = w2(
                     PrimOp::Le,
-                    p2(PrimOp::Add, var(i), p1(PrimOp::StrLen, var(sub))),
+                    w2(PrimOp::Add, var(i), p1(PrimOp::StrLen, var(sub))),
                     p1(PrimOp::StrLen, var(s)),
                 );
                 if_else(fits, seq(f, vec![lp], get(ok)), bool_lit(false))
@@ -423,17 +423,17 @@ fn index_of(f: &mut Fresh, s: FrontendExpr, sub: FrontendExpr) -> FrontendExpr {
                     let hit = matches_at(f, s, sub, get(i));
                     let lp = while_loop(
                         and(
-                            p2(PrimOp::Lt, get(found), int(0)),
-                            p2(
+                            w2(PrimOp::Lt, get(found), int(0)),
+                            w2(
                                 PrimOp::Le,
-                                p2(PrimOp::Add, get(i), p1(PrimOp::StrLen, var(sub))),
+                                w2(PrimOp::Add, get(i), p1(PrimOp::StrLen, var(sub))),
                                 p1(PrimOp::StrLen, var(s)),
                             ),
                         ),
                         seq(
                             f,
                             vec![if_else(hit, set(found, get(i)), unit())],
-                            set(i, p2(PrimOp::Add, get(i), int(1))),
+                            set(i, w2(PrimOp::Add, get(i), int(1))),
                         ),
                     );
                     seq(f, vec![lp], get(found))
@@ -449,19 +449,19 @@ fn last_index_of(f: &mut Fresh, s: FrontendExpr, sub: FrontendExpr) -> FrontendE
     bind(f, s, |f, s| {
         bind(f, sub, |f, sub| {
             let len = |v: &str| p1(PrimOp::StrLen, var(v));
-            let start = p2(PrimOp::Sub, len(s), len(sub));
+            let start = w2(PrimOp::Sub, len(s), len(sub));
             let search = cell(f, start, |f, i| {
                 let miss = p2(PrimOp::Eq, matches_at(f, s, sub, get(i)), bool_lit(false));
                 let lp = while_loop(
-                    and(p2(PrimOp::Ge, get(i), int(0)), miss),
-                    set(i, p2(PrimOp::Sub, get(i), int(1))),
+                    and(w2(PrimOp::Ge, get(i), int(0)), miss),
+                    set(i, w2(PrimOp::Sub, get(i), int(1))),
                 );
-                let found = if_else(p2(PrimOp::Lt, get(i), int(0)), int(-1), get(i));
+                let found = if_else(w2(PrimOp::Lt, get(i), int(0)), int(-1), get(i));
                 seq(f, vec![lp], found)
             });
             if_else(
-                p2(PrimOp::Eq, len(sub), int(0)),
-                p2(PrimOp::Sub, len(s), int(1)),
+                w2(PrimOp::Eq, len(sub), int(0)),
+                w2(PrimOp::Sub, len(s), int(1)),
                 search,
             )
         })
@@ -476,7 +476,7 @@ fn split(f: &mut Fresh, s: FrontendExpr, sep: FrontendExpr) -> FrontendExpr {
             bind(f, p1(PrimOp::StrLen, var(s)), |f, len| {
                 cell(f, int(1), |f, n| {
                     let count = for_cuts(f, s, len, sep, |_, _, _| {
-                        set(n, p2(PrimOp::Add, get(n), int(1)))
+                        set(n, w2(PrimOp::Add, get(n), int(1)))
                     });
                     let parts = p2(PrimOp::ArrayNew, get(n), str_lit(""));
                     let fill = bind(f, parts, |f, v| {
@@ -484,14 +484,14 @@ fn split(f: &mut Fresh, s: FrontendExpr, sep: FrontendExpr) -> FrontendExpr {
                             cell(f, int(0), |f, last| {
                                 let part = |end: FrontendExpr| {
                                     let start = get(last);
-                                    let size = p2(PrimOp::Sub, end, start.clone());
+                                    let size = w2(PrimOp::Sub, end, start.clone());
                                     let part = prim(PrimOp::StrSlice, vec![var(s), start, size]);
                                     prim(PrimOp::ArraySet, vec![var(v), get(k), part])
                                 };
                                 let lp = for_cuts(f, s, len, sep, |f, at, next| {
                                     let end = set(last, next);
                                     let write = vec![part(at), end];
-                                    seq(f, write, set(k, p2(PrimOp::Add, get(k), int(1))))
+                                    seq(f, write, set(k, w2(PrimOp::Add, get(k), int(1))))
                                 });
                                 seq(f, vec![lp, part(var(len))], var(v))
                             })
@@ -517,7 +517,7 @@ fn replace_all(
             bind(f, with, |f, with| {
                 let parts = split(f, var(s), var(pattern));
                 if_else(
-                    p2(PrimOp::Eq, p1(PrimOp::StrLen, var(pattern)), int(0)),
+                    w2(PrimOp::Eq, p1(PrimOp::StrLen, var(pattern)), int(0)),
                     var(s),
                     vector_join(f, parts, Some(var(with))),
                 )
@@ -536,25 +536,25 @@ fn for_cuts(
     step: impl FnOnce(&mut Fresh, FrontendExpr, FrontendExpr) -> FrontendExpr,
 ) -> FrontendExpr {
     let size = || p1(PrimOp::StrLen, var(sep));
-    let empty = || p2(PrimOp::Eq, size(), int(0));
+    let empty = || w2(PrimOp::Eq, size(), int(0));
     cell(f, int(0), |f, i| {
         let found = matches_at(f, s, sep, get(i));
-        let starts_character = p2(
+        let starts_character = w2(
             PrimOp::Ne,
             p2(PrimOp::BitAnd, byte_at(s, get(i)), int(0xC0)),
             int(0x80),
         );
-        let between = and(p2(PrimOp::Gt, get(i), int(0)), starts_character);
-        let next = || p2(PrimOp::Add, get(i), size());
+        let between = and(w2(PrimOp::Gt, get(i), int(0)), starts_character);
+        let next = || w2(PrimOp::Add, get(i), size());
         let cut = step(f, get(i), next());
-        let skip = if_else(empty(), p2(PrimOp::Add, get(i), int(1)), next());
+        let skip = if_else(empty(), w2(PrimOp::Add, get(i), int(1)), next());
         let cut = seq(f, vec![cut], set(i, skip));
         while_loop(
-            p2(PrimOp::Lt, get(i), var(len)),
+            w2(PrimOp::Lt, get(i), var(len)),
             if_else(
                 if_else(empty(), between, found),
                 cut,
-                set(i, p2(PrimOp::Add, get(i), int(1))),
+                set(i, w2(PrimOp::Add, get(i), int(1))),
             ),
         )
     })
@@ -570,10 +570,10 @@ fn string_cmp(f: &mut Fresh, x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
                     let ly = p1(PrimOp::StrLen, var(y));
                     let lp = while_loop(
                         and(
-                            p2(PrimOp::Eq, get(r), int(0)),
+                            w2(PrimOp::Eq, get(r), int(0)),
                             and(
-                                p2(PrimOp::Lt, get(i), lx.clone()),
-                                p2(PrimOp::Lt, get(i), ly.clone()),
+                                w2(PrimOp::Lt, get(i), lx.clone()),
+                                w2(PrimOp::Lt, get(i), ly.clone()),
                             ),
                         ),
                         bind(f, byte_at(x, get(i)), |f, bx| {
@@ -581,26 +581,26 @@ fn string_cmp(f: &mut Fresh, x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
                                 seq(
                                     f,
                                     vec![if_else(
-                                        p2(PrimOp::Lt, var(bx), var(by)),
+                                        w2(PrimOp::Lt, var(bx), var(by)),
                                         set(r, int(-1)),
                                         if_else(
-                                            p2(PrimOp::Gt, var(bx), var(by)),
+                                            w2(PrimOp::Gt, var(bx), var(by)),
                                             set(r, int(1)),
                                             unit(),
                                         ),
                                     )],
-                                    set(i, p2(PrimOp::Add, get(i), int(1))),
+                                    set(i, w2(PrimOp::Add, get(i), int(1))),
                                 )
                             })
                         }),
                     );
                     let tail = if_else(
-                        p2(PrimOp::Ne, get(r), int(0)),
+                        w2(PrimOp::Ne, get(r), int(0)),
                         get(r),
                         if_else(
-                            p2(PrimOp::Lt, lx.clone(), ly.clone()),
+                            w2(PrimOp::Lt, lx.clone(), ly.clone()),
                             int(-1),
-                            if_else(p2(PrimOp::Gt, lx, ly), int(1), int(0)),
+                            if_else(w2(PrimOp::Gt, lx, ly), int(1), int(0)),
                         ),
                     );
                     seq(f, vec![lp], tail)
@@ -620,10 +620,10 @@ fn map_ascii(f: &mut Fresh, s: FrontendExpr, lo: i64, hi: i64, delta: i64) -> Fr
                 bind(f, byte_at(s, var(i)), |_, b| {
                     if_else(
                         and(
-                            p2(PrimOp::Ge, var(b), int(lo)),
-                            p2(PrimOp::Le, var(b), int(hi)),
+                            w2(PrimOp::Ge, var(b), int(lo)),
+                            w2(PrimOp::Le, var(b), int(hi)),
                         ),
-                        p1(PrimOp::CharToStr, p2(PrimOp::Add, var(b), int(delta))),
+                        p1(PrimOp::CharToStr, w2(PrimOp::Add, var(b), int(delta))),
                         prim(PrimOp::StrSlice, vec![var(s), var(i), int(1)]),
                     )
                 })
@@ -635,10 +635,10 @@ fn map_ascii(f: &mut Fresh, s: FrontendExpr, lo: i64, hi: i64, delta: i64) -> Fr
 
 fn is_space(b: FrontendExpr) -> FrontendExpr {
     or(
-        p2(PrimOp::Eq, b.clone(), int(32)),
+        w2(PrimOp::Eq, b.clone(), int(32)),
         and(
-            p2(PrimOp::Ge, b.clone(), int(9)),
-            p2(PrimOp::Le, b, int(13)),
+            w2(PrimOp::Ge, b.clone(), int(9)),
+            w2(PrimOp::Le, b, int(13)),
         ),
     )
 }
@@ -650,14 +650,14 @@ fn trim(f: &mut Fresh, s: FrontendExpr, left: bool) -> FrontendExpr {
             cell(f, int(0), |f, i| {
                 let lp = while_loop(
                     and(
-                        p2(PrimOp::Lt, get(i), len.clone()),
+                        w2(PrimOp::Lt, get(i), len.clone()),
                         is_space(byte_at(s, get(i))),
                     ),
-                    set(i, p2(PrimOp::Add, get(i), int(1))),
+                    set(i, w2(PrimOp::Add, get(i), int(1))),
                 );
                 let rest = prim(
                     PrimOp::StrSlice,
-                    vec![var(s), get(i), p2(PrimOp::Sub, len, get(i))],
+                    vec![var(s), get(i), w2(PrimOp::Sub, len, get(i))],
                 );
                 seq(f, vec![lp], rest)
             })
@@ -665,10 +665,10 @@ fn trim(f: &mut Fresh, s: FrontendExpr, left: bool) -> FrontendExpr {
             cell(f, len, |f, n| {
                 let lp = while_loop(
                     and(
-                        p2(PrimOp::Gt, get(n), int(0)),
-                        is_space(byte_at(s, p2(PrimOp::Sub, get(n), int(1)))),
+                        w2(PrimOp::Gt, get(n), int(0)),
+                        is_space(byte_at(s, w2(PrimOp::Sub, get(n), int(1)))),
                     ),
-                    set(n, p2(PrimOp::Sub, get(n), int(1))),
+                    set(n, w2(PrimOp::Sub, get(n), int(1))),
                 );
                 seq(
                     f,
@@ -685,10 +685,10 @@ fn digit_value(b: &str, hex: FrontendExpr) -> FrontendExpr {
     let within = |lo: u8, hi: u8, value: i64, other: FrontendExpr| {
         if_else(
             and(
-                p2(PrimOp::Ge, var(b), int(i64::from(lo))),
-                p2(PrimOp::Le, var(b), int(i64::from(hi))),
+                w2(PrimOp::Ge, var(b), int(i64::from(lo))),
+                w2(PrimOp::Le, var(b), int(i64::from(hi))),
             ),
-            p2(PrimOp::Sub, var(b), int(i64::from(lo) - value)),
+            w2(PrimOp::Sub, var(b), int(i64::from(lo) - value)),
             other,
         )
     };
@@ -708,16 +708,16 @@ fn parse_int(f: &mut Fresh, s: FrontendExpr, hex: FrontendExpr) -> FrontendExpr 
     const DONE: i64 = 3;
     const ERROR: i64 = 4;
     const MAX_EXPONENT: i64 = 100_000_000_000_000_000;
-    let is = |x: FrontendExpr, v: i64| p2(PrimOp::Eq, x, int(v));
-    let is_char = |x: &str, c: u8| p2(PrimOp::Eq, var(x), int(i64::from(c)));
+    let is = |x: FrontendExpr, v: i64| w2(PrimOp::Eq, x, int(v));
+    let is_char = |x: &str, c: u8| w2(PrimOp::Eq, var(x), int(i64::from(c)));
     let is_e = |x: &str| or(is_char(x, b'e'), is_char(x, b'E'));
-    let is_digit = |x: &str| p2(PrimOp::Ge, digit_value(x, bool_lit(false)), int(0));
-    let step = |c: &str, n: FrontendExpr| set(c, p2(PrimOp::Add, get(c), n));
+    let is_digit = |x: &str| w2(PrimOp::Ge, digit_value(x, bool_lit(false)), int(0));
+    let step = |c: &str, n: FrontendExpr| set(c, w2(PrimOp::Add, get(c), n));
     // The byte `n` after `i`, or `-1` after the end.
     let byte = |s: &str, i: &str, n: i64| {
-        let at = p2(PrimOp::Add, get(i), int(n));
+        let at = w2(PrimOp::Add, get(i), int(n));
         if_else(
-            p2(PrimOp::Lt, at.clone(), p1(PrimOp::StrLen, var(s))),
+            w2(PrimOp::Lt, at.clone(), p1(PrimOp::StrLen, var(s))),
             byte_at(s, at),
             int(-1),
         )
@@ -747,7 +747,7 @@ fn parse_int(f: &mut Fresh, s: FrontendExpr, hex: FrontendExpr) -> FrontendExpr 
     let skipped = |hex: FrontendExpr| {
         and(
             is_char(&c0, b'_'),
-            p2(PrimOp::Ge, digit_value(&c1, hex), int(0)),
+            w2(PrimOp::Ge, digit_value(&c1, hex), int(0)),
         )
     };
     let end = || if_else(is(var(&c0), -1), set(st, int(DONE)), set(st, int(ERROR)));
@@ -761,7 +761,7 @@ fn parse_int(f: &mut Fresh, s: FrontendExpr, hex: FrontendExpr) -> FrontendExpr 
     let exponent = to_exponent(f);
     let fraction = seq(f, vec![next()], set(st, int(FRACTION)));
     let whole = if_else(
-        p2(PrimOp::Ge, var(&d), int(0)),
+        w2(PrimOp::Ge, var(&d), int(0)),
         seq(f, vec![digit], next()),
         if_else(
             skipped(get(hexa)),
@@ -775,10 +775,10 @@ fn parse_int(f: &mut Fresh, s: FrontendExpr, hex: FrontendExpr) -> FrontendExpr 
     );
 
     // The zeros of the fraction count when another digit follows them.
-    let places = exact::tag(f, p2(PrimOp::Add, get(zeros), int(1)));
+    let places = exact::tag(f, w2(PrimOp::Add, get(zeros), int(1)));
     let scale = exact::mul_exp10(f, exact::lit(1), places);
     let digit = push(f, scale);
-    let places = p2(PrimOp::Add, get(zeros), int(1));
+    let places = w2(PrimOp::Add, get(zeros), int(1));
     let digit = seq(
         f,
         vec![digit, step(frac, places), set(zeros, int(0))],
@@ -791,7 +791,7 @@ fn parse_int(f: &mut Fresh, s: FrontendExpr, hex: FrontendExpr) -> FrontendExpr 
     );
     let exponent = to_exponent(f);
     let fraction = if_else(
-        p2(PrimOp::Gt, var(&d), int(0)),
+        w2(PrimOp::Gt, var(&d), int(0)),
         digit,
         if_else(
             is(var(&d), 0),
@@ -804,12 +804,12 @@ fn parse_int(f: &mut Fresh, s: FrontendExpr, hex: FrontendExpr) -> FrontendExpr 
         ),
     );
 
-    let larger = p2(PrimOp::Add, p2(PrimOp::Mul, get(exp), int(10)), var(&d));
+    let larger = w2(PrimOp::Add, w2(PrimOp::Mul, get(exp), int(10)), var(&d));
     let digit = seq(f, vec![set(exp, larger)], next());
     let exponent = if_else(
-        p2(PrimOp::Ge, var(&d), int(0)),
+        w2(PrimOp::Ge, var(&d), int(0)),
         if_else(
-            p2(PrimOp::Ge, get(exp), int(MAX_EXPONENT)),
+            w2(PrimOp::Ge, get(exp), int(MAX_EXPONENT)),
             set(st, int(ERROR)),
             digit,
         ),
@@ -835,7 +835,7 @@ fn parse_int(f: &mut Fresh, s: FrontendExpr, hex: FrontendExpr) -> FrontendExpr 
             ),
         ),
     );
-    let lp = while_loop(p2(PrimOp::Lt, get(st), int(DONE)), read);
+    let lp = while_loop(w2(PrimOp::Lt, get(st), int(DONE)), read);
 
     let result = bind(f, is(byte(&s0, i, 0), i64::from(b'-')), |f, neg| {
         let sign = or(var(neg), is(byte(&s0, i, 0), i64::from(b'+')));
@@ -850,16 +850,16 @@ fn parse_int(f: &mut Fresh, s: FrontendExpr, hex: FrontendExpr) -> FrontendExpr 
         let skip = seq(f, vec![set(hexa, bool_lit(true))], step(i, int(2)));
         let prefix = if_else(prefix, skip, unit());
         let first = bind(f, byte(&s0, i, 0), |_, c| {
-            let first = p2(PrimOp::Ge, digit_value(c, get(hexa)), int(0));
+            let first = w2(PrimOp::Ge, digit_value(c, get(hexa)), int(0));
             if_else(first, unit(), set(st, int(ERROR)))
         });
-        let places = exact::tag(f, p2(PrimOp::Sub, get(exp), get(frac)));
+        let places = exact::tag(f, w2(PrimOp::Sub, get(exp), get(frac)));
         let value = exact::mul_exp10(f, get(acc), places);
         let value = bind(f, value, |f, v| {
             let negated = exact::neg(f, var(v));
             if_else(var(neg), negated, var(v))
         });
-        let whole = and(is(get(st), DONE), p2(PrimOp::Ge, get(exp), get(frac)));
+        let whole = and(is(get(st), DONE), w2(PrimOp::Ge, get(exp), get(frac)));
         seq(
             f,
             vec![sign, prefix, first, lp],
@@ -945,18 +945,18 @@ fn advance_bytes(
     cell(f, i, |f, pos| {
         cell(f, n, |f, k| {
             let fwd = while_loop(
-                and(p2(PrimOp::Gt, get(k), int(0)), p2(PrimOp::Lt, get(pos), hi)),
+                and(w2(PrimOp::Gt, get(k), int(0)), w2(PrimOp::Lt, get(pos), hi)),
                 seq(
                     f,
                     vec![set(
                         pos,
-                        p2(PrimOp::Add, get(pos), utf8_len(byte_at(s, get(pos)))),
+                        w2(PrimOp::Add, get(pos), utf8_len(byte_at(s, get(pos)))),
                     )],
-                    set(k, p2(PrimOp::Sub, get(k), int(1))),
+                    set(k, w2(PrimOp::Sub, get(k), int(1))),
                 ),
             );
             let is_cont = |e: FrontendExpr| {
-                p2(
+                w2(
                     PrimOp::Eq,
                     p2(PrimOp::BitAnd, byte_at(s, e), int(0xC0)),
                     int(0x80),
@@ -965,18 +965,18 @@ fn advance_bytes(
             let back_one = seq(
                 f,
                 vec![
-                    set(pos, p2(PrimOp::Sub, get(pos), int(1))),
+                    set(pos, w2(PrimOp::Sub, get(pos), int(1))),
                     while_loop(
-                        and(p2(PrimOp::Gt, get(pos), int(0)), is_cont(get(pos))),
-                        set(pos, p2(PrimOp::Sub, get(pos), int(1))),
+                        and(w2(PrimOp::Gt, get(pos), int(0)), is_cont(get(pos))),
+                        set(pos, w2(PrimOp::Sub, get(pos), int(1))),
                     ),
                 ],
-                set(k, p2(PrimOp::Add, get(k), int(1))),
+                set(k, w2(PrimOp::Add, get(k), int(1))),
             );
             let bwd = while_loop(
                 and(
-                    p2(PrimOp::Lt, get(k), int(0)),
-                    p2(PrimOp::Gt, get(pos), int(0)),
+                    w2(PrimOp::Lt, get(k), int(0)),
+                    w2(PrimOp::Gt, get(pos), int(0)),
                 ),
                 back_one,
             );
@@ -993,10 +993,10 @@ fn vector_to_list(f: &mut Fresh, v: FrontendExpr, tail: FrontendExpr) -> Fronten
         cell(f, tail, |f, acc| {
             cell(f, p1(PrimOp::ArrayLen, var(v)), |f, i| {
                 let lp = while_loop(
-                    p2(PrimOp::Gt, get(i), int(0)),
+                    w2(PrimOp::Gt, get(i), int(0)),
                     seq(
                         f,
-                        vec![set(i, p2(PrimOp::Sub, get(i), int(1)))],
+                        vec![set(i, w2(PrimOp::Sub, get(i), int(1)))],
                         set(acc, cons(p2(PrimOp::ArrayGet, var(v), get(i)), get(acc))),
                     ),
                 );
@@ -1058,7 +1058,7 @@ fn vector_new(f: &mut Fresh, len: FrontendExpr, init: FrontendExpr) -> FrontendE
         return p2(PrimOp::ArrayNew, len, init);
     }
     bind(f, len, |_, n| {
-        let len = if_else(p2(PrimOp::Lt, var(n), int(0)), int(0), var(n));
+        let len = if_else(w2(PrimOp::Lt, var(n), int(0)), int(0), var(n));
         p2(PrimOp::ArrayNew, len, init)
     })
 }
@@ -1092,14 +1092,14 @@ fn assign_element(
 fn list_to_vector(f: &mut Fresh, l: FrontendExpr) -> FrontendExpr {
     bind(f, l, |f, l| {
         cell(f, int(0), |f, n| {
-            let count = for_list(f, var(l), |_, _| set(n, p2(PrimOp::Add, get(n), int(1))));
+            let count = for_list(f, var(l), |_, _| set(n, w2(PrimOp::Add, get(n), int(1))));
             let fill = bind(f, p2(PrimOp::ArrayNew, get(n), unit()), |f, v| {
                 cell(f, int(0), |f, i| {
                     let lp = for_list(f, var(l), |f, x| {
                         seq(
                             f,
                             vec![prim(PrimOp::ArraySet, vec![var(v), get(i), var(x)])],
-                            set(i, p2(PrimOp::Add, get(i), int(1))),
+                            set(i, w2(PrimOp::Add, get(i), int(1))),
                         )
                     });
                     seq(f, vec![lp], var(v))
@@ -1333,7 +1333,7 @@ pub(crate) fn lookup(full: &str) -> Option<Builder> {
                 count_chars(f, s, int(0), p1(P::StrLen, var(s)))
             })
         },
-        "std/core/string/contains" => |f, x| p2(P::Ge, index_of(f, a(x, 0), a(x, 1)), int(0)),
+        "std/core/string/contains" => |f, x| w2(P::Ge, index_of(f, a(x, 0), a(x, 1)), int(0)),
         "std/core/string/vector/join" => |f, x| vector_join(f, a(x, 0), None),
         "std/core/string/vectorsep/join" => |f, x| vector_join(f, a(x, 0), Some(a(x, 1))),
         "std/core/string/repeatz" => |f, x| repeat(f, a(x, 0), a(x, 1)),
@@ -1341,22 +1341,22 @@ pub(crate) fn lookup(full: &str) -> Option<Builder> {
         "std/core/string/to-lower" => |f, x| map_ascii(f, a(x, 0), 65, 90, 32),
         "std/core/string/trim-left" => |f, x| trim(f, a(x, 0), true),
         "std/core/string/trim-right" => |f, x| trim(f, a(x, 0), false),
-        "std/core/char/(==)" => |_, x| p2(P::Eq, a(x, 0), a(x, 1)),
-        "std/core/char/(!=)" => |_, x| p2(P::Ne, a(x, 0), a(x, 1)),
-        "std/core/char/(<=)" => |_, x| p2(P::Le, a(x, 0), a(x, 1)),
-        "std/core/char/(>=)" => |_, x| p2(P::Ge, a(x, 0), a(x, 1)),
-        "std/core/char/(<)" => |_, x| p2(P::Lt, a(x, 0), a(x, 1)),
-        "std/core/char/(>)" => |_, x| p2(P::Gt, a(x, 0), a(x, 1)),
+        "std/core/char/(==)" => |_, x| w2(P::Eq, a(x, 0), a(x, 1)),
+        "std/core/char/(!=)" => |_, x| w2(P::Ne, a(x, 0), a(x, 1)),
+        "std/core/char/(<=)" => |_, x| w2(P::Le, a(x, 0), a(x, 1)),
+        "std/core/char/(>=)" => |_, x| w2(P::Ge, a(x, 0), a(x, 1)),
+        "std/core/char/(<)" => |_, x| w2(P::Lt, a(x, 0), a(x, 1)),
+        "std/core/char/(>)" => |_, x| w2(P::Gt, a(x, 0), a(x, 1)),
         "std/core/sslice/length" => |_, x| p1(P::StrLen, a(x, 0)),
         "std/core/sslice/count" => |f, x| {
             with_slice(f, a(x, 0), |f, s, st, ln| {
-                count_chars(f, s, var(st), p2(P::Add, var(st), var(ln)))
+                count_chars(f, s, var(st), w2(P::Add, var(st), var(ln)))
             })
         },
         "std/core/sslice/first1" => |f, x| {
             bind(f, a(x, 0), |f, s| {
                 let n = if_else(
-                    p2(P::Gt, p1(P::StrLen, var(s)), int(0)),
+                    w2(P::Gt, p1(P::StrLen, var(s)), int(0)),
                     utf8_len(byte_at(s, int(0))),
                     int(0),
                 );
@@ -1368,7 +1368,7 @@ pub(crate) fn lookup(full: &str) -> Option<Builder> {
                 let len = p1(P::StrLen, var(s));
                 let start = advance_bytes(f, s, len.clone(), int(-1), len.clone());
                 bind(f, start, |f, st| {
-                    sslice(f, var(s), var(st), p2(P::Sub, len, var(st)))
+                    sslice(f, var(s), var(st), w2(P::Sub, len, var(st)))
                 })
             })
         },
@@ -1379,18 +1379,18 @@ pub(crate) fn lookup(full: &str) -> Option<Builder> {
         },
         "std/core/sslice/advance" => |f, x| {
             with_slice(f, a(x, 0), |f, s, st, ln| {
-                let end = p2(P::Add, var(st), var(ln));
+                let end = w2(P::Add, var(st), var(ln));
                 let total = p1(P::StrLen, var(s));
                 let ns = advance_bytes(f, s, var(st), a(x, 1), total.clone());
                 let ne = advance_bytes(f, s, end, a(x, 1), total);
                 bind(f, ns, |f, ns| {
                     bind(f, ne, |f, ne| {
-                        let len = p2(P::Sub, var(ne), var(ns));
+                        let len = w2(P::Sub, var(ne), var(ns));
                         sslice(
                             f,
                             var(s),
                             var(ns),
-                            if_else(p2(P::Lt, len.clone(), int(0)), int(0), len),
+                            if_else(w2(P::Lt, len.clone(), int(0)), int(0), len),
                         )
                     })
                 })
@@ -1398,16 +1398,16 @@ pub(crate) fn lookup(full: &str) -> Option<Builder> {
         },
         "std/core/sslice/extend" => |f, x| {
             with_slice(f, a(x, 0), |f, s, st, ln| {
-                let end = p2(P::Add, var(st), var(ln));
+                let end = w2(P::Add, var(st), var(ln));
                 let total = p1(P::StrLen, var(s));
                 let ne = advance_bytes(f, s, end, a(x, 1), total);
                 bind(f, ne, |f, ne| {
-                    let len = p2(P::Sub, var(ne), var(st));
+                    let len = w2(P::Sub, var(ne), var(st));
                     sslice(
                         f,
                         var(s),
                         var(st),
-                        if_else(p2(P::Lt, len.clone(), int(0)), int(0), len),
+                        if_else(w2(P::Lt, len.clone(), int(0)), int(0), len),
                     )
                 })
             })
@@ -1419,11 +1419,11 @@ pub(crate) fn lookup(full: &str) -> Option<Builder> {
                 let rest = sslice(
                     f,
                     var(s),
-                    p2(P::Add, var(st), var(&n)),
-                    p2(P::Sub, var(ln), var(&n)),
+                    w2(P::Add, var(st), var(&n)),
+                    w2(P::Sub, var(ln), var(&n)),
                 );
                 if_else(
-                    p2(P::Le, var(ln), int(0)),
+                    w2(P::Le, var(ln), int(0)),
                     nothing(),
                     let_in(
                         n.clone(),
@@ -1433,9 +1433,9 @@ pub(crate) fn lookup(full: &str) -> Option<Builder> {
                 )
             })
         },
-        "std/core/sslice/xindex-of" => |f, x| p2(P::Add, index_of(f, a(x, 0), a(x, 1)), int(1)),
+        "std/core/sslice/xindex-of" => |f, x| w2(P::Add, index_of(f, a(x, 0), a(x, 1)), int(1)),
         "std/core/sslice/xlast-index-of" => {
-            |f, x| p2(P::Add, last_index_of(f, a(x, 0), a(x, 1)), int(1))
+            |f, x| w2(P::Add, last_index_of(f, a(x, 0), a(x, 1)), int(1))
         }
         "std/core/sslice/xstarts-with" => |f, x| {
             bind(f, a(x, 0), |f, s| {
@@ -1445,10 +1445,10 @@ pub(crate) fn lookup(full: &str) -> Option<Builder> {
         "std/core/sslice/xends-with" => |f, x| {
             bind(f, a(x, 0), |f, s| {
                 bind(f, a(x, 1), |f, post| {
-                    let at = p2(P::Sub, p1(P::StrLen, var(s)), p1(P::StrLen, var(post)));
+                    let at = w2(P::Sub, p1(P::StrLen, var(s)), p1(P::StrLen, var(post)));
                     bind(f, at, |f, at| {
                         if_else(
-                            p2(P::Lt, var(at), int(0)),
+                            w2(P::Lt, var(at), int(0)),
                             bool_lit(false),
                             matches_at(f, s, post, var(at)),
                         )
@@ -1475,14 +1475,14 @@ pub(crate) fn lookup(full: &str) -> Option<Builder> {
                 bind(f, new, |f, v| {
                     cell(f, int(0), |f, i| {
                         let lp = while_loop(
-                            p2(P::Lt, get(i), var(n)),
+                            w2(P::Lt, get(i), var(n)),
                             seq(
                                 f,
                                 vec![prim(
                                     P::ArraySet,
                                     vec![var(v), get(i), call(x, 1, vec![get(i)])],
                                 )],
-                                set(i, p2(P::Add, get(i), int(1))),
+                                set(i, w2(P::Add, get(i), int(1))),
                             ),
                         );
                         seq(f, vec![lp], var(v))
@@ -1493,19 +1493,19 @@ pub(crate) fn lookup(full: &str) -> Option<Builder> {
         "std/core/vector/prim-empty" => |_, _| p2(P::ArrayNew, int(0), unit()),
         "std/core/vector/vlist" => |f, x| vector_to_list(f, a(x, 0), a(x, 1)),
         "std/core/vector/unvlist" => |f, x| list_to_vector(f, a(x, 0)),
-        "std/core/vector/ssize_t/(==)" => |_, x| p2(P::Eq, a(x, 0), a(x, 1)),
-        "std/core/vector/ssize_t/(!=)" => |_, x| p2(P::Ne, a(x, 0), a(x, 1)),
-        "std/core/vector/ssize_t/(<=)" => |_, x| p2(P::Le, a(x, 0), a(x, 1)),
-        "std/core/vector/ssize_t/(>=)" => |_, x| p2(P::Ge, a(x, 0), a(x, 1)),
-        "std/core/vector/ssize_t/(<)" => |_, x| p2(P::Lt, a(x, 0), a(x, 1)),
-        "std/core/vector/ssize_t/(>)" => |_, x| p2(P::Gt, a(x, 0), a(x, 1)),
-        "std/core/vector/ssize_t/(+)" => |_, x| p2(P::Add, a(x, 0), a(x, 1)),
-        "std/core/vector/ssize_t/(-)" => |_, x| p2(P::Sub, a(x, 0), a(x, 1)),
-        "std/core/vector/ssize_t/is-pos" => |_, x| p2(P::Gt, a(x, 0), int(0)),
-        "std/core/vector/ssize_t/is-neg" => |_, x| p2(P::Lt, a(x, 0), int(0)),
-        "std/core/vector/ssize_t/is-zero" => |_, x| p2(P::Eq, a(x, 0), int(0)),
-        "std/core/vector/ssize_t/decr" => |_, x| p2(P::Sub, a(x, 0), int(1)),
-        "std/core/vector/ssize_t/incr" => |_, x| p2(P::Add, a(x, 0), int(1)),
+        "std/core/vector/ssize_t/(==)" => |_, x| w2(P::Eq, a(x, 0), a(x, 1)),
+        "std/core/vector/ssize_t/(!=)" => |_, x| w2(P::Ne, a(x, 0), a(x, 1)),
+        "std/core/vector/ssize_t/(<=)" => |_, x| w2(P::Le, a(x, 0), a(x, 1)),
+        "std/core/vector/ssize_t/(>=)" => |_, x| w2(P::Ge, a(x, 0), a(x, 1)),
+        "std/core/vector/ssize_t/(<)" => |_, x| w2(P::Lt, a(x, 0), a(x, 1)),
+        "std/core/vector/ssize_t/(>)" => |_, x| w2(P::Gt, a(x, 0), a(x, 1)),
+        "std/core/vector/ssize_t/(+)" => |_, x| w2(P::Add, a(x, 0), a(x, 1)),
+        "std/core/vector/ssize_t/(-)" => |_, x| w2(P::Sub, a(x, 0), a(x, 1)),
+        "std/core/vector/ssize_t/is-pos" => |_, x| w2(P::Gt, a(x, 0), int(0)),
+        "std/core/vector/ssize_t/is-neg" => |_, x| w2(P::Lt, a(x, 0), int(0)),
+        "std/core/vector/ssize_t/is-zero" => |_, x| w2(P::Eq, a(x, 0), int(0)),
+        "std/core/vector/ssize_t/decr" => |_, x| w2(P::Sub, a(x, 0), int(1)),
+        "std/core/vector/ssize_t/incr" => |_, x| w2(P::Add, a(x, 0), int(1)),
         // Group 4: `std/num/int64`, `std/num/int32` (C `int64_t`/`int32_t` arithmetic on
         // unsigned operands, so wrapping around) and `std/num/float64` (C `double`).
         "std/num/int64/int64" => |f, x| clamp_bits(f, a(x, 0), 64),
@@ -1529,8 +1529,8 @@ pub(crate) fn lookup(full: &str) -> Option<Builder> {
         "std/num/int64/uint64" => |f, x| {
             bind(f, a(x, 0), |_, v| {
                 if_else(
-                    p2(P::Lt, var(v), int(0)),
-                    p2(P::Add, var(v), int(1i64 << 32)),
+                    w2(P::Lt, var(v), int(0)),
+                    w2(P::Add, var(v), int(1i64 << 32)),
                     var(v),
                 )
             })
@@ -1540,29 +1540,29 @@ pub(crate) fn lookup(full: &str) -> Option<Builder> {
         "std/num/int64/hilo32/int64" => |f, x| {
             let lo = bind(f, a(x, 1), |_, l| {
                 if_else(
-                    p2(P::Lt, var(l), int(0)),
-                    p2(P::Add, var(l), int(1i64 << 32)),
+                    w2(P::Lt, var(l), int(0)),
+                    w2(P::Add, var(l), int(1i64 << 32)),
                     var(l),
                 )
             });
-            let v = p2(P::Add, p2(P::Mul, a(x, 0), int(1i64 << 32)), lo);
+            let v = w2(P::Add, w2(P::Mul, a(x, 0), int(1i64 << 32)), lo);
             wrap(f, v, 64)
         },
-        "std/num/int64/(==)" | "std/num/int32/(==)" => |_, x| p2(P::Eq, a(x, 0), a(x, 1)),
-        "std/num/int64/(!=)" | "std/num/int32/(!=)" => |_, x| p2(P::Ne, a(x, 0), a(x, 1)),
-        "std/num/int64/(<=)" | "std/num/int32/(<=)" => |_, x| p2(P::Le, a(x, 0), a(x, 1)),
-        "std/num/int64/(>=)" | "std/num/int32/(>=)" => |_, x| p2(P::Ge, a(x, 0), a(x, 1)),
-        "std/num/int64/(<)" | "std/num/int32/(<)" => |_, x| p2(P::Lt, a(x, 0), a(x, 1)),
-        "std/num/int64/(>)" | "std/num/int32/(>)" => |_, x| p2(P::Gt, a(x, 0), a(x, 1)),
-        "std/num/int64/(+)" => |f, x| wrap(f, p2(P::Add, a(x, 0), a(x, 1)), 64),
-        "std/num/int64/(-)" => |f, x| wrap(f, p2(P::Sub, a(x, 0), a(x, 1)), 64),
-        "std/num/int64/(*)" => |f, x| wrap(f, p2(P::Mul, a(x, 0), a(x, 1)), 64),
-        "std/num/int32/(+)" => |f, x| wrap(f, p2(P::Add, a(x, 0), a(x, 1)), 32),
-        "std/num/int32/(-)" => |f, x| wrap(f, p2(P::Sub, a(x, 0), a(x, 1)), 32),
-        "std/num/int32/(*)" => |f, x| wrap(f, p2(P::Mul, a(x, 0), a(x, 1)), 32),
-        "std/num/int64/is-neg" | "std/num/int32/is-neg" => |_, x| p2(P::Lt, a(x, 0), int(0)),
-        "std/num/int64/is-pos" | "std/num/int32/is-pos" => |_, x| p2(P::Gt, a(x, 0), int(0)),
-        "std/num/int64/is-zero" | "std/num/int32/is-zero" => |_, x| p2(P::Eq, a(x, 0), int(0)),
+        "std/num/int64/(==)" | "std/num/int32/(==)" => |_, x| w2(P::Eq, a(x, 0), a(x, 1)),
+        "std/num/int64/(!=)" | "std/num/int32/(!=)" => |_, x| w2(P::Ne, a(x, 0), a(x, 1)),
+        "std/num/int64/(<=)" | "std/num/int32/(<=)" => |_, x| w2(P::Le, a(x, 0), a(x, 1)),
+        "std/num/int64/(>=)" | "std/num/int32/(>=)" => |_, x| w2(P::Ge, a(x, 0), a(x, 1)),
+        "std/num/int64/(<)" | "std/num/int32/(<)" => |_, x| w2(P::Lt, a(x, 0), a(x, 1)),
+        "std/num/int64/(>)" | "std/num/int32/(>)" => |_, x| w2(P::Gt, a(x, 0), a(x, 1)),
+        "std/num/int64/(+)" => |f, x| wrap(f, w2(P::Add, a(x, 0), a(x, 1)), 64),
+        "std/num/int64/(-)" => |f, x| wrap(f, w2(P::Sub, a(x, 0), a(x, 1)), 64),
+        "std/num/int64/(*)" => |f, x| wrap(f, w2(P::Mul, a(x, 0), a(x, 1)), 64),
+        "std/num/int32/(+)" => |f, x| wrap(f, w2(P::Add, a(x, 0), a(x, 1)), 32),
+        "std/num/int32/(-)" => |f, x| wrap(f, w2(P::Sub, a(x, 0), a(x, 1)), 32),
+        "std/num/int32/(*)" => |f, x| wrap(f, w2(P::Mul, a(x, 0), a(x, 1)), 32),
+        "std/num/int64/is-neg" | "std/num/int32/is-neg" => |_, x| w2(P::Lt, a(x, 0), int(0)),
+        "std/num/int64/is-pos" | "std/num/int32/is-pos" => |_, x| w2(P::Gt, a(x, 0), int(0)),
+        "std/num/int64/is-zero" | "std/num/int32/is-zero" => |_, x| w2(P::Eq, a(x, 0), int(0)),
         "std/num/int64/and" | "std/num/int32/and" => |_, x| p2(P::BitAnd, a(x, 0), a(x, 1)),
         "std/num/int64/or" | "std/num/int32/or" => |_, x| p2(P::BitOr, a(x, 0), a(x, 1)),
         "std/num/int64/xor" | "std/num/int32/xor" => |_, x| p2(P::BitXor, a(x, 0), a(x, 1)),
@@ -1706,7 +1706,7 @@ fn first_variable(f: &mut Fresh, names: &[&str], default: &str) -> FrontendExpr 
         let value = bind(f, p1(PrimOp::BytesNew, var(len)), |f, buffer| {
             bind(f, read(var(buffer), var(len)), |_, _| var(buffer))
         });
-        if_else(p2(PrimOp::Lt, var(len), int(0)), otherwise, value)
+        if_else(w2(PrimOp::Lt, var(len), int(0)), otherwise, value)
     })
 }
 

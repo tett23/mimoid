@@ -169,12 +169,17 @@ pub enum SsaInst {
     BinOp {
         dst: VReg,
         op: PrimOp,
+        /// The kind that the frontend gave. `expand_exact_ops` compares it with its choice, and
+        /// nothing after that reads it (root ADR 0471).
+        kind: IntKind,
         lhs: VReg,
         rhs: VReg,
     },
     UnOp {
         dst: VReg,
         op: PrimOp,
+        /// As in `BinOp`.
+        kind: IntKind,
         arg: VReg,
     },
     Select {
@@ -527,7 +532,21 @@ impl fmt::Display for SsaProgram {
                 let bparams: Vec<String> = bb.params.iter().map(|r| format!("v{r}")).collect();
                 writeln!(f, "  bb{}({}):", bb.id, bparams.join(", "))?;
                 for inst in &bb.insts {
-                    writeln!(f, "    {inst:?}")?;
+                    match inst {
+                        // A kind that is not known is left out.
+                        SsaInst::BinOp {
+                            kind: IntKind::Unresolved,
+                            ..
+                        }
+                        | SsaInst::UnOp {
+                            kind: IntKind::Unresolved,
+                            ..
+                        } => {
+                            let text = format!("{inst:?}").replacen("kind: Unresolved, ", "", 1);
+                            writeln!(f, "    {text}")?;
+                        }
+                        _ => writeln!(f, "    {inst:?}")?,
+                    }
                 }
                 writeln!(f, "    {:?}", bb.term)?;
             }

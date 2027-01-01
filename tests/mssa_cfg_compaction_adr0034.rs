@@ -1,6 +1,6 @@
 use mimoid::frontend_ir::{
-    FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendValType, MCORE_IR_SCHEMA_VERSION,
-    PrimOp,
+    FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendValType, IntKind,
+    MCORE_IR_SCHEMA_VERSION, PrimOp,
 };
 use mimoid::{
     CompileOptions, CompileOutput, EmitKind, MeteringMode, TargetTriple, compile_frontend_core,
@@ -10,7 +10,11 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn choose_module() -> FrontendCoreModule {
-    let prim = |op, args| FrontendExpr::Prim { op, args };
+    let prim = |op, args| FrontendExpr::Prim {
+        op,
+        kind: IntKind::Unresolved,
+        args,
+    };
     let x = || FrontendExpr::Var("x".into());
     FrontendCoreModule {
         origins: Vec::new(),

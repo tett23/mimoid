@@ -1,5 +1,5 @@
 use mimoid::builtins::ValType;
-use mimoid::mcore::{CoreHostEffect, PrimOp, Purity};
+use mimoid::mcore::{CoreHostEffect, IntKind, PrimOp, Purity};
 use mimoid::mssa::{SsaBlock, SsaFunc, SsaInst, SsaProgram, SsaTerm};
 use mimoid::wasm::emit_wasm_with_options;
 use mimoid::{AbiFuncSig, AbiManifest, CompileOptions, EmitKind, MeteringMode};
@@ -101,6 +101,7 @@ fn program() -> SsaProgram {
                     SsaInst::BinOp {
                         dst: 7,
                         op: PrimOp::Sub,
+                        kind: IntKind::Unresolved,
                         lhs: 3,
                         rhs: 6,
                     },

@@ -1203,6 +1203,49 @@ pub(super) fn record_rep(replacements: &mut Vec<VReg>, has_rep: &mut bool, dst: 
     *has_rep = true;
 }
 
+/// The integer kinds of the results that CSE can share. A kind tells only what is checked later, so
+/// two operations that differ only in whether their kind is known still become one.
+#[derive(Default)]
+struct IntKinds {
+    known: BTreeMap<VReg, IntKind>,
+    changed: BTreeSet<VReg>,
+}
+
+impl IntKinds {
+    fn define(&mut self, dst: VReg, kind: IntKind) {
+        if kind != IntKind::Unresolved {
+            self.known.insert(dst, kind);
+        }
+    }
+
+    /// Lets the operation that defines `existing` also stand for one of kind `kind`, unless the
+    /// kinds are in conflict.
+    fn join(&mut self, existing: VReg, kind: IntKind) -> bool {
+        let old = self.known.get(&existing).copied().unwrap_or_default();
+        let Some(new) = old.join(kind) else {
+            return false;
+        };
+        if new != old {
+            self.known.insert(existing, new);
+            self.changed.insert(existing);
+        }
+        true
+    }
+
+    fn write_back(&self, func: &mut SsaFunc) {
+        if self.changed.is_empty() {
+            return;
+        }
+        for inst in func.blocks.iter_mut().flat_map(|bb| &mut bb.insts) {
+            if let SsaInst::BinOp { dst, kind, .. } | SsaInst::UnOp { dst, kind, .. } = inst
+                && self.changed.contains(dst)
+            {
+                *kind = self.known[dst];
+            }
+        }
+    }
+}
+
 pub fn cse_ssa(
     func: &mut SsaFunc,
     func_purities: &BTreeMap<String, Purity>,
@@ -1224,6 +1267,7 @@ pub(super) fn cse_ssa_impl(
     let mut global_bools: Vec<Option<bool>> = Vec::new();
     let mut replacements: Vec<VReg> = vec![usize::MAX; num_vregs];
     let mut has_replacements = false;
+    let mut kinds = IntKinds::default();
 
     for bb_idx in 0..func.blocks.len() {
         if !reachable[bb_idx] {
@@ -1288,31 +1332,39 @@ pub(super) fn cse_ssa_impl(
                     }
                     local_bools[*dst] = Some(*val);
                 }
-                SsaInst::BinOp { dst, op, lhs, rhs }
-                    if is_reusable_inst(&inst)
-                        || matches!(
-                            op,
-                            PrimOp::BitAnd
-                                | PrimOp::BitOr
-                                | PrimOp::BitXor
-                                | PrimOp::Shl
-                                | PrimOp::AShr
-                                | PrimOp::LShr
-                                | PrimOp::ULt
-                                | PrimOp::ULe
-                                | PrimOp::UGt
-                                | PrimOp::UGe
-                                | PrimOp::Div
-                                | PrimOp::Mod
-                                | PrimOp::UDiv
-                                | PrimOp::UMod
-                        ) =>
+                SsaInst::BinOp {
+                    dst,
+                    op,
+                    kind,
+                    lhs,
+                    rhs,
+                } if is_reusable_inst(&inst)
+                    || matches!(
+                        op,
+                        PrimOp::BitAnd
+                            | PrimOp::BitOr
+                            | PrimOp::BitXor
+                            | PrimOp::Shl
+                            | PrimOp::AShr
+                            | PrimOp::LShr
+                            | PrimOp::ULt
+                            | PrimOp::ULe
+                            | PrimOp::UGt
+                            | PrimOp::UGe
+                            | PrimOp::Div
+                            | PrimOp::Mod
+                            | PrimOp::UDiv
+                            | PrimOp::UMod
+                    ) =>
                 {
                     let involves_small_int = func.vreg_types.get(*lhs).copied()
                         == Some(ValType::SmallInt)
                         || func.vreg_types.get(*rhs).copied() == Some(ValType::SmallInt)
                         || func.vreg_types.get(*dst).copied() == Some(ValType::SmallInt);
+                    // An exact operation on known 64-bit integers has the wrong mark, which
+                    // `expand_exact_ops` reports: it must not be folded away here.
                     if !involves_small_int
+                        && *kind != IntKind::Exact
                         && let (Some(cl), Some(cr)) = (
                             local_consts.get(*lhs).copied().flatten(),
                             local_consts.get(*rhs).copied().flatten(),
@@ -1379,18 +1431,26 @@ pub(super) fn cse_ssa_impl(
                         }
                         let key = ExprKey::BinOp(prim_code(*op), l, r);
                         if let Some(&existing) = local_map.get(&key) {
+                            if !kinds.join(existing, *kind) {
+                                new_insts.push(inst);
+                                continue;
+                            }
                             record_rep(&mut replacements, &mut has_replacements, *dst, existing);
                             stats.cse_eliminated += 1;
                             continue;
                         }
                         local_map.insert(key, *dst);
+                        kinds.define(*dst, *kind);
                     }
                 }
-                SsaInst::UnOp { dst, op, arg } if matches!(op, PrimOp::Neg | PrimOp::BitNot) => {
+                SsaInst::UnOp { dst, op, kind, arg }
+                    if matches!(op, PrimOp::Neg | PrimOp::BitNot) =>
+                {
                     let involves_small_int = func.vreg_types.get(*arg).copied()
                         == Some(ValType::SmallInt)
                         || func.vreg_types.get(*dst).copied() == Some(ValType::SmallInt);
                     if !involves_small_int
+                        && *kind != IntKind::Exact
                         && let Some(c) = local_consts.get(*arg).copied().flatten()
                     {
                         let fv = match op {
@@ -1414,11 +1474,16 @@ pub(super) fn cse_ssa_impl(
                     }
                     let key = ExprKey::UnOp(prim_code(*op), *arg);
                     if let Some(&existing) = local_map.get(&key) {
+                        if !kinds.join(existing, *kind) {
+                            new_insts.push(inst);
+                            continue;
+                        }
                         record_rep(&mut replacements, &mut has_replacements, *dst, existing);
                         stats.cse_eliminated += 1;
                         continue;
                     }
                     local_map.insert(key, *dst);
+                    kinds.define(*dst, *kind);
                 }
                 SsaInst::Select {
                     dst,
@@ -1481,6 +1546,7 @@ pub(super) fn cse_ssa_impl(
             global_bools = local_bools;
         }
     }
+    kinds.write_back(func);
     if has_replacements {
         let mut resolved = vec![usize::MAX; replacements.len()];
         for (k, &v) in replacements.iter().enumerate() {
@@ -2011,6 +2077,7 @@ pub(super) fn compute_small_int_taint(
                         op: PrimOp::Add | PrimOp::Sub | PrimOp::Mul,
                         lhs,
                         rhs,
+                        ..
                     } if (*lhs < n && tainted[*lhs])
                         || (*rhs < n && tainted[*rhs])
                         || (*dst < n && tainted[*dst]) =>
@@ -2021,6 +2088,7 @@ pub(super) fn compute_small_int_taint(
                         dst,
                         op: PrimOp::Neg,
                         arg,
+                        ..
                     } if *arg < n && tainted[*arg] => {
                         mark(&mut tainted, *dst, &mut changed);
                     }
@@ -2098,17 +2166,18 @@ pub(super) fn reassociate_int_ops_impl(
                 || func.vreg_types.get(r).copied() == Some(ValType::Float64)
         })
         .collect();
-    let is_safe_add_sub = |inst: &SsaInst| -> Option<(VReg, PrimOp, VReg, VReg)> {
+    let is_safe_add_sub = |inst: &SsaInst| -> Option<(VReg, PrimOp, IntKind, VReg, VReg)> {
         if let SsaInst::BinOp {
             dst,
             op: op @ (PrimOp::Add | PrimOp::Sub),
+            kind: kind @ (IntKind::Wrap64 | IntKind::Unresolved),
             lhs,
             rhs,
         } = inst
         {
             let is_bad = |r: VReg| non_wrapping.get(r).copied() == Some(true);
             if !is_bad(*dst) && !is_bad(*lhs) && !is_bad(*rhs) {
-                return Some((*dst, *op, *lhs, *rhs));
+                return Some((*dst, *op, *kind, *lhs, *rhs));
             }
         }
         None
@@ -2179,7 +2248,7 @@ pub(super) fn reassociate_int_ops_impl(
             continue;
         }
         let insts_snapshot = func.blocks[bb_idx].insts.clone();
-        let mut local_defs: BTreeMap<VReg, (usize, PrimOp, VReg, VReg)> = BTreeMap::new();
+        let mut local_defs: BTreeMap<VReg, (usize, PrimOp, IntKind, VReg, VReg)> = BTreeMap::new();
         let mut local_consts = if bb_idx == 0 {
             BTreeMap::new()
         } else {
@@ -2193,13 +2262,13 @@ pub(super) fn reassociate_int_ops_impl(
             {
                 local_consts.insert(*dst, *val);
             }
-            if let Some((dst, op, lhs, rhs)) = is_safe_add_sub(inst) {
-                local_defs.insert(dst, (i_idx, op, lhs, rhs));
+            if let Some((dst, op, kind, lhs, rhs)) = is_safe_add_sub(inst) {
+                local_defs.insert(dst, (i_idx, op, kind, lhs, rhs));
             }
         }
         // Mark interior nodes whose sole use is another safe Add/Sub in this same block.
         for inst in &insts_snapshot {
-            if let Some((_dst, _op, lhs, rhs)) = is_safe_add_sub(inst) {
+            if let Some((_dst, _op, _kind, lhs, rhs)) = is_safe_add_sub(inst) {
                 for child in [lhs, rhs] {
                     if child < n && use_counts[child] == 1 && local_defs.contains_key(&child) {
                         interior_nodes.insert(child);
@@ -2210,7 +2279,7 @@ pub(super) fn reassociate_int_ops_impl(
 
         let mut new_insts = Vec::with_capacity(insts_snapshot.len());
         for (i_idx, inst) in insts_snapshot.into_iter().enumerate() {
-            let Some((dst, op, lhs, rhs)) = is_safe_add_sub(&inst) else {
+            let Some((dst, op, mut kind, lhs, rhs)) = is_safe_add_sub(&inst) else {
                 new_insts.push(inst);
                 continue;
             };
@@ -2219,7 +2288,8 @@ pub(super) fn reassociate_int_ops_impl(
                 continue;
             }
 
-            // Flatten maximal Add/Sub tree rooted at `inst`.
+            // Flatten maximal Add/Sub tree rooted at `inst`. The new operations have the kind of
+            // the old ones when it is the same for all of them.
             let mut const_sum = 0i64;
             let mut const_leaves = 0usize;
             let mut raw_terms: Vec<(bool, VReg)> = Vec::new();
@@ -2247,9 +2317,12 @@ pub(super) fn reassociate_int_ops_impl(
                     && r != dst
                     && r < n
                     && use_counts[r] == 1
-                    && let Some(&(def_i, inner_op, il, ir)) = local_defs.get(&r)
+                    && let Some(&(def_i, inner_op, inner_kind, il, ir)) = local_defs.get(&r)
                     && def_i < i_idx
                 {
+                    if inner_kind != kind {
+                        kind = IntKind::Unresolved;
+                    }
                     match inner_op {
                         PrimOp::Add => {
                             stack.push((sign, ir, depth + 1));
@@ -2330,6 +2403,7 @@ pub(super) fn reassociate_int_ops_impl(
                             target_vec.push(SsaInst::BinOp {
                                 dst: next,
                                 op: if s { PrimOp::Add } else { PrimOp::Sub },
+                                kind,
                                 lhs: acc,
                                 rhs: r,
                             });
@@ -2352,6 +2426,7 @@ pub(super) fn reassociate_int_ops_impl(
                             target_vec.push(SsaInst::BinOp {
                                 dst: next,
                                 op: sub_op,
+                                kind,
                                 lhs: acc,
                                 rhs: c_reg,
                             });
@@ -2368,6 +2443,7 @@ pub(super) fn reassociate_int_ops_impl(
                             target_vec.push(SsaInst::BinOp {
                                 dst: next,
                                 op: PrimOp::Add,
+                                kind,
                                 lhs: neg_acc,
                                 rhs: r,
                             });
@@ -2385,6 +2461,7 @@ pub(super) fn reassociate_int_ops_impl(
                             target_vec.push(SsaInst::BinOp {
                                 dst: next,
                                 op: PrimOp::Sub,
+                                kind,
                                 lhs: c_reg,
                                 rhs: neg_acc,
                             });
@@ -2414,7 +2491,7 @@ pub(super) fn reassociate_int_ops_impl(
             }
 
             stats.cse_eliminated += 1;
-            emit_linear_int_chain(func, &mut new_insts, dst, var_terms, const_sum);
+            emit_linear_int_chain(func, &mut new_insts, dst, kind, var_terms, const_sum);
         }
         func.blocks[bb_idx].insts = new_insts;
     }
@@ -2428,6 +2505,7 @@ pub(super) fn emit_linear_int_chain(
     func: &mut SsaFunc,
     out: &mut Vec<SsaInst>,
     dst: VReg,
+    kind: IntKind,
     mut terms: Vec<(bool, VReg)>,
     mut const_sum: i64,
 ) {
@@ -2474,6 +2552,7 @@ pub(super) fn emit_linear_int_chain(
         out.push(SsaInst::BinOp {
             dst: out_dst,
             op: if sign { PrimOp::Add } else { PrimOp::Sub },
+            kind,
             lhs: acc,
             rhs: r,
         });
@@ -2490,6 +2569,7 @@ pub(super) fn emit_linear_int_chain(
         out.push(SsaInst::BinOp {
             dst,
             op,
+            kind,
             lhs: acc,
             rhs: c_reg,
         });

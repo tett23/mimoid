@@ -306,7 +306,7 @@ jobs:
   formal-nightly:
     if: ${{ !inputs.only_cache }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -324,6 +324,50 @@ jobs:
         env:
           TLA2TOOLS_JAR: ${{ runner.temp }}/tla2tools.jar
         run: sh scripts/ci/check-formal.sh --tla
+      - name: Install Lean v4.36.0 and Rust for the proofs about mCore
+        run: |
+          "$HOME/.elan/bin/elan" toolchain install leanprover/lean4:v4.36.0
+          rustup toolchain install stable --profile minimal
+      - name: Cache libpeghs
+        id: cache-libpeghs
+        uses: actions/cache@v4
+        with:
+          path: languages/.libpeghs/b4d5179
+          key: ${{ runner.os }}-libpeghs-b4d5179
+      - name: Set up Haskell for libpeghs source build
+        if: steps.cache-libpeghs.outputs.cache-hit != 'true'
+        uses: haskell-actions/setup@0f8e8c99d88aeb3fbfd523f1ef2c6f762d10d64d # v2.12.1
+        with:
+          ghc-version: '9.10.3'
+          cabal-version: '3.16.1.0'
+          cabal-update: true
+      - name: Install Linux libpeghs build dependencies
+        if: steps.cache-libpeghs.outputs.cache-hit != 'true' && runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgmp-dev libffi-dev patchelf
+      - name: Fetch libpeghs
+        if: steps.cache-libpeghs.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sh scripts/fetch-libpeghs.sh
+      - name: Cache Koka stdlib
+        uses: actions/cache@v4
+        with:
+          path: |
+            languages/koka/lib/std
+            languages/koka/lib/LICENSE
+            languages/koka/lib/.fetched-rev
+          key: ${{ runner.os }}-koka-lib-6ae3355
+      - name: Fetch Koka stdlib
+        run: sh scripts/fetch-lang-libs.sh koka
+      - name: Check proofs about mCore (root ADR 0471)
+        env:
+          LIBPEGHS_DIR: ${{ github.workspace }}/languages/.libpeghs/b4d5179
+          CARGO_PROFILE_TEST_DEBUG: '0'
+          RUSTUP_TOOLCHAIN: stable
+          CARGO_INCREMENTAL: '0'
+        run: sh scripts/ci/check-mcore-proofs.sh
 
   nightly-budgets:
     if: ${{ !inputs.only_cache }}

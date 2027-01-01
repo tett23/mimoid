@@ -210,7 +210,7 @@ impl Lw<'_> {
             Some(m) => {
                 let raw = match m.c.class {
                     CAbiClass::Pointer => app(self.exts_fn("rawAddr#"), vec![var(&r)]),
-                    CAbiClass::Bool => prim(PrimOp::Ne, vec![var(&r), int(0)]),
+                    CAbiClass::Bool => prim_w64(PrimOp::Ne, vec![var(&r), int(0)]),
                     _ => var(&r),
                 };
                 self.wrap_newtypes(raw, m)?
@@ -237,7 +237,7 @@ impl Lw<'_> {
         for (p, m) in params.iter().zip(&sig.params) {
             let raw = match m.c.class {
                 CAbiClass::Pointer => app(self.exts_fn("rawAddr#"), vec![var(p)]),
-                CAbiClass::Bool => prim(PrimOp::Ne, vec![var(p), int(0)]),
+                CAbiClass::Bool => prim_w64(PrimOp::Ne, vec![var(p), int(0)]),
                 _ => var(p),
             };
             args.push(self.wrap_newtypes(raw, m)?);

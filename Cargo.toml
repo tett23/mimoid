@@ -3,6 +3,7 @@ members = [
   "crates/mimoid-ir",
   "crates/mimoid-wasm",
   "crates/mimoid-native",
+  "crates/mimoid-proof",
   ".",
 ]
 exclude = [

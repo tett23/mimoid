@@ -11,7 +11,7 @@ use mimoid::mssa::{
     lower_to_ssa_profiled_with_worklist_and_simd,
 };
 use mimoid::{
-    CompileOptions, ConcurrencyMode, EmitKind, OptimizationStats, PrimOp, TailCallMode,
+    CompileOptions, ConcurrencyMode, EmitKind, IntKind, OptimizationStats, PrimOp, TailCallMode,
     TargetTriple, compile_frontend_core,
 };
 use std::cell::Cell;
@@ -39,7 +39,11 @@ pub fn int(n: i64) -> E {
 }
 
 pub fn prim(op: PrimOp, args: Vec<E>) -> E {
-    E::Prim { op, args }
+    E::Prim {
+        op,
+        kind: IntKind::Unresolved,
+        args,
+    }
 }
 
 pub fn add(a: E, b: E) -> E {

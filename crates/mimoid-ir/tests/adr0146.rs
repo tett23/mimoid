@@ -1,7 +1,7 @@
 use mimoid_ir::builtins::{CtorInfo, ValType};
 use mimoid_ir::frontend_ir::InlineHint;
 use mimoid_ir::mcore::{
-    CoreAlt, CoreExpr, CoreFunc, CoreProgram, OptimizationStats, PrimOp, Purity,
+    CoreAlt, CoreExpr, CoreFunc, CoreProgram, IntKind, OptimizationStats, PrimOp, Purity,
     optimize_core_program,
 };
 use mimoid_ir::mssa::{
@@ -127,6 +127,7 @@ fn adr0146_i1_i2_i3_shared_vs_unique_reuse_soundness() {
                     fields: vec![
                         CoreExpr::Prim {
                             op: PrimOp::Add,
+                            kind: IntKind::Unresolved,
                             args: vec![CoreExpr::Var(syms.intern("h")), CoreExpr::IntLit(1)],
                         },
                         CoreExpr::Var(syms.intern("t")),
@@ -161,6 +162,7 @@ fn adr0146_i1_i2_i3_shared_vs_unique_reuse_soundness() {
                     fields: vec![
                         CoreExpr::Prim {
                             op: PrimOp::Add,
+                            kind: IntKind::Unresolved,
                             args: vec![CoreExpr::Var(syms.intern("h")), CoreExpr::IntLit(1)],
                         },
                         CoreExpr::Var(syms.intern("t")),
@@ -442,6 +444,7 @@ fn adr0146_i1_i2_tailcall_ownership_transfer_soundness() {
         CoreExpr::If {
             cond: Box::new(CoreExpr::Prim {
                 op: PrimOp::Le,
+                kind: IntKind::Unresolved,
                 args: vec![CoreExpr::Var(syms.intern("n")), CoreExpr::IntLit(0)],
             }),
             then_br: Box::new(CoreExpr::Var(syms.intern("b"))),
@@ -450,6 +453,7 @@ fn adr0146_i1_i2_tailcall_ownership_transfer_soundness() {
                 args: vec![
                     CoreExpr::Prim {
                         op: PrimOp::Sub,
+                        kind: IntKind::Unresolved,
                         args: vec![CoreExpr::Var(syms.intern("n")), CoreExpr::IntLit(1)],
                     },
                     CoreExpr::MakeCon {
@@ -564,6 +568,7 @@ fn adr0146_i7_field_from_scrutinee_enables_reuse() {
                                         CoreExpr::Var(syms.intern("ll")),
                                         CoreExpr::Prim {
                                             op: PrimOp::Add,
+                                            kind: IntKind::Unresolved,
                                             args: vec![
                                                 CoreExpr::Var(syms.intern("lv")),
                                                 CoreExpr::IntLit(1),
@@ -666,6 +671,7 @@ fn adr0146_i6_mcore_partial_pure_let_preserved_and_not_promoted() {
                 purity: Purity::TotalPure,
                 value: Box::new(CoreExpr::Prim {
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     args: vec![CoreExpr::IntLit(1), CoreExpr::IntLit(2)],
                 }),
                 body: Box::new(CoreExpr::IntLit(42)),
@@ -749,6 +755,7 @@ fn adr0146_i4_drop_reuse_downgraded_when_not_consumed_on_all_paths() {
                     body: CoreExpr::If {
                         cond: Box::new(CoreExpr::Prim {
                             op: PrimOp::Eq,
+                            kind: IntKind::Unresolved,
                             args: vec![
                                 CoreExpr::Var(syms.intern("x")),
                                 CoreExpr::Var(syms.intern("v")),
@@ -766,6 +773,7 @@ fn adr0146_i4_drop_reuse_downgraded_when_not_consumed_on_all_paths() {
                                 CoreExpr::If {
                                     cond: Box::new(CoreExpr::Prim {
                                         op: PrimOp::Lt,
+                                        kind: IntKind::Unresolved,
                                         args: vec![
                                             CoreExpr::Var(syms.intern("x")),
                                             CoreExpr::Var(syms.intern("v")),
@@ -856,6 +864,7 @@ fn adr0146_i4_drop_reuse_kept_when_consumed_on_all_paths() {
                         fields: vec![
                             CoreExpr::Prim {
                                 op: PrimOp::Add,
+                                kind: IntKind::Unresolved,
                                 args: vec![CoreExpr::Var(syms.intern("a")), CoreExpr::IntLit(1)],
                             },
                             CoreExpr::Var(syms.intern("b")),
@@ -925,6 +934,7 @@ fn reuse_without_reads(arity: usize) -> SsaProgram {
                 SsaInst::BinOp {
                     dst: 3,
                     op: PrimOp::Eq,
+                    kind: IntKind::Unresolved,
                     lhs: 1,
                     rhs: 2,
                 },

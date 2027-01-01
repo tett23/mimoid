@@ -1,6 +1,6 @@
 use mimoid::frontend_ir::{
     CycleMode, FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendHostEffect,
-    FrontendRecBinding, FrontendValType, MCORE_BIN_FLAG_LETREC, MCORE_BIN_MAGIC,
+    FrontendRecBinding, FrontendValType, IntKind, MCORE_BIN_FLAG_LETREC, MCORE_BIN_MAGIC,
     MCORE_IR_SCHEMA_VERSION, MCORE_IR_SCHEMA_VERSION_V2, PrimOp, Purity,
     parse_frontend_core_binary,
 };
@@ -212,6 +212,7 @@ fn adr0019_i1_i2_mcor_letrec_roundtrip_and_validation() {
                         cycle_mode: CycleMode::Blackhole,
                         value: Box::new(FrontendExpr::Prim {
                             op: PrimOp::Add,
+                            kind: IntKind::Unresolved,
                             args: vec![
                                 FrontendExpr::Force(Box::new(FrontendExpr::Var("b".to_owned()))),
                                 FrontendExpr::IntLit(1),
@@ -327,6 +328,7 @@ fn mutual_closures_and_data_module() -> FrontendCoreModule {
                 body: FrontendExpr::If {
                     cond: Box::new(FrontendExpr::Prim {
                         op: PrimOp::Eq,
+                        kind: IntKind::Unresolved,
                         args: vec![FrontendExpr::Var("n".to_owned()), FrontendExpr::IntLit(0)],
                     }),
                     then_br: Box::new(FrontendExpr::IntLit(1)),
@@ -334,6 +336,7 @@ fn mutual_closures_and_data_module() -> FrontendCoreModule {
                         closure: Box::new(FrontendExpr::Var("odd_clo".to_owned())),
                         args: vec![FrontendExpr::Prim {
                             op: PrimOp::Sub,
+                            kind: IntKind::Unresolved,
                             args: vec![FrontendExpr::Var("n".to_owned()), FrontendExpr::IntLit(1)],
                         }],
                         is_tail: true,
@@ -354,6 +357,7 @@ fn mutual_closures_and_data_module() -> FrontendCoreModule {
                 body: FrontendExpr::If {
                     cond: Box::new(FrontendExpr::Prim {
                         op: PrimOp::Eq,
+                        kind: IntKind::Unresolved,
                         args: vec![FrontendExpr::Var("n".to_owned()), FrontendExpr::IntLit(0)],
                     }),
                     then_br: Box::new(FrontendExpr::IntLit(0)),
@@ -361,6 +365,7 @@ fn mutual_closures_and_data_module() -> FrontendCoreModule {
                         closure: Box::new(FrontendExpr::Var("even_clo".to_owned())),
                         args: vec![FrontendExpr::Prim {
                             op: PrimOp::Sub,
+                            kind: IntKind::Unresolved,
                             args: vec![FrontendExpr::Var("n".to_owned()), FrontendExpr::IntLit(1)],
                         }],
                         is_tail: true,
@@ -381,6 +386,7 @@ fn mutual_closures_and_data_module() -> FrontendCoreModule {
                 body: FrontendExpr::If {
                     cond: Box::new(FrontendExpr::Prim {
                         op: PrimOp::Le,
+                        kind: IntKind::Unresolved,
                         args: vec![FrontendExpr::Var("k".to_owned()), FrontendExpr::IntLit(0)],
                     }),
                     then_br: Box::new(FrontendExpr::IntLit(0)),
@@ -394,6 +400,7 @@ fn mutual_closures_and_data_module() -> FrontendCoreModule {
                             bindings: vec!["h".to_owned(), "t".to_owned()],
                             body: FrontendExpr::Prim {
                                 op: PrimOp::Add,
+                                kind: IntKind::Unresolved,
                                 args: vec![
                                     FrontendExpr::Var("h".to_owned()),
                                     FrontendExpr::App {
@@ -402,6 +409,7 @@ fn mutual_closures_and_data_module() -> FrontendCoreModule {
                                             FrontendExpr::Var("t".to_owned()),
                                             FrontendExpr::Prim {
                                                 op: PrimOp::Sub,
+                                                kind: IntKind::Unresolved,
                                                 args: vec![
                                                     FrontendExpr::Var("k".to_owned()),
                                                     FrontendExpr::IntLit(1),
@@ -500,6 +508,7 @@ fn mutual_closures_and_data_module() -> FrontendCoreModule {
                     ],
                     body: Box::new(FrontendExpr::Prim {
                         op: PrimOp::Add,
+                        kind: IntKind::Unresolved,
                         args: vec![
                             FrontendExpr::App {
                                 func: "sum_stream".to_owned(),
@@ -577,6 +586,7 @@ fn adr0019_i3_strict_cycle_error_preserved() {
                         cycle_mode: CycleMode::StrictCycleError,
                         value: CoreExpr::Prim {
                             op: PrimOp::Add,
+                            kind: IntKind::Unresolved,
                             args: vec![CoreExpr::Var(s_y), CoreExpr::IntLit(1)],
                         },
                     },
@@ -585,6 +595,7 @@ fn adr0019_i3_strict_cycle_error_preserved() {
                         cycle_mode: CycleMode::StrictCycleError,
                         value: CoreExpr::Prim {
                             op: PrimOp::Add,
+                            kind: IntKind::Unresolved,
                             args: vec![CoreExpr::Var(s_x), CoreExpr::IntLit(1)],
                         },
                     },
@@ -637,6 +648,7 @@ fn memo_and_lazy_module() -> FrontendCoreModule {
                 inline_hint: Default::default(),
                 body: FrontendExpr::Prim {
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     args: vec![FrontendExpr::Var("x".to_owned()), FrontendExpr::IntLit(10)],
                 },
             },
@@ -663,6 +675,7 @@ fn memo_and_lazy_module() -> FrontendCoreModule {
                     }),
                     body: Box::new(FrontendExpr::Prim {
                         op: PrimOp::Add,
+                        kind: IntKind::Unresolved,
                         args: vec![
                             FrontendExpr::Force(Box::new(FrontendExpr::Var("t".to_owned()))),
                             FrontendExpr::Force(Box::new(FrontendExpr::Var("t".to_owned()))),
@@ -687,11 +700,13 @@ fn memo_and_lazy_module() -> FrontendCoreModule {
                     cycle_mode: CycleMode::Blackhole,
                     value: Box::new(FrontendExpr::Prim {
                         op: PrimOp::Div,
+                        kind: IntKind::Unresolved,
                         args: vec![FrontendExpr::IntLit(1), FrontendExpr::IntLit(0)],
                     }),
                     body: Box::new(FrontendExpr::If {
                         cond: Box::new(FrontendExpr::Prim {
                             op: PrimOp::Ne,
+                            kind: IntKind::Unresolved,
                             args: vec![
                                 FrontendExpr::Var("flag".to_owned()),
                                 FrontendExpr::IntLit(0),
@@ -817,6 +832,7 @@ fn cyclic_blackhole_module() -> FrontendCoreModule {
                     cycle_mode: CycleMode::Blackhole,
                     value: Box::new(FrontendExpr::Prim {
                         op: PrimOp::Add,
+                        kind: IntKind::Unresolved,
                         args: vec![
                             FrontendExpr::Force(Box::new(FrontendExpr::Var("x".to_owned()))),
                             FrontendExpr::IntLit(1),
@@ -845,6 +861,7 @@ fn cyclic_blackhole_module() -> FrontendCoreModule {
                             cycle_mode: CycleMode::Blackhole,
                             value: Box::new(FrontendExpr::Prim {
                                 op: PrimOp::Add,
+                                kind: IntKind::Unresolved,
                                 args: vec![
                                     FrontendExpr::Force(Box::new(FrontendExpr::Var(
                                         "b".to_owned(),
@@ -858,6 +875,7 @@ fn cyclic_blackhole_module() -> FrontendCoreModule {
                             cycle_mode: CycleMode::Blackhole,
                             value: Box::new(FrontendExpr::Prim {
                                 op: PrimOp::Add,
+                                kind: IntKind::Unresolved,
                                 args: vec![
                                     FrontendExpr::Force(Box::new(FrontendExpr::Var(
                                         "a".to_owned(),

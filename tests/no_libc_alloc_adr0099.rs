@@ -1,5 +1,5 @@
 use mimoid::frontend_ir::{
-    FrontendCoreModule, FrontendCtor, FrontendExpr, FrontendFunc, FrontendValType,
+    FrontendCoreModule, FrontendCtor, FrontendExpr, FrontendFunc, FrontendValType, IntKind,
     MCORE_IR_SCHEMA_VERSION_V2, PrimOp,
 };
 use mimoid::mcore::Purity;
@@ -222,6 +222,7 @@ fn echo_bytes_frontend_module() -> FrontendCoreModule {
                 fields: vec![
                     FrontendExpr::Prim {
                         op: PrimOp::BytesLen,
+                        kind: IntKind::Unresolved,
                         args: vec![FrontendExpr::Var("bs".to_owned())],
                     },
                     FrontendExpr::Var("bs".to_owned()),

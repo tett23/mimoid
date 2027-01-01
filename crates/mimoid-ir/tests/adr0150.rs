@@ -6,7 +6,7 @@ use mimoid_ir::frontend_ir::{
 };
 use mimoid_ir::mcore::{
     ConstraintPred, CoreExpr, CoreFunc, CoreProgram, CoreRecBinding, CycleMode, HandlerKind,
-    InlineHint, OptimizationStats, PrimOp, Purity, break_cyclic_closure_letrecs,
+    InlineHint, IntKind, OptimizationStats, PrimOp, Purity, break_cyclic_closure_letrecs,
     has_cyclic_closure_letrec,
 };
 use mimoid_ir::mssa::{
@@ -77,6 +77,7 @@ fn sample_all_33_variants_expr() -> FrontendExpr {
                         default: Some(Box::new(FrontendExpr::If {
                             cond: Box::new(FrontendExpr::Prim {
                                 op: PrimOp::Eq,
+                                kind: IntKind::Unresolved,
                                 args: vec![FrontendExpr::IntLit(1), FrontendExpr::IntLit(1)],
                             }),
                             then_br: Box::new(FrontendExpr::App {
@@ -186,6 +187,7 @@ fn adr0150_i1_mcor_v1_v2_wire_roundtrip_unchanged() {
             inline_hint: InlineHint::None,
             body: FrontendExpr::Prim {
                 op: PrimOp::Add,
+                kind: IntKind::Unresolved,
                 args: vec![FrontendExpr::Var("x".to_owned()), FrontendExpr::IntLit(1)],
             },
         }],
@@ -264,6 +266,7 @@ fn adr0150_i2_core_symid_side_tables_preserve_names() {
             purity: Some(Purity::TotalPure),
             value: Box::new(FrontendExpr::Prim {
                 op: PrimOp::Add,
+                kind: IntKind::Unresolved,
                 args: vec![FrontendExpr::Var("x".to_owned()), FrontendExpr::IntLit(1)],
             }),
             body: Box::new(FrontendExpr::Var("x".to_owned())),
@@ -320,6 +323,7 @@ fn adr0150_i3_break_cyclic_closure_letrecs_in_mcore() {
             purity: Purity::TotalPure,
             body: CoreExpr::Prim {
                 op: PrimOp::Add,
+                kind: IntKind::Unresolved,
                 args: vec![CoreExpr::Var(s_n), CoreExpr::IntLit(1)],
             },
         }],
@@ -358,6 +362,7 @@ fn adr0150_i3_break_cyclic_closure_letrecs_in_mcore() {
                 body: CoreExpr::If {
                     cond: Box::new(CoreExpr::Prim {
                         op: PrimOp::Eq,
+                        kind: IntKind::Unresolved,
                         args: vec![CoreExpr::Var(s_n), CoreExpr::IntLit(0)],
                     }),
                     then_br: Box::new(CoreExpr::IntLit(1)),
@@ -365,6 +370,7 @@ fn adr0150_i3_break_cyclic_closure_letrecs_in_mcore() {
                         closure: Box::new(CoreExpr::Var(s_odd_ref)),
                         args: vec![CoreExpr::Prim {
                             op: PrimOp::Sub,
+                            kind: IntKind::Unresolved,
                             args: vec![CoreExpr::Var(s_n), CoreExpr::IntLit(1)],
                         }],
                         is_tail: true,
@@ -386,6 +392,7 @@ fn adr0150_i3_break_cyclic_closure_letrecs_in_mcore() {
                 body: CoreExpr::If {
                     cond: Box::new(CoreExpr::Prim {
                         op: PrimOp::Eq,
+                        kind: IntKind::Unresolved,
                         args: vec![CoreExpr::Var(s_n), CoreExpr::IntLit(0)],
                     }),
                     then_br: Box::new(CoreExpr::IntLit(0)),
@@ -393,6 +400,7 @@ fn adr0150_i3_break_cyclic_closure_letrecs_in_mcore() {
                         closure: Box::new(CoreExpr::Var(s_even_ref)),
                         args: vec![CoreExpr::Prim {
                             op: PrimOp::Sub,
+                            kind: IntKind::Unresolved,
                             args: vec![CoreExpr::Var(s_n), CoreExpr::IntLit(1)],
                         }],
                         is_tail: true,
@@ -576,6 +584,7 @@ fn adr0150_i4_cfg_analysis_bitset_liveness_and_invalidation() {
                     insts: vec![SsaInst::BinOp {
                         dst: 4,
                         op: PrimOp::Lt,
+                        kind: IntKind::Unresolved,
                         lhs: 2,
                         rhs: 3,
                     }],
@@ -593,6 +602,7 @@ fn adr0150_i4_cfg_analysis_bitset_liveness_and_invalidation() {
                     insts: vec![SsaInst::BinOp {
                         dst: 5,
                         op: PrimOp::Add,
+                        kind: IntKind::Unresolved,
                         lhs: 2,
                         rhs: 1,
                     }],
@@ -772,6 +782,7 @@ fn adr0150_i6_unified_analyze_local_allocs_pipeline() {
                         bindings: vec![s_a, s_b],
                         body: CoreExpr::Prim {
                             op: PrimOp::Add,
+                            kind: IntKind::Unresolved,
                             args: vec![CoreExpr::Var(s_a), CoreExpr::Var(s_b)],
                         },
                     }],
