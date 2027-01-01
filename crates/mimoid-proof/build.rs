@@ -6,16 +6,12 @@ use std::{env, fs};
 
 fn main() {
     let here = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
-    let formal = here.join("../../formal/mcore");
-    // The small copy stands in until `formal/mcore` has the meaning of mCore.
-    let root = if formal.join("modules.txt").is_file() {
-        formal.canonicalize().unwrap()
-    } else {
-        here.join("tests/fixtures/mcore")
-    };
+    let root = here.join("../../formal/mcore").canonicalize().unwrap();
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed={}", formal.display());
-    println!("cargo:rerun-if-changed={}", root.display());
+    println!(
+        "cargo:rerun-if-changed={}",
+        root.join("modules.txt").display()
+    );
     let modules = fs::read_to_string(root.join("modules.txt")).unwrap();
     let mut out = String::from("&[\n");
     for name in modules.lines().map(str::trim).filter(|l| !l.is_empty()) {

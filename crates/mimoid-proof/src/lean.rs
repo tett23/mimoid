@@ -162,3 +162,44 @@ fn last_lines(out: &Output) -> String {
         n => lines[n.saturating_sub(3)..].join("\n"),
     }
 }
+
+#[cfg(all(test, feature = "lean-tests"))]
+mod tests {
+    use super::*;
+
+    /// The checker says that an empty or cut file is fine, so `Terms::mistakes` has to find the
+    /// theorems in the file. A line that is no record and a name without its declaration are
+    /// errors of the checker.
+    #[test]
+    fn adr0471_i12_checker_on_incomplete_files() {
+        let lean = Lean::find().unwrap();
+        let dir = env::temp_dir().join(format!("mimoid-proof-checker-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let module = "theorem A.t (p : Prop) (h : p = True) : p := h ▸ trivial\n\
+                      theorem A.u : ∀ p : Prop, (p ∧ p ↔ p) → (p ∧ p) = p := fun _ => propext\n";
+        fs::write(dir.join("A.lean"), module).unwrap();
+        lean.compile(&dir, "A", &[&dir]).unwrap();
+        let file = dir.join("a.ndjson");
+        let names = ["A.t".to_owned(), "A.u".to_owned()];
+        let text = lean.export("A", &names, &[&dir], &file).unwrap();
+        lean.check(&file).unwrap();
+
+        let check = |text: &str| {
+            fs::write(&file, text).unwrap();
+            lean.check(&file)
+        };
+        assert_eq!(check(""), Ok(()));
+        assert!(check("{\"broken").is_err());
+        let axiom = |l: &&str| l.starts_with("{\"axiom\"");
+        assert_eq!(text.lines().filter(axiom).count(), 1, "{text}");
+        let without: Vec<&str> = text.lines().filter(|l| !axiom(l)).collect();
+        assert!(check(&without.join("\n")).is_err());
+
+        // `leanexport` is silent about a name that does not exist.
+        let text = lean
+            .export("A", &["A.no".to_owned()], &[&dir], &file)
+            .unwrap();
+        assert!(!text.contains("\"thm\""), "{text}");
+        let _ = fs::remove_dir_all(dir);
+    }
+}

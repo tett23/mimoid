@@ -64,7 +64,8 @@ while IFS= read -r path || [ -n "$path" ]; do
   case "$path" in
     crates/mimoid-proof/?* | crates/mimoid-ir/src/frontend_ir.rs | crates/mimoid-ir/src/expr.rs | \
     crates/mimoid-ir/src/mcore/ir.rs | languages/common/src/cli.rs | languages/common/tests/adr0471_lean.rs | \
-    languages/common/tests/support/?* | scripts/ci/check-mcore-proofs.sh)
+    languages/common/tests/support/?* | languages/haskell/tests/adr0471_lean.rs | \
+    scripts/ci/check-mcore-proofs.sh)
       need_formal=true
       ;;
   esac

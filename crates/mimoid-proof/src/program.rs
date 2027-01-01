@@ -26,6 +26,15 @@ fn int_kind(_e: &FrontendExpr) -> IntKind {
     IntKind::Unresolved
 }
 
+/// Whether the meaning of `op` depends on its kind. All other operations are `unresolved` in Lean.
+fn has_int_kind(op: PrimOp) -> bool {
+    use PrimOp as P;
+    matches!(
+        op,
+        P::Add | P::Sub | P::Mul | P::Neg | P::Eq | P::Ne | P::Lt | P::Le | P::Gt | P::Ge
+    )
+}
+
 /// The functions that a walk of a module reached, numbered in the order of the walk.
 pub(crate) struct Program<'a> {
     module: &'a FrontendCoreModule,
@@ -452,9 +461,9 @@ impl<'p, 'a> Body<'p, 'a> {
                 self.debug(op);
                 self.debug(&kind);
                 let kind = match kind {
-                    IntKind::Wrap64 => "wrap64",
-                    IntKind::Exact => "exact",
-                    IntKind::Unresolved => "unresolved",
+                    IntKind::Wrap64 if has_int_kind(*op) => "wrap64",
+                    IntKind::Exact if has_int_kind(*op) => "exact",
+                    _ => "unresolved",
                 };
                 self.out(&format!("(.prim .{} .{kind} ", op_name(*op)));
                 self.exprs(args);

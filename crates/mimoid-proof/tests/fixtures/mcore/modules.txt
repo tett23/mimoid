@@ -1,3 +1,0 @@
-Mimoid.Syntax
-Mimoid.Eval
-Mimoid.Spec

@@ -11,7 +11,7 @@ movedBy :: Int -> [Int] -> [Int]
 movedBy d ys = map (+ d) ys
 ```
 -/
-namespace Spec
+namespace TotalsSpec
 open Mimoid
 
 /-- The model: the running totals from the start `s`. -/
@@ -39,4 +39,4 @@ def Reuse (P : Program) (solve movedBy : FnName) : Prop :=
     (fun _ results => ∃ kept moved solved ys, results = [kept, moved, solved] ∧
       IsList P (IsInt P) moved ys ∧ IsList P (IsInt P) solved ys)
 
-end Spec
+end TotalsSpec
