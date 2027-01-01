@@ -17,6 +17,13 @@ package scala {
 package scala.math {
   trait Ordering[A] {
     def compare(x: A, y: A): Int
+    def lt(x: A, y: A): Boolean = compare(x, y) < 0
+    def lteq(x: A, y: A): Boolean = compare(x, y) <= 0
+    def gt(x: A, y: A): Boolean = compare(x, y) > 0
+    def gteq(x: A, y: A): Boolean = compare(x, y) >= 0
+    def equiv(x: A, y: A): Boolean = compare(x, y) == 0
+    def min[U <: A](x: U, y: U): U = if lteq(x, y) then x else y
+    def max[U <: A](x: U, y: U): U = if gteq(x, y) then x else y
   }
 
   given Ordering[Int] with {
