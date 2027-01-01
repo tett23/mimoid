@@ -11,7 +11,7 @@ import Data.IORef
 import System.IO
 
 rounds :: Int
-rounds = 150
+rounds = 60
 
 main :: IO ()
 main = do
