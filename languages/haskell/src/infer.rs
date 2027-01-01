@@ -6673,6 +6673,7 @@ impl<'p> Infer<'p> {
                 ("Ix", "GHC.Ix"),
                 ("Read", READ_INTERNAL),
                 ("Generic", GENERICS),
+                ("Data", "Data.Data"),
             ] {
                 if derives(decls, class) && self.prog.ifaces.contains_key(module) {
                     self.import_one(module, true, Some("MimoidDerive"), None)?;
@@ -7767,6 +7768,7 @@ impl<'p> Infer<'p> {
         if class == format!("Prelude.{}", base_of(&raw))
             || class == "GHC.Ix.Ix"
             || class == format!("{GENERICS}.Generic")
+            || class == "Data.Data.Data"
             || class == TYPEABLE
         {
             return Ok(());

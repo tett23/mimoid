@@ -6,6 +6,10 @@ package scala.runtime {
     def noElement(i: Int, length: Int): Int =
       throw new ArrayIndexOutOfBoundsException("Index " + i + " out of bounds for length " + length)
 
+    def arrayCopyNull(): Unit = throw new NullPointerException("arraycopy")
+
+    def arrayCopyOutOfBounds(): Unit = throw new ArrayIndexOutOfBoundsException("arraycopy")
+
     def noCharacter(i: Int, length: Int): Int =
       throw new StringIndexOutOfBoundsException("Index " + i + " out of bounds for length " + length)
 

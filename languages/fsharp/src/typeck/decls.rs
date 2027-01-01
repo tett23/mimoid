@@ -572,9 +572,13 @@ impl Infer<'_> {
         for core in &cores {
             self.type_vars = d.type_vars.clone();
             if let Some(i) = core.child_rule("InheritClause") {
-                let base = i.child_rule("Type").map(|t| self.annotation(t));
-                if let Some(def) = self.definition(d) {
-                    def.base = base;
+                if let Some(t) = i.child_rule("Type") {
+                    let base = self.annotation(t);
+                    if let Some(def) = self.definition(d)
+                        && !def.bases.contains(&base)
+                    {
+                        def.bases.push(base);
+                    }
                 }
                 continue;
             }

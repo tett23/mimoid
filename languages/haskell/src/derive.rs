@@ -5,6 +5,7 @@
 //! inference brings into scope in every module, so that it works whatever the module
 //! imports.
 
+mod data;
 mod functor;
 mod generic;
 pub(crate) mod standalone;
@@ -639,7 +640,7 @@ fn derive(class: &str, strategy: Option<&str>, t: &Stock<'_>) -> Result<Derived,
                 "deriving Lift needs TemplateHaskell, which is not supported (ADR 0221)".to_owned(),
             );
         }
-        "Data" | "Generic1" => {
+        "Generic1" => {
             return Err(format!("deriving {class} is not supported (ADR 0221)"));
         }
         _ => {}
@@ -657,6 +658,7 @@ fn derive(class: &str, strategy: Option<&str>, t: &Stock<'_>) -> Result<Derived,
         "Ix" => derive_ix(s, is_newtype)?,
         "Functor" | "Foldable" | "Traversable" => functor::derive(class, t.dd, s, t.synonyms)?,
         "Generic" => generic::derive(t)?,
+        "Data" => data::derive(t)?,
         // Every type has the instance (ADR 0190).
         "Typeable" => return Ok(Derived::Nothing),
         other => {
@@ -788,17 +790,10 @@ pub(crate) fn add_derived_instances(
             continue;
         }
         let s = shape(dd, &fixities, &synonyms).ok_or("bad data declaration")?;
-        if let Some(cd) = dd
+        let constrained_ctor = dd
             .child_rules("ConDef")
             .into_iter()
-            .find(|cd| is_existential(cd))
-        {
-            return Err(format!(
-                "cannot derive an instance for '{}': the constructor '{}' has type variables or a context of its own",
-                s.name,
-                cd.child_rule("ConId").map(text).unwrap_or_default()
-            ));
-        }
+            .find(|cd| is_existential(cd));
         let stock = Stock {
             dd,
             shape: &s,
@@ -812,7 +807,17 @@ pub(crate) fn add_derived_instances(
             let strategy = dv.child_rule("DerivingStrategy").map(text);
             for (c, args) in derived_classes(dv) {
                 let class = text(c);
-                let code = match derive(base_of(&class), strategy.as_deref(), &stock)? {
+                let derived = derive(base_of(&class), strategy.as_deref(), &stock)?;
+                if let Some(cd) = constrained_ctor
+                    && !matches!(derived, Derived::Nothing)
+                {
+                    return Err(format!(
+                        "cannot derive an instance for '{}': the constructor '{}' has type variables or a context of its own",
+                        s.name,
+                        cd.child_rule("ConId").map(text).unwrap_or_default()
+                    ));
+                }
+                let code = match derived {
                     Derived::Code(code) => code,
                     Derived::Newtype => {
                         via_newtype.insert(places.len());

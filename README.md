@@ -80,6 +80,8 @@ Haskell type classes are told apart by the module that declares them, so two mod
 
 Haskell character and string literals accept every number from `0` to `0x10FFFF`, including surrogates, as GHC does. A `Text` literal replaces a surrogate with `U+FFFD`, and a primitive string literal (`"…"#`) with a character above `0xFF` fails the build. See [ADR 0213](docs/adr/0213-keep-surrogates-in-haskell-literals.md).
 
+Haskell supports stock `Data` derivation for the constructor shapes used by the initial `Data.Data` implementation. The supported reflection and traversal behavior is documented in the [specification](docs/specifications.md).
+
 ## Development
 
 After cloning the repository, enable the Git hooks.
@@ -114,6 +116,8 @@ sh scripts/fuzz.sh --smoke 5
 cargo run --release -- compile benchmarks/workloads.json -o /tmp/workloads.wasm --profile
 ./target/compiler/emetc examples/showcase.emet -o /tmp/showcase.wasm --target wasm32-wasip2
 ```
+
+The upstream test tooling is available separately from popular-library compilation sampling. Run `scripts/run-upstream-tests.sh --self-test` for the runner tests, or `scripts/run-upstream-tests.sh inventory SOURCE_ROOT` to check the pinned inventory and local cache markers. The tooling can validate a prepared dependency lock, check separately pinned reference and Mimoid input manifests, and compare recorded test evidence. Execution requires a separate approval manifest and a working isolation backend. See the [upstream test specification](docs/specifications.md#人気ライブラリの上流テスト).
 
 ## Release packages
 

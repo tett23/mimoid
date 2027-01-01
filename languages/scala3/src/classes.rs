@@ -132,6 +132,7 @@ pub struct ClassMethodMeta {
     pub ret_float: bool,
     pub ret_class: Option<String>,
     pub param_lists: Vec<usize>,
+    pub param_types: Vec<mimoid_lang_common::types::Ty>,
     /// The text of the result type, empty when it is not written.
     pub ret_ty: String,
     /// Whether the only parameter is an `Any`, like that of the `equals` that `==` calls.
@@ -145,6 +146,8 @@ pub struct ScalaClassMeta {
     pub kind: ClassKind,
     pub parent_refs: Vec<Vec<String>>,
     pub ctor_params: Vec<ClassFieldMeta>,
+    /// Parameter types of auxiliary constructors, in declaration order.
+    pub auxiliary: Vec<Vec<mimoid_lang_common::types::Ty>>,
     pub body_fields: Vec<ClassFieldMeta>,
     pub methods: Vec<ClassMethodMeta>,
     pub enum_cases: Vec<(String, u32, usize)>,
@@ -194,6 +197,14 @@ impl ScalaClassMeta {
             .map(|(s, t, a)| format!("{s}:{t}:{a}"))
             .collect();
         out.push_str(&cases.join(","));
+        for params in &self.auxiliary {
+            out.push('|');
+            let ty = mimoid_lang_common::types::Ty::arrows(
+                params.clone(),
+                mimoid_lang_common::types::Ty::con("Unit"),
+            );
+            out.push_str(&escape_type_text(&ty.encode()));
+        }
         out
     }
 
@@ -231,6 +242,18 @@ impl ScalaClassMeta {
             kind,
             parent_refs,
             ctor_params,
+            auxiliary: parts[9..]
+                .iter()
+                .map(|s| {
+                    let mut ty = mimoid_lang_common::types::Ty::decode(&unescape_type_text(s))?;
+                    let mut params = Vec::new();
+                    while let mimoid_lang_common::types::Ty::Pi { dom, cod, .. } = ty {
+                        params.push(*dom);
+                        ty = *cod;
+                    }
+                    Some(params)
+                })
+                .collect::<Option<_>>()?,
             body_fields,
             methods,
             enum_cases,
@@ -314,7 +337,7 @@ fn encode_methods(methods: &[ClassMethodMeta]) -> String {
             let pl: Vec<String> = m.param_lists.iter().map(usize::to_string).collect();
             let rc = m.ret_class.as_deref().unwrap_or("");
             format!(
-                "{}:{}:{}:{}:{}:{}:{}:{}",
+                "{}:{}:{}:{}:{}:{}:{}:{}:{}",
                 m.name,
                 m.arity,
                 if m.is_abstract { '1' } else { '0' },
@@ -322,7 +345,14 @@ fn encode_methods(methods: &[ClassMethodMeta]) -> String {
                 rc,
                 pl.join(";"),
                 escape_type_text(&m.ret_ty),
-                if m.takes_any { '1' } else { '0' }
+                if m.takes_any { '1' } else { '0' },
+                escape_type_text(
+                    &mimoid_lang_common::types::Ty::arrows(
+                        m.param_types.clone(),
+                        mimoid_lang_common::types::Ty::con("Unit"),
+                    )
+                    .encode()
+                )
             )
         })
         .collect::<Vec<_>>()
@@ -342,6 +372,16 @@ fn decode_methods(s: &str) -> Vec<ClassMethodMeta> {
                 .filter(|x| !x.is_empty())
                 .filter_map(|x| x.parse().ok())
                 .collect();
+            let mut param_types = Vec::new();
+            if let Some(mut ty) = sp
+                .get(8)
+                .and_then(|s| mimoid_lang_common::types::Ty::decode(&unescape_type_text(s)))
+            {
+                while let mimoid_lang_common::types::Ty::Pi { dom, cod, .. } = ty {
+                    param_types.push(*dom);
+                    ty = *cod;
+                }
+            }
             Some(ClassMethodMeta {
                 name: sp[0].to_owned(),
                 arity: sp[1].parse().ok()?,
@@ -349,6 +389,7 @@ fn decode_methods(s: &str) -> Vec<ClassMethodMeta> {
                 ret_float: sp[3] == "1",
                 ret_class: (!sp[4].is_empty()).then(|| sp[4].to_owned()),
                 param_lists,
+                param_types,
                 ret_ty: sp.get(6).map(|t| unescape_type_text(t)).unwrap_or_default(),
                 takes_any: sp.get(7) == Some(&"1"),
             })

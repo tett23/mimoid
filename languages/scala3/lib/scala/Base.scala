@@ -9,6 +9,7 @@ package scala {
   }
   class Exception(msg: String) extends Throwable(msg)
   class RuntimeException(msg: String) extends Exception(msg)
+  class NullPointerException(msg: String) extends RuntimeException(msg)
   class MatchError(text: () => String) extends RuntimeException(null) {
     private lazy val objString: String = text()
     override def getMessage: String = objString

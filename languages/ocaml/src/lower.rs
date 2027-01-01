@@ -163,7 +163,14 @@ pub fn dump_cst(source: &str) -> Result<String, String> {
 
 /// The OCaml frontend for the two-phase CLI driver (ADR 0052).
 pub const FRONTEND: ModuleFrontend = ModuleFrontend {
-    parse: |src| parse(&src.text),
+    parse: |src| {
+        let parsed = parse(&src.text);
+        if parsed.is_err() && src.path.extension().is_some_and(|ext| ext == "mli") {
+            labelled::parse_signature(&src.text).or(parsed)
+        } else {
+            parsed
+        }
+    },
     collect_interface: |src, cst, idx| collect_interface(&src.path, cst, idx),
     compile_source: compile_source_text,
     dump_cst,
@@ -777,7 +784,29 @@ pub fn collect_interface(
     cst: &CstNode,
     input_index: usize,
 ) -> Result<ModuleInterface, String> {
+    collect_with_aliases(path, cst, input_index, &BTreeMap::new())
+}
+
+pub(crate) fn collect_with_aliases(
+    path: &Path,
+    cst: &CstNode,
+    input_index: usize,
+    aliases: &BTreeMap<String, ModulePath>,
+) -> Result<ModuleInterface, String> {
     let module = module_path_from_path(path);
+    if cst.child_rule("Signature").is_some() {
+        let modules = labelled::labels_from_signature(&module, cst, input_index)
+            .into_iter()
+            .map(|(path, labels)| ModuleEntry {
+                labels,
+                ..ModuleEntry::new(path, Vec::new())
+            })
+            .collect();
+        return Ok(ModuleInterface {
+            input_index,
+            modules,
+        });
+    }
     let st = cst.child_rule("Structure");
     let mut nested = BTreeSet::new();
     nested_module_paths(&module, st, &mut nested)?;
@@ -787,7 +816,7 @@ pub fn collect_interface(
         st,
         input_index,
         &nested,
-        &BTreeMap::new(),
+        aliases,
         &root_frames(&module),
         &mut modules,
     )?;
@@ -1221,13 +1250,28 @@ pub fn compile_source_text(
     _is_entry: bool,
     env: &NameEnv,
 ) -> Result<FrontendCoreModule, String> {
+    compile_with_aliases(src, cst, input_index, env, BTreeMap::new(), None)
+}
+
+pub(crate) fn compile_with_aliases(
+    src: &SourceText,
+    cst: &CstNode,
+    input_index: usize,
+    env: &NameEnv,
+    aliases: BTreeMap<String, ModulePath>,
+    dependencies: Option<Vec<String>>,
+) -> Result<FrontendCoreModule, String> {
+    if cst.child_rule("Signature").is_some() {
+        return Ok(make_module("ocaml", CtorRegistry::new(), Vec::new()));
+    }
     let module = module_path_from_path(&src.path);
-    let uses = files::used_inputs(cst, &module, env);
+    let uses = dependencies.unwrap_or_else(|| files::used_inputs(cst, &module, env));
     let mut roots = module_roots(cst);
     roots.extend(user_functor_roots());
     let program = ctors::Program::new(env);
     let (env, lib) = stdlib::with_library_meta(env, &roots)?;
     let mut ctx = LowerCtx::new(module, input_index, Rc::new(env));
+    ctx.aliases = aliases;
     ctx.program = Rc::new(OnceCell::from(program));
     if let Some(collision) = ctx.program().collision() {
         return Err(collision);
@@ -4450,6 +4494,14 @@ impl LowerCtx {
         if let Some(oe) = node.child_rule("OpenExpr") {
             return self.lower_open_expr(oe, env, scope);
         }
+        if let Some(label) = node.child_rule("Tag")
+            && let Some(arg) = node.child_rule("SimpleExpr")
+        {
+            let value = self.lower_simple_expr(arg, env, scope)?;
+            let value = self.use_value(arg, &LabelType::Unknown, value, env, scope)?;
+            let (name, tag) = self.variant_constructor(label, 1);
+            return Ok(TypedExpr::scalar(make_con(tag, name, vec![value.expr])));
+        }
         if let Some(cl) = node.child_rule("ConstrLongident")
             && let Some(arg_se) = node.child_rule("SimpleExpr")
         {
@@ -6053,6 +6105,10 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
+        if let Some(label) = sa.child_rule("Tag") {
+            let (name, tag) = self.variant_constructor(label, 0);
+            return Ok(TypedExpr::scalar(make_con(tag, name, Vec::new())));
+        }
         if let Some(op) = sa.children.iter().find(|c| c.kind == "PrefixOpTok")
             && let Some(inner) = sa.child_rule("SimpleAtom")
         {
@@ -6772,7 +6828,26 @@ impl LowerCtx {
         Ok(pg)
     }
 
+    /// The same OCaml label and payload arity denote one constructor across modules.
+    fn variant_constructor(&mut self, label: &CstNode, arity: usize) -> (String, u32) {
+        let label = label.collect_text();
+        let label = label.trim().trim_start_matches('`').trim_start();
+        let name = format!("_0PolyVariant_{arity}_{label}");
+        let tag = self.ctors.get_or_register(&name, arity);
+        (name, tag)
+    }
+
     fn lower_pat_gen(&mut self, node: &CstNode) -> Result<Pat, String> {
+        if let Some(label) = node.child_rule("Tag")
+            && let Some(arg) = node.child_rule("PatGen")
+        {
+            let (ctor, tag) = self.variant_constructor(label, 1);
+            return Ok(Pat::Con {
+                ctor,
+                tag,
+                args: vec![self.lower_pat_gen(arg)?],
+            });
+        }
         if let Some(cl) = node.child_rule("ConstrLongident") {
             let arg = node.child_rule("PatGen");
             let arg = arg.or_else(|| node.child_rule("SimplePattern"));
@@ -6817,6 +6892,14 @@ impl LowerCtx {
     }
 
     fn lower_simple_pattern(&mut self, sp: &CstNode) -> Result<Pat, String> {
+        if let Some(label) = sp.child_rule("Tag") {
+            let (ctor, tag) = self.variant_constructor(label, 0);
+            return Ok(Pat::Con {
+                ctor,
+                tag,
+                args: Vec::new(),
+            });
+        }
         let raw = sp.collect_text();
         let trimmed = raw.trim();
         if trimmed == "()" || trimmed == "_" {

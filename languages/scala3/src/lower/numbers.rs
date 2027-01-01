@@ -5,8 +5,9 @@ use crate::runtime;
 use crate::typeck::infer::{BIG_INT, is_integral, promoted};
 use mimoid::frontend_ir::{FrontendExpr, PrimOp};
 use mimoid_lang_common::exact;
-use mimoid_lang_common::ir::{app, float_lit, if_else, int, let_in, prim, var};
+use mimoid_lang_common::ir::{and, app, float_lit, if_else, int, let_in, prim, var, while_loop};
 use mimoid_lang_common::names::{ModulePath, qualified_symbol};
+use mimoid_lang_common::peghs::CstNode;
 use mimoid_lang_common::read_number::low_word;
 use mimoid_lang_common::types::Ty;
 use mimoid_lang_common::width;
@@ -226,6 +227,91 @@ impl LowerCtx {
         self.checked_access(array, index, PrimOp::ArrayLen, "noElement", |a, i| {
             prim(PrimOp::ArrayGet, vec![a, i])
         })
+    }
+
+    /// JDK arraycopy for the array representations that the front end can reconcile.
+    pub(super) fn array_copy(
+        &mut self,
+        node: &CstNode,
+        args: Vec<TypedExpr>,
+    ) -> Result<TypedExpr, String> {
+        let [src, start, dst, end, count]: [TypedExpr; 5] = args
+            .try_into()
+            .map_err(|_| super::unsupported_jdk_symbol(node, "java.lang.System.arraycopy"))?;
+        let src_ty = src.known_type();
+        let dst_ty = dst.known_type();
+        let array = |ty: &Ty| ty.head_con() == Some("Array");
+        let null = con("Null");
+        let supported = (array(&src_ty) && (src_ty == dst_ty || dst_ty == null))
+            || (array(&dst_ty) && src_ty == null)
+            || (src_ty == null && dst_ty == null);
+        if !supported {
+            return Err(super::unsupported_jdk_symbol(
+                node,
+                "java.lang.System.arraycopy",
+            ));
+        }
+        let [a, from, b, to, n] =
+            ["_src", "_from", "_dst", "_to", "_count"].map(|name| self.fresh.fresh(name));
+        let [cursor, backwards, index, written] =
+            ["_cursor", "_backwards", "_offset", "_write"].map(|name| self.fresh.fresh(name));
+        let length = |name: &str| prim(PrimOp::ArrayLen, vec![var(name)]);
+        let fits = |name: &str, pos: &str| {
+            and(
+                prim(PrimOp::ULe, vec![var(pos), length(name)]),
+                prim(
+                    PrimOp::ULe,
+                    vec![var(&n), prim(PrimOp::Sub, vec![length(name), var(pos)])],
+                ),
+            )
+        };
+        let current = || prim(PrimOp::RefGet, vec![var(&cursor)]);
+        let add = |pos: &str, i| prim(PrimOp::Add, vec![var(pos), i]);
+        let value = prim(PrimOp::ArrayGet, vec![var(&a), add(&from, var(&index))]);
+        let set = prim(
+            PrimOp::ArraySet,
+            vec![var(&b), add(&to, var(&index)), value],
+        );
+        let advance = prim(
+            PrimOp::RefSet,
+            vec![var(&cursor), prim(PrimOp::Add, vec![current(), int(1)])],
+        );
+        let offset = if_else(
+            var(&backwards),
+            prim(
+                PrimOp::Sub,
+                vec![prim(PrimOp::Sub, vec![var(&n), int(1)]), current()],
+            ),
+            current(),
+        );
+        let body = let_in(index, offset, let_in(written, set, advance));
+        let copy = let_in(
+            backwards,
+            prim(PrimOp::Lt, vec![var(&from), var(&to)]),
+            let_in(
+                cursor.clone(),
+                prim(PrimOp::RefNew, vec![int(0)]),
+                while_loop(prim(PrimOp::Lt, vec![current(), var(&n)]), body),
+            ),
+        );
+        let copy = if_else(
+            and(fits(&a, &from), fits(&b, &to)),
+            copy,
+            app(library("arrayCopyOutOfBounds"), Vec::new()),
+        );
+        let is_null = |name: &str| prim(PrimOp::Eq, vec![var(name), int(0)]);
+        let failed = || app(library("arrayCopyNull"), Vec::new());
+        let copy = if_else(is_null(&a), failed(), if_else(is_null(&b), failed(), copy));
+        Ok(TypedExpr::scalar(bind_all(
+            vec![
+                (a, src.expr),
+                (from, start.expr),
+                (b, dst.expr),
+                (to, end.expr),
+                (n, count.expr),
+            ],
+            copy,
+        )))
     }
 
     /// The index is looked at after `value` is computed, as in Java.

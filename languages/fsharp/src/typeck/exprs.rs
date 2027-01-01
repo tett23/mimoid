@@ -20,7 +20,7 @@ use mimoid_lang_common::infer::{Change, place_of};
 use mimoid_lang_common::names::{ModulePath, qualified_symbol};
 use mimoid_lang_common::peghs::CstNode;
 use mimoid_lang_common::types::{Ty, unify};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Where the items of a comprehension go.
 #[derive(Clone)]
@@ -1144,7 +1144,12 @@ impl Infer<'_> {
     ) -> Option<Ty> {
         let name = match path {
             [name] if !self.names.is_defined(name) => name.as_str(),
-            [module, name] if module == "Printf" => name.as_str(),
+            [module, name] if module == "Printf" && name != "failwithf" => name.as_str(),
+            _ if crate::lower::qualified_failwithf(path)
+                && self.names.resolve_name(path).is_none() =>
+            {
+                "failwithf"
+            }
             _ => return None,
         };
         if FORMATS.contains(&name) {
@@ -1674,11 +1679,30 @@ impl Infer<'_> {
         name: &str,
         type_args: Option<(&CstNode, &CstNode)>,
     ) -> Option<Ty> {
+        self.inherited_member_type(t, name, type_args, &mut BTreeSet::new())
+    }
+
+    fn inherited_member_type(
+        &mut self,
+        t: &Ty,
+        name: &str,
+        type_args: Option<(&CstNode, &CstNode)>,
+        visited: &mut BTreeSet<String>,
+    ) -> Option<Ty> {
         let (head, args) = t.spine();
         let Ty::Con(con) = head else {
             return None;
         };
+        if !visited.insert(con.clone()) {
+            return None;
+        }
         let def = self.type_def(con)?;
+        let params: BTreeMap<String, Ty> = def
+            .params
+            .iter()
+            .cloned()
+            .zip(args.into_iter().cloned())
+            .collect();
         let field = match &def.kind {
             Kind::Record(fields) => fields.iter().find(|(f, _)| f == name).map(|(_, t)| t),
             _ => None,
@@ -1688,18 +1712,18 @@ impl Infer<'_> {
             None => match def.members.get(name) {
                 Some(s) => s.clone(),
                 None => {
-                    let base = def.base.clone()?;
-                    return self.member_type_with(&base, name, type_args);
+                    let bases = def
+                        .bases
+                        .iter()
+                        .map(|base| base.subst_vars(&params))
+                        .collect::<Vec<_>>();
+                    return bases.iter().find_map(|base| {
+                        self.inherited_member_type(base, name, type_args, visited)
+                    });
                 }
             },
         };
         let written = def.written.get(name).cloned().unwrap_or_default();
-        let params: BTreeMap<String, Ty> = def
-            .params
-            .iter()
-            .cloned()
-            .zip(args.into_iter().cloned())
-            .collect();
         let scheme = Scheme {
             vars: scheme
                 .vars
