@@ -7918,7 +7918,7 @@ impl LowerCtx {
                     }
                     if csym == ATOMIC_LONG {
                         if args.is_empty() {
-                            args.push(TypedExpr::scalar(int(0)));
+                            args.push(TypedExpr::scalar(int(0))); // ADR 0307: Java AtomicLong() no-arg constructor initializes value to 0L
                         } else if args.len() > 1 {
                             return self.reject_expr(nb);
                         }
