@@ -1,6 +1,6 @@
 # ADR 0472: エフェクトを起こすサンクを、要求した場所で評価する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

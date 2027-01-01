@@ -1,6 +1,6 @@
 # ADR 0473: サンクの要求を、止まりうる計算として扱う
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
