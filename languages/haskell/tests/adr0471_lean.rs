@@ -134,8 +134,8 @@ impl Numbers {
             }
             _ => {
                 let (name, of) = [("b", false), ("q", true)][self.below(2)];
-                let value = self.expr(of, depth).replace(name, "0");
-                format!("(let {name} = {value} in {})", self.expr(exact, depth))
+                let (value, body) = (self.expr(of, depth), self.expr(exact, depth));
+                format!("(case {value} of {name} -> {body})")
             }
         }
     }
@@ -172,8 +172,9 @@ def main : IO Unit := do
 
 /// The module `Prog` and the modules before it, compiled in `dir`.
 fn compile_prog(dir: &Dir, lean: &Path, mcor: &str, funcs: &[String]) {
-    fs::write(dir.0.join("Any.lean"), "").unwrap();
-    let list = format!("lean\t{}\tAny.s\tAny.p\n", funcs.join(","));
+    fs::write(dir.0.join("S.lean"), "").unwrap();
+    fs::write(dir.0.join("P.lean"), "").unwrap();
+    let list = format!("lean\t{}\tS.any\tP.any\n", funcs.join(","));
     fs::write(dir.0.join("any.tsv"), list).unwrap();
     let bytes = fs::read(dir.0.join(mcor)).unwrap();
     let module: FrontendCoreModule =

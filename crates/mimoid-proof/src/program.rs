@@ -6,34 +6,10 @@ use crate::lean_name;
 use crate::sha256::Fields;
 use mimoid_ir::frontend_ir::{
     ConstraintPred, CycleMode, EffectKeyArgExpr, EffectKeyExpr, EffectKeyMatchExpr,
-    FrontendCoreModule, FrontendExpr, FrontendFunc, PrimOp,
+    FrontendCoreModule, FrontendExpr, FrontendFunc, IntKind, PrimOp,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::{Debug, Write};
-
-/// Whether an integer operation wraps at 64 bits or is exact.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
-pub(crate) enum IntKind {
-    Wrap64,
-    Exact,
-    Unresolved,
-}
-
-/// The kind that the frontend gave to the operation `e`. mCore has no place for it yet, so no
-/// operation on integers has a meaning.
-fn int_kind(_e: &FrontendExpr) -> IntKind {
-    IntKind::Unresolved
-}
-
-/// Whether the meaning of `op` depends on its kind. All other operations are `unresolved` in Lean.
-fn has_int_kind(op: PrimOp) -> bool {
-    use PrimOp as P;
-    matches!(
-        op,
-        P::Add | P::Sub | P::Mul | P::Neg | P::Eq | P::Ne | P::Lt | P::Le | P::Gt | P::Ge
-    )
-}
 
 /// The functions that a walk of a module reached, numbered in the order of the walk.
 pub(crate) struct Program<'a> {
@@ -455,14 +431,13 @@ impl<'p, 'a> Body<'p, 'a> {
                     s.exprs(args);
                 }),
             },
-            E::Prim { op, args, .. } => {
-                let kind = int_kind(e);
+            E::Prim { op, kind, args } => {
                 self.key.add("prim");
                 self.debug(op);
-                self.debug(&kind);
+                self.debug(kind);
                 let kind = match kind {
-                    IntKind::Wrap64 if has_int_kind(*op) => "wrap64",
-                    IntKind::Exact if has_int_kind(*op) => "exact",
+                    IntKind::Wrap64 if op.has_int_kind() => "wrap64",
+                    IntKind::Exact if op.has_int_kind() => "exact",
                     _ => "unresolved",
                 };
                 self.out(&format!("(.prim .{} .{kind} ", op_name(*op)));

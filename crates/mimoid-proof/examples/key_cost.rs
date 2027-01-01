@@ -8,7 +8,7 @@
 use mimoid_ir::builtins::ValType;
 use mimoid_ir::frontend_ir::{
     FrontendAlt, FrontendCoreModule, FrontendCtor, FrontendExpr as E, FrontendFunc, InlineHint,
-    PrimOp,
+    IntKind, PrimOp,
 };
 use mimoid_proof::{Outcome, ProofList, ProofMode, check_proofs};
 use std::collections::BTreeSet;
@@ -51,6 +51,7 @@ fn func(i: usize) -> FrontendFunc {
         name: format!("t{k}"),
         value: Box::new(E::Prim {
             op: PrimOp::Add,
+            kind: IntKind::Wrap64,
             args: vec![
                 match k {
                     0 => E::Force(Box::new(var("x"))),

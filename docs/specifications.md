@@ -3445,6 +3445,11 @@ Lean は、`MIMOID_LEAN_BIN` のディレクトリ、`elan` が置いた場所�
 
 `mimoid-proof` は、`.mcor` のファイルについて、関数の名前の一覧（`names`）、Lean のファイルの書き出し（`export`）、ビルドなしの検査（`check`）を行う。
 Lean を動かす試験は `cargo test` に入れず、`scripts/ci/check-mcore-proofs.sh` が CI の `formal` ジョブで動かす。
+このスクリプトは `formal/mcore/` も検査し、次のことを確かめる。
+
+- `formal/mcore/examples/` の `proofs.tsv` が、`mimoid-hs` でコンパイルした `Totals.hs` で合格する。足し算を引き算に変えると失敗する。
+- Koka の `int` の関数についての証明が、`mimoid-koka` で合格する。
+- `Int` と `Integer` を混ぜて自動で作った関数と、リストをたどる関数で、解釈器 `callN` が値を返す入力では、最適化ありとなしの生成物が同じ値を出す。意味の無い式に当たった入力は数えて表示し、1 割を超えれば失敗とする。
 
 ## CI 運用、実行時間予算、および独立ファジング（`fuzz/`、`scripts/fuzz.sh`）
 

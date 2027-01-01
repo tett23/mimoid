@@ -5,6 +5,14 @@ edition = "2024"
 
 [workspace]
 
+[features]
+# The test that runs Lean v4.36.0, which scripts/ci/check-mcore-proofs.sh turns on.
+lean-tests = []
+
 [dependencies]
 mimoid = { path = "../.." }
 mimoid-lang-common = { path = "../common" }
+
+[[test]]
+name = "adr0471_lean"
+required-features = ["lean-tests"]
