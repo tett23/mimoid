@@ -370,6 +370,14 @@ jobs:
           RUSTUP_TOOLCHAIN: stable
           CARGO_INCREMENTAL: '0'
         run: sh scripts/ci/check-mcore-proofs.sh
+      - name: Check the model of the threads against the runtime (root ADR 0475)
+        env:
+          LIBPEGHS_DIR: ${{ github.workspace }}/languages/.libpeghs/b4d5179
+          TLA2TOOLS_JAR: ${{ runner.temp }}/tla2tools.jar
+          CARGO_PROFILE_TEST_DEBUG: '0'
+          RUSTUP_TOOLCHAIN: stable
+          CARGO_INCREMENTAL: '0'
+        run: sh scripts/ci/check-threads-model.sh --threads 3
 
   nightly-budgets:
     if: ${{ !inputs.only_cache }}

@@ -19,6 +19,7 @@ jobs:
     outputs:
       build: ${{ steps.decide.outputs.build }}
       formal: ${{ steps.decide.outputs.formal }}
+      threads_model: ${{ steps.decide.outputs.threads_model }}
       languages: ${{ steps.decide.outputs.languages }}
       has_languages: ${{ steps.decide.outputs.has_languages }}
       language_tests: ${{ steps.decide.outputs.language_tests }}
@@ -57,6 +58,7 @@ jobs:
           if [[ ! -f Cargo.toml ]]; then
             echo 'build=false' >> "$GITHUB_OUTPUT"
             echo 'formal=false' >> "$GITHUB_OUTPUT"
+            echo 'threads_model=false' >> "$GITHUB_OUTPUT"
             echo 'languages=[]' >> "$GITHUB_OUTPUT"
             echo 'has_languages=false' >> "$GITHUB_OUTPUT"
             echo 'language_tests=[]' >> "$GITHUB_OUTPUT"
@@ -67,10 +69,12 @@ jobs:
             printf '%s\n' "$paths"
             build=$(printf '%s\n' "$paths" | sh scripts/ci/needs-build.sh)
             formal=$(printf '%s\n' "$paths" | sh scripts/ci/needs-build.sh --formal)
+            threads_model=$(printf '%s\n' "$paths" | sh scripts/ci/needs-build.sh --threads-model)
             languages=$(printf '%s\n' "$paths" | sh scripts/ci/needs-build.sh --languages)
           else
             build=true
             formal=true
+            threads_model=2
             languages='["common","haskell","scala3","ocaml","fsharp","koka","idris2","emet"]'
           fi
           if [[ "$languages" == "[]" ]]; then
@@ -79,10 +83,11 @@ jobs:
             has_languages=true
           fi
           language_tests=$(sh scripts/ci/language-tests.sh --matrix "$languages")
-          echo "build=$build formal=$formal languages=$languages has_languages=$has_languages language_tests=$language_tests"
+          echo "build=$build formal=$formal threads_model=$threads_model languages=$languages has_languages=$has_languages language_tests=$language_tests"
           {
             echo "build=$build"
             echo "formal=$formal"
+            echo "threads_model=$threads_model"
             echo "languages=$languages"
             echo "has_languages=$has_languages"
             echo "language_tests=$language_tests"
@@ -342,6 +347,16 @@ jobs:
           RUSTUP_TOOLCHAIN: stable
           CARGO_INCREMENTAL: '0'
         run: sh scripts/ci/check-mcore-proofs.sh
+      - name: Check the model of the threads against the runtime (root ADR 0475)
+        if: needs.changes.outputs.threads_model != 'false'
+        env:
+          LIBPEGHS_DIR: ${{ github.workspace }}/languages/.libpeghs/b4d5179
+          TLA2TOOLS_JAR: ${{ runner.temp }}/tla2tools.jar
+          CARGO_PROFILE_TEST_DEBUG: '0'
+          RUSTUP_TOOLCHAIN: stable
+          CARGO_INCREMENTAL: '0'
+          THREADS: ${{ needs.changes.outputs.threads_model }}
+        run: sh scripts/ci/check-threads-model.sh --threads "$THREADS"
 
   languages:
     needs: changes
