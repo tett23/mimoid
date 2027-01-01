@@ -332,6 +332,26 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         include_str!("../lib/Control/Concurrent/MVar.hs"),
     ),
     (
+        "Control.Concurrent.STM",
+        include_str!("../lib/Control/Concurrent/STM.hs"),
+    ),
+    (
+        "Control.Concurrent.STM.TChan",
+        include_str!("../lib/Control/Concurrent/STM/TChan.hs"),
+    ),
+    (
+        "Control.Concurrent.STM.TMVar",
+        include_str!("../lib/Control/Concurrent/STM/TMVar.hs"),
+    ),
+    (
+        "Control.Concurrent.STM.TQueue",
+        include_str!("../lib/Control/Concurrent/STM/TQueue.hs"),
+    ),
+    (
+        "Control.Concurrent.STM.TVar",
+        include_str!("../lib/Control/Concurrent/STM/TVar.hs"),
+    ),
+    (
         "Control.Exception",
         include_str!("../lib/Control/Exception.hs"),
     ),
@@ -355,6 +375,10 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     (
         "Control.Monad.ST.Unsafe",
         include_str!("../lib/Control/Monad/ST/Unsafe.hs"),
+    ),
+    (
+        "Control.Monad.STM",
+        include_str!("../lib/Control/Monad/STM.hs"),
     ),
     (
         "Control.Monad.State.Strict",
@@ -1022,6 +1046,10 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         include_str!("../lib/GHC/Internal/Conc.hs"),
     ),
     (
+        "GHC.Internal.STM",
+        include_str!("../lib/GHC/Internal/STM.hs"),
+    ),
+    (
         "GHC.Internal.Posix",
         include_str!("../lib/GHC/Internal/Posix.hs"),
     ),
@@ -1168,6 +1196,7 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         include_str!("../lib/System/IO/Unsafe.hs"),
     ),
     ("System.Process", include_str!("../lib/System/Process.hs")),
+    ("System.Timeout", include_str!("../lib/System/Timeout.hs")),
     ("Text.Printf", include_str!("../lib/Text/Printf.hs")),
     (
         "Text.ParserCombinators.ReadP",

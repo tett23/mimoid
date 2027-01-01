@@ -1635,6 +1635,8 @@ pub(crate) fn lookup(full: &str) -> Option<Builder> {
         // `kk_os_home_dir` and `kk_os_temp_dir`.
         "std/os/path/xhomedir" => |f, _| first_variable(f, &["HOME"], "."),
         "std/os/path/xtempdir" => |f, _| first_variable(f, &["TMPDIR", "TMP", "TEMP"], "/tmp"),
+        // Group 6: `std/os/dir` through the host effect `rt_koka_ensure_dir` (ADR 0394).
+        "std/os/dir/ensure-dir-err" => |f, x| ensure_dir_err(f, a(x, 0), a(x, 1)),
         // Group 6: `std/core/console` through the host effect `rt_putstr` (ADR 0018).
         "std/core/console/xprintsln" => |f, x| rt_println(a(x, 0), f),
         "std/core/console/xprints" => |_, x| rt_putstr(a(x, 0)),
@@ -1646,6 +1648,50 @@ pub(crate) fn lookup(full: &str) -> Option<Builder> {
 /// Whether an entry of the table uses the host effect `rt_env_into`.
 pub(crate) fn reads_environment(full: &str) -> bool {
     matches!(full, "std/os/path/xhomedir" | "std/os/path/xtempdir")
+}
+
+/// Whether an entry of the table uses the host effect `rt_koka_ensure_dir` (ADR 0394).
+pub(crate) fn ensures_directory(full: &str) -> bool {
+    full == "std/os/dir/ensure-dir-err"
+}
+
+fn ensure_dir_err(f: &mut Fresh, path: FrontendExpr, mode: FrontendExpr) -> FrontendExpr {
+    let types = mimoid_lang_common::names::ModulePath::from_dotted("std/core/types");
+    let exn = mimoid_lang_common::names::ModulePath::from_dotted("std/core/exn");
+    let (ok_sym, ok_tag) = crate::lower::ctor_symbol(&types, "Ok");
+    let (err_sym, err_tag) = crate::lower::ctor_symbol(&types, "Error");
+    let (exn_sym, exn_tag) = crate::lower::ctor_symbol(&exn, "Exception");
+    let (info_sym, info_tag) = crate::lower::ctor_symbol(&exn, "ExnError");
+    let call = host_call(None, "rt_koka_ensure_dir", vec![path, mode]);
+    let mk_err = |msg: &str| {
+        let info = make_con(info_tag, info_sym.clone(), Vec::new());
+        let exc = make_con(exn_tag, exn_sym.clone(), vec![str_lit(msg), info]);
+        make_con(err_tag, err_sym.clone(), vec![exc])
+    };
+    bind(f, call, |_, rc| {
+        let failure = if_else(
+            p2(PrimOp::Eq, var(rc), int(-2)),
+            mk_err("permission denied or outside approved output directory"),
+            if_else(
+                p2(PrimOp::Eq, var(rc), int(-14)),
+                mk_err("path component is not a directory"),
+                if_else(
+                    p2(PrimOp::Eq, var(rc), int(-3)),
+                    mk_err("directory creation is not supported on this host"),
+                    if_else(
+                        p2(PrimOp::Eq, var(rc), int(-13)),
+                        mk_err("invalid directory path"),
+                        mk_err("directory creation failed"),
+                    ),
+                ),
+            ),
+        );
+        if_else(
+            p2(PrimOp::Eq, var(rc), int(0)),
+            make_con(ok_tag, ok_sym, vec![unit()]),
+            failure,
+        )
+    })
 }
 
 /// The value of the first of the environment variables `names` that is set, or `default`.

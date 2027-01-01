@@ -903,6 +903,12 @@ fn apply_elf_reloc(
             insn = (insn & 0xFFC0_03FF) | (lo12 << 10);
             out[off..off + 4].copy_from_slice(&insn.to_le_bytes());
         }
+        LinkRelocKind::Aarch64Ldst64AbsLo12Nc => {
+            let lo12 = (val as u32) & 0xFFF;
+            let mut insn = u32::from_le_bytes(out[off..off + 4].try_into().unwrap());
+            insn = (insn & 0xFFC0_03FF) | ((lo12 >> 3) << 10);
+            out[off..off + 4].copy_from_slice(&insn.to_le_bytes());
+        }
         LinkRelocKind::Aarch64AdrGotPage => {
             let page_diff = ((got_slot_vm as i64 & !0xFFF) - (pc_vm as i64 & !0xFFF)) >> 12;
             let imm = page_diff as u32;

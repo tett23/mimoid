@@ -135,6 +135,7 @@ pub(crate) fn inst_defs_uses(
             (Some(*dst), Vec::new(), Vec::new(), false)
         }
         SsaInst::ExcThrow { val } => (None, vec![*val], Vec::new(), false),
+        SsaInst::Safepoint => (None, Vec::new(), Vec::new(), false),
         SsaInst::AllocThunk { dst, captures, .. } => {
             (Some(*dst), Vec::new(), captures.clone(), true)
         }
@@ -830,9 +831,11 @@ pub enum RelocKind {
     Aarch64Call26,
     Aarch64Jump26,
     Aarch64AdrpAddPage21,
+    Aarch64AdrpLdrPage21,
     X86CallRel32,
     X86JmpRel32,
     X86LeaRipRel32,
+    X86CmpRipRel32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1084,6 +1087,9 @@ pub struct RodataPool {
     /// Data offset of the four opt-in safepoint thread-state words (`MASK`, `HOLD`, `THREAD`,
     /// `EXC_ASYNC`) followed by the shared non-swapped request mark word (root ADR 0250, 0459).
     pub safepoint_state: Option<usize>,
+    /// Data offset of the `rt_safepoint` function pointer, allocated only when `safepoints` is
+    /// enabled and the program contains at least one `SsaInst::Safepoint` (root ADR 0250).
+    pub safepoint_fn: Option<usize>,
 }
 
 /// Rodata and data-section layout used to report cyclic thunks (ADR 0161) and to place CAF
@@ -1188,6 +1194,7 @@ impl RodataPool {
             + self.bounce_slot.map_or(0, |(_, size)| size)
             + self.thunk_wait.map_or(0, |_| 8)
             + self.safepoint_state.map_or(0, |_| SAFEPOINT_STATE_BYTES)
+            + self.safepoint_fn.map_or(0, |_| 8)
     }
 }
 
@@ -1601,6 +1608,7 @@ impl RodataPool {
             bounce_slot: None,
             thunk_wait: None,
             safepoint_state: None,
+            safepoint_fn: None,
         };
         // After everything else, so that programs without a candidate keep their layout.
         if program_has_candidates(program, count_refs) {
@@ -1618,6 +1626,9 @@ impl RodataPool {
         }
         if safepoints {
             pool.safepoint_state = Some(pool.data_size());
+            if program_has_safepoints(program) {
+                pool.safepoint_fn = Some(pool.data_size());
+            }
         }
         pool
     }
@@ -1636,6 +1647,16 @@ pub(crate) fn reachable_runtime_failures(program: &SsaProgram) -> Vec<RuntimeFai
         .into_iter()
         .filter(|&k| in_blocks(k))
         .collect()
+}
+
+/// Returns `true` if any function in `program` contains `SsaInst::Safepoint` (root ADR 0250).
+pub(crate) fn program_has_safepoints(program: &SsaProgram) -> bool {
+    program
+        .funcs
+        .iter()
+        .flat_map(|f| &f.blocks)
+        .flat_map(|b| &b.insts)
+        .any(|i| matches!(i, SsaInst::Safepoint))
 }
 
 fn program_has_thunks(program: &SsaProgram) -> bool {
@@ -1731,6 +1752,7 @@ const EFFECTS_WITH_C: &[(&str, &str)] = &[
     ),
     ("rt_path_access", "getPermissions"),
     ("rt_path_mkdir", "createDirectory"),
+    ("rt_koka_ensure_dir", "ensure-dir"),
     ("rt_path_unlink", "removeFile"),
     ("rt_path_rmdir", "removeDirectory"),
     (

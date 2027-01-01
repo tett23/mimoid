@@ -1959,6 +1959,7 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
             b.push(0x21);
             write_u32_leb(b, ctx.local_of(*dst));
         }
+        SsaInst::Safepoint => {}
         SsaInst::ExcTake { dst } => {
             let ea = ctx
                 .exc_active_gl
