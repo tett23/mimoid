@@ -36,6 +36,7 @@ mod coverage;
 mod dependent;
 mod desugar;
 mod dpair;
+pub mod elab_evidence;
 mod erased;
 mod hole;
 mod number;
@@ -96,8 +97,8 @@ const LAZY_CYCLE_MESSAGE: &str = "idris2: a lazy value needs its own value\n";
 
 /// The operators with a lowering of their own when no definition is in scope.
 const BUILTIN_OPS: &[&str] = &[
-    "$", "<|>", "::", "&&", "||", "++", "+", "-", "*", "/", "div", "mod", ".&.", ".|.", "xor",
-    "shiftL", "shiftR", "==", "/=", "<", "<=", ">", ">=",
+    "$", "<|>", "<$>", "::", "<>>", "&&", "||", "++", "+", "-", "*", "/", "div", "mod", ".&.",
+    ".|.", "xor", "shiftL", "shiftR", "==", "/=", "<", "<=", ">", ">=",
 ];
 
 /// The operators whose meaning depends on the type of the operands.
@@ -310,8 +311,21 @@ pub fn compile_source(
     is_entry: bool,
     env: &NameEnv,
 ) -> Result<FrontendCoreModule, String> {
+    compile_source_with_evidence(path, cst, input_index, is_entry, env, None)
+}
+
+/// Compile one Idris 2 module with optional verified `%runElab` expression evidence (ADR 0440).
+pub fn compile_source_with_evidence(
+    path: &Path,
+    cst: &CstNode,
+    input_index: usize,
+    is_entry: bool,
+    env: &NameEnv,
+    elab_evidence: Option<elab_evidence::ElabContext>,
+) -> Result<FrontendCoreModule, String> {
     let module = module_path_of(path, cst);
     let mut ctx = LowerCtx::new(module, input_index, Rc::new(env.clone()));
+    ctx.elab_evidence = elab_evidence.map(Rc::new);
     ctx.lower_program(cst, is_entry)?;
     ctx.name_builtin_functions();
     let mut module = make_module("idris2", ctx.ctors, ctx.funcs);
@@ -607,6 +621,8 @@ struct LowerCtx {
     cur_blocks: Vec<usize>,
     /// The functions without arguments that give a lazy value, which is made once.
     cafs: Vec<String>,
+    /// Optional structured `%runElab` expression evidence verifier (ADR 0440).
+    elab_evidence: Option<Rc<elab_evidence::ElabContext>>,
 }
 
 impl LowerCtx {
@@ -656,6 +672,7 @@ impl LowerCtx {
             zero_fn: false,
             erased_params: BTreeMap::new(),
             local_zeros: BTreeMap::new(),
+            elab_evidence: None,
         }
     }
 
@@ -712,6 +729,7 @@ impl LowerCtx {
             zero_fn: self.zero_fn,
             erased_params: self.erased_params.clone(),
             local_zeros: self.local_zeros.clone(),
+            elab_evidence: self.elab_evidence.clone(),
         }
     }
 
@@ -1767,7 +1785,187 @@ impl LowerCtx {
             let e = self.lower_type_expr(body, env, scope)?;
             return Ok(self.with_steps(node, e));
         }
+        if elab_evidence::is_run_elab_expr(node) {
+            return self.lower_run_elab_expr(node, env, scope);
+        }
         Err(unsupported_expression(form(node)))
+    }
+
+    fn lower_run_elab_expr(
+        &mut self,
+        node: &CstNode,
+        env: &BTreeMap<String, Binding>,
+        _scope: &BTreeSet<String>,
+    ) -> Result<TypedExpr, String> {
+        let Some(check::Decision::ElabTerm(term)) = self.decision(node) else {
+            return Err(unsupported_expression(form(node)));
+        };
+        let expr = self.lower_elab_term(node, &term, env)?;
+        Ok(self.with_steps(node, TypedExpr::scalar(expr)))
+    }
+
+    fn lower_elab_term(
+        &mut self,
+        at: &CstNode,
+        term: &elab_evidence::ElabTerm,
+        env: &BTreeMap<String, Binding>,
+    ) -> Result<FrontendExpr, String> {
+        use elab_evidence::ElabTerm;
+        let line = at.span.start.line;
+        let col = at.span.start.column;
+        match term {
+            ElabTerm::Int(n) => Ok(int(*n)),
+            ElabTerm::Nat(n) => i64::try_from(*n)
+                .map(int)
+                .map_err(|_| format!("{line}:{col}: `%runElab` Nat literal out of range")),
+            ElabTerm::Bool(b) => Ok(bool_lit(*b)),
+            ElabTerm::Str(s) => Ok(str_lit(s.clone())),
+            ElabTerm::Unit => Ok(unit()), // ADR 0307: ElabTerm::Unit is the verified unit term
+            ElabTerm::Local { name, .. } => match env.get(name) {
+                Some(Binding::Val { var: v, .. }) => Ok(var(v.clone())),
+                Some(Binding::LocalFn {
+                    sym, caps, arity, ..
+                }) => Ok(self.eta_closure(sym, caps.clone(), *arity)),
+                Some(Binding::Erased(_)) => Err(format!(
+                    "{line}:{col}: `%runElab` evidence references erased local `{name}`"
+                )),
+                None => Err(format!(
+                    "{line}:{col}: `%runElab` evidence references unbound local `{name}`"
+                )),
+            },
+            ElabTerm::Global(sym) => {
+                if let Some((m, name)) = split_qualified(sym) {
+                    let mp = ModulePath::from_dotted(m);
+                    if let Some(Resolved::Fn {
+                        sym: fsym, arity, ..
+                    }) = self.module_fn(&mp, name)
+                    {
+                        return Ok(if arity == 0 {
+                            app(fsym, Vec::new())
+                        } else {
+                            self.eta_closure(&fsym, Vec::new(), arity)
+                        });
+                    }
+                    if let Some((csym, tag, arity)) = self.module_ctor(&mp, name)
+                        && arity == 0
+                    {
+                        return Ok(make_con(tag, csym, Vec::new()));
+                    }
+                    return Err(format!(
+                        "{line}:{col}: `%runElab` evidence references unavailable global `{sym}`"
+                    ));
+                }
+                Err(format!(
+                    "{line}:{col}: `%runElab` evidence global `{sym}` must be qualified"
+                ))
+            }
+            ElabTerm::Ctor { sym, args } => {
+                let (m, name) = split_qualified(sym).ok_or_else(|| {
+                    format!(
+                        "{line}:{col}: `%runElab` evidence constructor `{sym}` must be qualified"
+                    )
+                })?;
+                let mp = ModulePath::from_dotted(m);
+                let (csym, tag, arity) = self.module_ctor(&mp, name).ok_or_else(|| {
+                    format!("{line}:{col}: `%runElab` evidence references unavailable constructor `{sym}`")
+                })?;
+                if args.len() != arity {
+                    return Err(format!(
+                        "{line}:{col}: `%runElab` constructor `{sym}` expects {arity} args, got {}",
+                        args.len()
+                    ));
+                }
+                let lowered = args
+                    .iter()
+                    .map(|a| self.lower_elab_term(at, a, env))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(make_con(tag, csym, lowered))
+            }
+            ElabTerm::App { func, args } => {
+                let mut f_expr = self.lower_elab_term(at, func, env)?;
+                let mut a_exprs = args
+                    .iter()
+                    .map(|a| self.lower_elab_term(at, a, env))
+                    .collect::<Result<Vec<_>, _>>()?;
+                if let ElabTerm::Global(sym) = func.as_ref()
+                    && let Some((m, name)) = split_qualified(sym)
+                    && let Some(Resolved::Fn {
+                        sym: fsym, arity, ..
+                    }) = self.module_fn(&ModulePath::from_dotted(m), name)
+                    && a_exprs.len() == arity
+                {
+                    return Ok(app(fsym, a_exprs));
+                }
+                if a_exprs.is_empty() {
+                    return Ok(f_expr);
+                }
+                for a in a_exprs.drain(..) {
+                    f_expr = call_closure(f_expr, vec![a]);
+                }
+                Ok(f_expr)
+            }
+            ElabTerm::Let {
+                name,
+                erased,
+                value,
+                body,
+                ..
+            } => {
+                let val_expr = self.lower_elab_term(at, value, env)?;
+                let fresh = self.fresh.fresh(&format!("_elab_{}", clean_sym(name)));
+                let mut inner = env.clone();
+                if *erased {
+                    inner.insert(name.clone(), Binding::Erased(erased::Erased::ZERO));
+                } else {
+                    inner.insert(
+                        name.clone(),
+                        Binding::Val {
+                            var: fresh.clone(),
+                            is_float: false,
+                        },
+                    );
+                }
+                let body_expr = self.lower_elab_term(at, body, &inner)?;
+                Ok(let_in(fresh, val_expr, body_expr))
+            }
+            ElabTerm::Lam { param, body, .. } => {
+                let pv = self.fresh.fresh(&format!("_elab_p_{}", clean_sym(param)));
+                let mut free = Vec::new();
+                let mut inner = env.clone();
+                inner.insert(
+                    param.clone(),
+                    Binding::Val {
+                        var: pv.clone(),
+                        is_float: false,
+                    },
+                );
+                let lam_body = self.lower_elab_term(at, body, &inner)?;
+                for b in env.values() {
+                    if let Binding::Val { var: v, .. } = b
+                        && !free.contains(v)
+                    {
+                        free.push(v.clone());
+                    }
+                }
+                let fn_sym = self.fresh.fresh("_elab_lam");
+                let mut params = free.clone();
+                params.push(pv);
+                self.funcs
+                    .push(simple_fn(fn_sym.clone(), false, params, lam_body));
+                Ok(mimoid_lang_common::ir::closure(
+                    fn_sym,
+                    free.into_iter().map(var).collect(),
+                ))
+            }
+            ElabTerm::List(items) => {
+                let mut acc = make_con(TAG_NIL, "Nil", Vec::new());
+                for item in items.iter().rev() {
+                    let head = self.lower_elab_term(at, item, env)?;
+                    acc = make_con(TAG_CONS, "Cons", vec![head, acc]);
+                }
+                Ok(acc)
+            }
+        }
     }
 
     fn lower_let(
@@ -2087,6 +2285,22 @@ impl LowerCtx {
         } else {
             (l, r)
         };
+        let chosen_cons = (op == "::")
+            .then(|| {
+                self.typed_ctors
+                    .borrow()
+                    .get(&op_node.span.start.offset)
+                    .cloned()
+            })
+            .flatten();
+        if let Some((sym, tag)) = chosen_cons {
+            if sym == "Cons" && tag == TAG_CONS {
+                return Ok(self.combine_builtin_idr_op(l, op, r, None));
+            }
+            let res =
+                self.lower_idr_call(op_node, Resolved::Ctor { sym, tag, arity: 2 }, vec![l, r])?;
+            return Ok(with_prim(result, res));
+        }
         let is_str_append = op == "++" && (l.is_str || r.is_str);
         if !is_str_append
             && let Ok(resolved) = self.resolve(op_node, op, &BTreeMap::new())
@@ -2113,6 +2327,19 @@ impl LowerCtx {
             return Ok(TypedExpr::scalar(unit())); // ADR 0307: a type
         }
         let name = op.trim_matches('`');
+        if name == "on" {
+            let [f, g, x, y] = ["_f", "_g", "_x", "_y"].map(|n| self.fresh.fresh(n));
+            let gx = call_closure(var(&g), vec![var(&x)]);
+            let gy = call_closure(var(&g), vec![var(&y)]);
+            let body = call_closure(var(&f), vec![gx, gy]);
+            let scope = BTreeSet::from([f.clone(), g.clone()]);
+            let fun = self.lift_closure(vec![x, y], body, &scope);
+            return Ok(TypedExpr::scalar(let_in(
+                &f,
+                l.expr,
+                let_in(&g, r.expr, fun),
+            )));
+        }
         if !BUILTIN_OPS.contains(&name) {
             return self.missing_name(op_node, name);
         }
@@ -2127,6 +2354,10 @@ impl LowerCtx {
         });
         if number::OPERATORS.contains(&name) {
             return self.lower_arithmetic(op_node, name, ty, l.expr, r.expr);
+        }
+        if name == "++" && ty.is_none() && self.decisions.is_list(op_node) {
+            let append = self.ensure_rt_list_append();
+            return Ok(TypedExpr::scalar(app(append, vec![l.expr, r.expr])));
         }
         if ty.is_none()
             && TYPED_OPS.contains(&name)
@@ -2229,13 +2460,17 @@ impl LowerCtx {
         ty: Option<check::Prim>,
     ) -> TypedExpr {
         match op {
-            "$" => TypedExpr::scalar(call_closure(l.expr, vec![r.expr])),
+            "$" | "<$>" => TypedExpr::scalar(call_closure(l.expr, vec![r.expr])),
             "<|>" => {
                 // Parser alternation: \toks => case p(toks) of Right res => Right res; Left _ => q(toks)
                 let alt_fn = self.ensure_rt_alt();
                 TypedExpr::scalar(app(alt_fn, vec![l.expr, r.expr]))
             }
             "::" => TypedExpr::scalar(make_con(TAG_CONS, "Cons", vec![l.expr, r.expr])),
+            "<>>" => {
+                let fish_fn = self.ensure_rt_fish();
+                TypedExpr::scalar(app(fish_fn, vec![l.expr, r.expr]))
+            }
             "&&" => TypedExpr::scalar(if_else(l.expr, r.expr, bool_lit(false))),
             "||" => TypedExpr::scalar(if_else(l.expr, bool_lit(true), r.expr)),
             "++" => TypedExpr::text(prim(PrimOp::Append, vec![l.expr, r.expr])),
@@ -2625,6 +2860,33 @@ impl LowerCtx {
                 let value = if_else(is_wrapped, wrapped, var(&text));
                 return Some(TypedExpr::text(let_in(&text, s, value)));
             }
+            "showCon" if args.len() == 3 => {
+                let mut it = args.into_iter().map(|a| a.expr);
+                let [prec, con, rest] = [(); 3].map(|_| it.next().expect("three args"));
+                let inner = self.fresh.fresh("_s");
+                let text = prim(PrimOp::Append, vec![con, rest]);
+                let wrapped = prim(
+                    PrimOp::Append,
+                    vec![
+                        prim(PrimOp::Append, vec![str_lit("("), var(&inner)]),
+                        str_lit(")"),
+                    ],
+                );
+                let open_tag = self.ctors.get_or_register("Open", 0);
+                let equal_tag = self.ctors.get_or_register("Equal", 0);
+                let alt = |tag, name: &str| mimoid::frontend_ir::FrontendAlt {
+                    tag,
+                    ctor_name: name.to_owned(),
+                    bindings: Vec::new(),
+                    body: var(&inner),
+                };
+                let body = case_expr(
+                    prec,
+                    vec![alt(open_tag, "Open"), alt(equal_tag, "Equal")],
+                    Some(wrapped),
+                );
+                return Some(TypedExpr::text(let_in(&inner, text, body)));
+            }
             "delay" if !args.is_empty() => {
                 // The argument is computed before the call.
                 let x = self.fresh.fresh("_x");
@@ -2689,11 +2951,47 @@ impl LowerCtx {
                     ),
                 )));
             }
+            "integerToNat" if args.len() == 1 => {
+                let n = self.fresh.fresh("_n");
+                let e = args.into_iter().next().expect("one arg").expr;
+                let neg = exact::cmp(&mut self.fresh, PrimOp::Lt, var(&n), exact::lit(0));
+                return Some(TypedExpr::scalar(let_in(
+                    &n,
+                    e,
+                    if_else(neg, exact::lit(0), var(&n)),
+                )));
+            }
+            "finToNat" | "finToInteger" if args.len() == 1 => {
+                let f = self.ensure_rt_fin_to_nat();
+                return Some(TypedExpr::scalar(app(
+                    f,
+                    vec![args[0].expr.clone(), exact::lit(0)],
+                )));
+            }
             "map" if args.len() == 2 => {
                 let mfn = self.ensure_rt_map();
                 return Some(TypedExpr::scalar(app(
                     mfn,
                     vec![args[0].expr.clone(), args[1].expr.clone()],
+                )));
+            }
+            "intersperse" if args.len() == 2 => {
+                let ifn = self.ensure_rt_intersperse();
+                return Some(TypedExpr::scalar(app(
+                    ifn,
+                    vec![args[0].expr.clone(), args[1].expr.clone()],
+                )));
+            }
+            "on" if args.len() == 4 => {
+                let g = self.fresh.fresh("_g");
+                let mut it = args.into_iter().map(|a| a.expr);
+                let [f, gv, x, y] = [(); 4].map(|_| it.next().expect("four args"));
+                let gx = call_closure(var(&g), vec![x]);
+                let gy = call_closure(var(&g), vec![y]);
+                return Some(TypedExpr::scalar(let_in(
+                    &g,
+                    gv,
+                    call_closure(f, vec![gx, gy]),
                 )));
             }
             "insert" if args.len() == 3 => {
@@ -2743,8 +3041,9 @@ impl LowerCtx {
             }
             // The value of `IO`, `Fin` and the like is that of the argument, and the functions
             // from an empty type are never called.
-            "primIO" | "unsafePerformIO" | "fromPrim" | "id" | "void" | "believe_me"
-            | "weakenNeutral" | "uninhabited" | "absurd" | "absurdity" | "interpolate"
+            "primIO" | "unsafePerformIO" | "fromPrim" | "fromList" | "id" | "void"
+            | "believe_me" | "weakenNeutral" | "uninhabited" | "absurd" | "absurdity"
+            | "interpolate"
                 if !args.is_empty() =>
             {
                 return Some(args.into_iter().next().unwrap());
@@ -2952,6 +3251,20 @@ impl LowerCtx {
                 let arg = args.into_iter().next().expect("the length is one");
                 self.lower_length(nm, arg)
             }
+            Resolved::Builtin(raw) if raw == "concat" && args.len() == 1 => {
+                let arg = args.into_iter().next().expect("the length is one");
+                if self.decisions.operands(nm).1 == Some(check::Prim::String) {
+                    let cfn = self.ensure_rt_concat_str();
+                    Ok(TypedExpr::text(app(cfn, vec![arg.expr])))
+                } else if self.decisions.is_result_list(nm) {
+                    let cfn = self.ensure_rt_concat_list();
+                    Ok(TypedExpr::scalar(app(cfn, vec![arg.expr])))
+                } else if let Some(stop) = self.undecided(nm, "concat")? {
+                    Ok(stop)
+                } else {
+                    self.refuse(nm, "`concat` is not supported for this type")
+                }
+            }
             Resolved::Builtin(raw) if text::arity(&raw) == Some(args.len()) => {
                 self.text_call(nm, &raw, args)
             }
@@ -2991,19 +3304,25 @@ impl LowerCtx {
                 Ok(TypedExpr::scalar(successor(n.expr)))
             }
             Resolved::Ctor { sym, tag, arity } => {
-                let mut a_exprs: Vec<FrontendExpr> = args.into_iter().map(|a| a.expr).collect();
+                let a_exprs: Vec<FrontendExpr> = args.into_iter().map(|a| a.expr).collect();
                 if a_exprs.len() < arity {
+                    let given: Vec<String> =
+                        (0..a_exprs.len()).map(|_| self.fresh.fresh("_g")).collect();
                     let rem = arity - a_exprs.len();
                     let ps: Vec<String> = (0..rem)
                         .map(|i| self.fresh.fresh(&format!("_ca{i}")))
                         .collect();
-                    a_exprs.extend(ps.iter().map(var));
-                    let body = make_con(tag, sym, a_exprs);
-                    return Ok(TypedExpr::scalar(self.lift_closure(
-                        ps,
-                        body,
-                        &BTreeSet::new(),
-                    )));
+                    let mut fields: Vec<FrontendExpr> = given.iter().map(var).collect();
+                    fields.extend(ps.iter().map(var));
+                    let body = make_con(tag, sym, fields);
+                    let f = self.lift_closure(ps, body, &given.iter().cloned().collect());
+                    return Ok(TypedExpr::scalar(
+                        given
+                            .into_iter()
+                            .zip(a_exprs)
+                            .rev()
+                            .fold(f, |f, (g, a)| let_in(g, a, f)),
+                    ));
                 }
                 Ok(TypedExpr::scalar(make_con(tag, sym, a_exprs)))
             }
@@ -3987,6 +4306,9 @@ impl LowerCtx {
                 if raw == "isWindows" {
                     return Ok(TypedExpr::scalar(bool_lit(false)));
                 }
+                if raw == "pi" {
+                    return Ok(TypedExpr::float(float_lit(std::f64::consts::PI)));
+                }
                 if BUILTIN_OPS.contains(&raw.as_str()) {
                     return self.builtin_value(2, |ctx, mut args| {
                         let (operand, _) = ctx.decisions.operands(nm);
@@ -4729,6 +5051,308 @@ impl LowerCtx {
                 &fnm,
                 false,
                 vec!["_f".to_owned(), "_xs".to_owned()],
+                body,
+            ));
+        }
+        fnm
+    }
+
+    fn ensure_rt_list_append(&mut self) -> String {
+        let fnm = self.gen_sym("_rt_list_append");
+        if self.rt_emitted.borrow_mut().insert(fnm.clone()) {
+            let body = case_expr(
+                var("_xs"),
+                vec![
+                    mimoid::frontend_ir::FrontendAlt {
+                        tag: TAG_NIL,
+                        ctor_name: "Nil".to_owned(),
+                        bindings: Vec::new(),
+                        body: var("_ys"),
+                    },
+                    mimoid::frontend_ir::FrontendAlt {
+                        tag: TAG_CONS,
+                        ctor_name: "Cons".to_owned(),
+                        bindings: vec!["_h".to_owned(), "_t".to_owned()],
+                        body: make_con(
+                            TAG_CONS,
+                            "Cons",
+                            vec![var("_h"), app(&fnm, vec![var("_t"), var("_ys")])],
+                        ),
+                    },
+                ],
+                None,
+            );
+            self.funcs.push(simple_fn(
+                &fnm,
+                false,
+                vec!["_xs".to_owned(), "_ys".to_owned()],
+                body,
+            ));
+        }
+        fnm
+    }
+
+    fn ensure_rt_intersperse(&mut self) -> String {
+        let fnm = self.gen_sym("_rt_intersperse");
+        let go = self.gen_sym("_rt_intersperse_go");
+        if self.rt_emitted.borrow_mut().insert(fnm.clone()) {
+            let body = case_expr(
+                var("_xs"),
+                vec![
+                    mimoid::frontend_ir::FrontendAlt {
+                        tag: TAG_NIL,
+                        ctor_name: "Nil".to_owned(),
+                        bindings: Vec::new(),
+                        body: make_con(TAG_NIL, "Nil", Vec::new()),
+                    },
+                    mimoid::frontend_ir::FrontendAlt {
+                        tag: TAG_CONS,
+                        ctor_name: "Cons".to_owned(),
+                        bindings: vec!["_h".to_owned(), "_t".to_owned()],
+                        body: make_con(
+                            TAG_CONS,
+                            "Cons",
+                            vec![var("_h"), app(&go, vec![var("_sep"), var("_t")])],
+                        ),
+                    },
+                ],
+                None,
+            );
+            self.funcs.push(simple_fn(
+                &fnm,
+                false,
+                vec!["_sep".to_owned(), "_xs".to_owned()],
+                body,
+            ));
+            let go_body = case_expr(
+                var("_xs"),
+                vec![
+                    mimoid::frontend_ir::FrontendAlt {
+                        tag: TAG_NIL,
+                        ctor_name: "Nil".to_owned(),
+                        bindings: Vec::new(),
+                        body: make_con(TAG_NIL, "Nil", Vec::new()),
+                    },
+                    mimoid::frontend_ir::FrontendAlt {
+                        tag: TAG_CONS,
+                        ctor_name: "Cons".to_owned(),
+                        bindings: vec!["_h".to_owned(), "_t".to_owned()],
+                        body: make_con(
+                            TAG_CONS,
+                            "Cons",
+                            vec![
+                                var("_sep"),
+                                make_con(
+                                    TAG_CONS,
+                                    "Cons",
+                                    vec![var("_h"), app(&go, vec![var("_sep"), var("_t")])],
+                                ),
+                            ],
+                        ),
+                    },
+                ],
+                None,
+            );
+            self.funcs.push(simple_fn(
+                &go,
+                false,
+                vec!["_sep".to_owned(), "_xs".to_owned()],
+                go_body,
+            ));
+        }
+        fnm
+    }
+
+    fn ensure_rt_fish(&mut self) -> String {
+        let fnm = self.gen_sym("_rt_fish");
+        if self.rt_emitted.borrow_mut().insert(fnm.clone()) {
+            let lin = self.ctors.get_or_register("Lin", 0);
+            let snoc = self.ctors.get_or_register(":<", 2);
+            let body = case_expr(
+                var("_sx"),
+                vec![
+                    mimoid::frontend_ir::FrontendAlt {
+                        tag: lin,
+                        ctor_name: "Lin".to_owned(),
+                        bindings: Vec::new(),
+                        body: var("_ys"),
+                    },
+                    mimoid::frontend_ir::FrontendAlt {
+                        tag: snoc,
+                        ctor_name: ":<".to_owned(),
+                        bindings: vec!["_s".to_owned(), "_x".to_owned()],
+                        body: app(
+                            &fnm,
+                            vec![
+                                var("_s"),
+                                make_con(TAG_CONS, "Cons", vec![var("_x"), var("_ys")]),
+                            ],
+                        ),
+                    },
+                ],
+                None,
+            );
+            self.funcs.push(simple_fn(
+                &fnm,
+                false,
+                vec!["_sx".to_owned(), "_ys".to_owned()],
+                body,
+            ));
+        }
+        fnm
+    }
+
+    fn ensure_rt_concat_str(&mut self) -> String {
+        let fnm = self.gen_sym("_rt_concat_str");
+        if self.rt_emitted.borrow_mut().insert(fnm.clone()) {
+            let body = case_expr(
+                var("_xs"),
+                vec![
+                    mimoid::frontend_ir::FrontendAlt {
+                        tag: TAG_NIL,
+                        ctor_name: "Nil".to_owned(),
+                        bindings: Vec::new(),
+                        body: str_lit(""),
+                    },
+                    mimoid::frontend_ir::FrontendAlt {
+                        tag: TAG_CONS,
+                        ctor_name: "Cons".to_owned(),
+                        bindings: vec!["_h".to_owned(), "_t".to_owned()],
+                        body: prim(PrimOp::Append, vec![var("_h"), app(&fnm, vec![var("_t")])]),
+                    },
+                ],
+                None,
+            );
+            self.funcs
+                .push(simple_fn(&fnm, false, vec!["_xs".to_owned()], body));
+        }
+        fnm
+    }
+
+    fn ensure_rt_concat_list(&mut self) -> String {
+        let fnm = self.gen_sym("_rt_concat_list");
+        if self.rt_emitted.borrow_mut().insert(fnm.clone()) {
+            let append = self.ensure_rt_list_append();
+            let body = case_expr(
+                var("_xs"),
+                vec![
+                    mimoid::frontend_ir::FrontendAlt {
+                        tag: TAG_NIL,
+                        ctor_name: "Nil".to_owned(),
+                        bindings: Vec::new(),
+                        body: make_con(TAG_NIL, "Nil", Vec::new()),
+                    },
+                    mimoid::frontend_ir::FrontendAlt {
+                        tag: TAG_CONS,
+                        ctor_name: "Cons".to_owned(),
+                        bindings: vec!["_h".to_owned(), "_t".to_owned()],
+                        body: app(&append, vec![var("_h"), app(&fnm, vec![var("_t")])]),
+                    },
+                ],
+                None,
+            );
+            self.funcs
+                .push(simple_fn(&fnm, false, vec!["_xs".to_owned()], body));
+        }
+        fnm
+    }
+
+    fn ensure_rt_fin_to_nat(&mut self) -> String {
+        let fnm = self.gen_sym("_rt_fin_to_nat");
+        if self.rt_emitted.borrow_mut().insert(fnm.clone()) {
+            let fz = self.ctors.get_or_register("FZ", 0);
+            let fs = self.ctors.get_or_register("FS", 1);
+            let body = case_expr(
+                var("_k"),
+                vec![
+                    mimoid::frontend_ir::FrontendAlt {
+                        tag: fz,
+                        ctor_name: "FZ".to_owned(),
+                        bindings: Vec::new(),
+                        body: var("_acc"),
+                    },
+                    mimoid::frontend_ir::FrontendAlt {
+                        tag: fs,
+                        ctor_name: "FS".to_owned(),
+                        bindings: vec!["_p".to_owned()],
+                        body: app(
+                            &fnm,
+                            vec![
+                                var("_p"),
+                                exact::ex(PrimOp::Add, var("_acc"), exact::lit(1)),
+                            ],
+                        ),
+                    },
+                ],
+                None,
+            );
+            self.funcs.push(simple_fn(
+                &fnm,
+                false,
+                vec!["_k".to_owned(), "_acc".to_owned()],
+                body,
+            ));
+        }
+        fnm
+    }
+
+    fn ensure_rt_elem_index(&mut self, is_vect: bool) -> String {
+        let suffix = if is_vect { "fin" } else { "nat" };
+        let fnm = self.gen_sym(&format!("_rt_elem_index_{suffix}"));
+        let go = self.gen_sym(&format!("_rt_elem_index_{suffix}_go"));
+        if self.rt_emitted.borrow_mut().insert(fnm.clone()) {
+            let (zero, step) = if is_vect {
+                let fz = self.ctors.get_or_register("FZ", 0);
+                let fs = self.ctors.get_or_register("FS", 1);
+                (
+                    make_con(fz, "FZ", Vec::new()),
+                    make_con(fs, "FS", vec![var("_idx")]),
+                )
+            } else {
+                (
+                    exact::lit(0),
+                    exact::ex(PrimOp::Add, var("_idx"), exact::lit(1)),
+                )
+            };
+            self.funcs.push(simple_fn(
+                &fnm,
+                false,
+                vec!["_eq".to_owned(), "_x".to_owned(), "_xs".to_owned()],
+                app(&go, vec![var("_eq"), var("_x"), var("_xs"), zero]),
+            ));
+            let found = make_con(TAG_JUST, "Just", vec![var("_idx")]);
+            let next = app(&go, vec![var("_eq"), var("_x"), var("_t"), step]);
+            let body = case_expr(
+                var("_xs"),
+                vec![
+                    mimoid::frontend_ir::FrontendAlt {
+                        tag: TAG_NIL,
+                        ctor_name: "Nil".to_owned(),
+                        bindings: Vec::new(),
+                        body: nothing(),
+                    },
+                    mimoid::frontend_ir::FrontendAlt {
+                        tag: TAG_CONS,
+                        ctor_name: "Cons".to_owned(),
+                        bindings: vec!["_h".to_owned(), "_t".to_owned()],
+                        body: if_else(
+                            call_closure(var("_eq"), vec![var("_x"), var("_h")]),
+                            found,
+                            next,
+                        ),
+                    },
+                ],
+                None,
+            );
+            self.funcs.push(simple_fn(
+                &go,
+                false,
+                vec![
+                    "_eq".to_owned(),
+                    "_x".to_owned(),
+                    "_xs".to_owned(),
+                    "_idx".to_owned(),
+                ],
                 body,
             ));
         }
@@ -5806,13 +6430,18 @@ fn unread_bracket(be: &CstNode) -> Option<&CstNode> {
 /// The number of arguments of a name of the prelude whose lowering is the same for every type.
 fn plain_arity(raw: &str) -> Option<usize> {
     Some(match raw {
-        "putStrLn" | "putStr" | "sqrt" | "not" | "isSpace" | "isDigit" | "id" | "void"
-        | "believe_me" | "weakenNeutral" | "uninhabited" | "absurd" | "absurdity"
-        | "irrelevantEq" | "primIO" | "unsafePerformIO" | "fromPrim" | "fst" | "snd" => 1,
-        "abs" | "negate" | "interpolate" | "delay" | "force" => 1,
-        "the" | "const" | "cong" | "minus" | "showParens" => 2,
+        "putStrLn" | "putStr" | "sqrt" | "not" | "isSpace" | "isDigit" | "id" | "void" | "pure"
+        | "concat" | "showArg" | "believe_me" | "weakenNeutral" | "uninhabited" | "absurd"
+        | "absurdity" | "irrelevantEq" | "primIO" | "unsafePerformIO" | "fromPrim" | "fromList"
+        | "fst" | "snd" => 1,
+        "abs" | "negate" | "interpolate" | "delay" | "force" | "finToNat" | "finToInteger"
+        | "integerToNat" => 1,
+        "the" | "const" | "cong" | "minus" | "showParens" | "intersperse" | "elemIndex" | "map" => {
+            2
+        }
         op if BUILTIN_OPS.contains(&op) => 2,
-        "foldl" => 3,
+        "foldl" | "showCon" => 3,
+        "on" => 4,
         _ => return text::arity(raw),
     })
 }
