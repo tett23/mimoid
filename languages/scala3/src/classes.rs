@@ -522,6 +522,7 @@ pub fn library_exception(
 pub fn jvm_package(name: &str) -> &'static str {
     match name {
         "NoSuchElementException" => "java.util",
+        "ClosedByInterruptException" => "java.nio.channels",
         "MatchError" | "NotImplementedError" => "scala",
         _ => "java.lang",
     }

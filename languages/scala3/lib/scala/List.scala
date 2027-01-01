@@ -124,6 +124,7 @@ package scala.collection.immutable {
     def filter(p: A => Boolean): List[A] = listFilter(xs, p)
     def foldLeft[B](z: B)(op: (B, A) => B): B = listFoldLeft(xs, z, op)
     def appended(elem: A): List[A] = listAppend(xs, elem :: Nil)
+    def :+(elem: A): List[A] = listAppend(xs, elem :: Nil)
     def concat(ys: List[A]): List[A] = listAppend(xs, ys)
     def exists(p: A => Boolean): Boolean = listExists(xs, p)
     def forall(p: A => Boolean): Boolean = listForall(xs, p)
