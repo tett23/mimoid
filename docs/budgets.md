@@ -29,3 +29,11 @@ CI の `budget-check` は最初の表だけを読むので、次の表は測ら�
 | 名前 | 指標と単位 | 比較 | 値 | 計測のコマンド | ADR |
 | --- | --- | --- | --- | --- | --- |
 | 証明の控えがそろったビルド | 届く関数が 1,000 個、定理が 100 個の入力で、`--proofs` が増やすビルド時間（秒、CI の Linux） | <= | 0.2 | `bin/proof-key-cost` | [ADR 0471 A5](adr/0471-check-lean-proofs-about-mcore-at-compile-time.md) |
+
+次の予算は、CI の `formal` のジョブで `scripts/ci/check-threads-model.sh` が掛かった時間である。
+値は仮のもので、実装するときに CI で測る。
+
+| 名前 | 指標と単位 | 比較 | 値 | 計測のコマンド | ADR |
+| --- | --- | --- | --- | --- | --- |
+| スレッドのモデルと実装の照合（PR） | PR の `formal` のジョブに足す時間（秒、CI の Linux） | <= | 300 | `scripts/ci/check-threads-model.sh` | [ADR 0475 A6](adr/0475-check-the-thread-model-against-the-runtime.md) |
+| スレッドのモデルと実装の照合（毎晩） | 毎晩のジョブに足す時間（秒、CI の Linux） | <= | 900 | `scripts/ci/check-threads-model.sh` | [ADR 0475 A6](adr/0475-check-the-thread-model-against-the-runtime.md) |

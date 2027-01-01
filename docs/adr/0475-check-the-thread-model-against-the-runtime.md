@@ -1,6 +1,6 @@
 # ADR 0475: TLA+ のモデルと Haskell のスレッドの実行時を、両方の向きに照らす
 
-Status: proposed {"depends":["docs/adr/0216-run-haskell-threads-and-processes.md","docs/adr/0250-stop-haskell-computation-at-safepoints.md"]}
+Status: accepted-pending {"depends":["docs/adr/0216-run-haskell-threads-and-processes.md","docs/adr/0250-stop-haskell-computation-at-safepoints.md"]}
 
 ## 文脈
 
