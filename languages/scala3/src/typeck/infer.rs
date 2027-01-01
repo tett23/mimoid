@@ -995,11 +995,25 @@ impl Infer {
             (_, "hashCode") => return value(con("Int")),
             (_, "equals") => return Some(Sig::function(vec![Ty::Undetermined], con("Boolean"))),
             ("String" | "Array", "length") => return value(con("Int")),
+            ("String", "isEmpty") => return value(con("Boolean")),
+            ("String", "last") => return value(con("Char")),
             ("String", "charAt") => return Some(Sig::function(vec![con("Int")], con("Char"))),
             ("String", "compareTo") => {
                 return Some(Sig::function(vec![con("String")], con("Int")));
             }
             ("String", "toUpperCase") => return value(con("String")),
+            ("ByteArrayOutputStream" | "java.io.ByteArrayOutputStream", "write") => {
+                return Some(Sig::function(vec![Ty::Undetermined], con("Unit")));
+            }
+            ("ByteArrayOutputStream" | "java.io.ByteArrayOutputStream", "toByteArray") => {
+                return value(Ty::app(con("Array"), con("Byte")));
+            }
+            ("ByteArrayOutputStream" | "java.io.ByteArrayOutputStream", "size") => {
+                return value(con("Int"));
+            }
+            ("ByteArrayOutputStream" | "java.io.ByteArrayOutputStream", "reset") => {
+                return Some(Sig::function(Vec::new(), con("Unit")));
+            }
             (_, "toByte" | "toShort" | "toInt" | "toLong" | "toChar" | "toDouble" | "toFloat")
                 if rank(ty).is_some() =>
             {
@@ -1113,9 +1127,12 @@ impl Infer {
                 let symbol = qualified_symbol(&module, "");
                 let own = object_type(symbol.strip_suffix("__").unwrap_or(&symbol));
                 if self.decls.classes.contains_key(&own) {
-                    // `List(1)` is a call of the object, which the lowering makes itself.
+                    // `List(1)` and `Option(x)` are calls of the object, which the lowering makes itself.
                     if own == "scala__collection__immutable__List$" {
                         return (Callee::Builtin("List".to_owned()), used);
+                    }
+                    if own == "scala__Option$" {
+                        return (Callee::Builtin("Option".to_owned()), used);
                     }
                     return (Callee::value(Ty::Con(own)), used);
                 }
@@ -1126,8 +1143,23 @@ impl Infer {
         {
             return (definition(&n.symbol), 1);
         }
+        if parts.len() == 1
+            && let Some(ty) = self
+                .ctx
+                .expand_stdlib_candidates(parts)
+                .into_iter()
+                .find_map(|c| crate::lower::stdlib_constant_type(&c.join(".")))
+        {
+            return (Callee::value(ty), 1);
+        }
         for used in 2..parts.len() {
-            if let Some(ty) = crate::lower::constant_type(&parts[..used].join(".")) {
+            let found = crate::lower::constant_type(&parts[..used].join(".")).or_else(|| {
+                self.ctx
+                    .expand_stdlib_candidates(&parts[..used])
+                    .into_iter()
+                    .find_map(|c| crate::lower::stdlib_constant_type(&c.join(".")))
+            });
+            if let Some(ty) = found {
                 return (Callee::value(ty), used);
             }
         }
@@ -2150,6 +2182,14 @@ impl Infer {
                 };
                 return Ty::app(con("List"), self.shared(l.clone(), element));
             }
+            ":+" => {
+                let element = match l.spine() {
+                    (Ty::Con(list), args) if list == "List" && args.len() == 1 => args[0].clone(),
+                    _ => return Ty::Undetermined,
+                };
+                return Ty::app(con("List"), self.shared(element, r.clone()));
+            }
+            "->" => return tuple(vec![l.clone(), r.clone()]),
             "==" | "!=" | "&&" | "||" | "eq" | "ne" => return con("Boolean"),
             "+" if is(l, "String") || is(r, "String") => return con("String"),
             _ => {}
@@ -2430,7 +2470,7 @@ impl Infer {
         match name {
             "Nil" => return Ty::app(con("List"), con("Nothing")),
             "None" => return Ty::app(con("Option"), con("Nothing")),
-            "Some" => {
+            "Some" | "Option" | "scala.Option" | "Option.apply" | "scala.Option.apply" => {
                 let wanted = element("Option");
                 let found: Vec<Ty> = items
                     .iter()
@@ -2480,21 +2520,33 @@ impl Infer {
             .iter()
             .map(|i| self.argument(i, Some(&wanted)))
             .collect();
-        match (name, function, &found[..]) {
-            (
+        let parts: Vec<String> = name.split('.').map(str::to_owned).collect();
+        let expanded = self.ctx.expand_stdlib_candidates(&parts);
+        let is_println = expanded.iter().any(|p| {
+            matches!(
+                p.join(".").as_str(),
                 "println"
-                | "Console.println"
-                | "Predef.println"
-                | "scala.Console.println"
-                | "scala.Predef.println",
-                _,
-                _,
-            ) => {
-                for ty in &found {
-                    self.operation(node, "println", ty);
-                }
-                con("Unit")
+                    | "Console.println"
+                    | "Console.out.println"
+                    | "Predef.println"
+                    | "scala.Console.println"
+                    | "scala.Console.out.println"
+                    | "scala.Predef.println"
+            )
+        });
+        let is_sys_error = expanded
+            .iter()
+            .any(|p| matches!(p.join(".").as_str(), "sys.error" | "scala.sys.error"));
+        if is_println {
+            for ty in &found {
+                self.operation(node, "println", ty);
             }
+            return con("Unit");
+        }
+        if is_sys_error && found.len() == 1 {
+            return con("Nothing");
+        }
+        match (name, function, &found[..]) {
             (_, "abs" | "max" | "min", [first, rest @ ..]) if of_math => rest
                 .iter()
                 .try_fold(first.clone(), |a, b| promoted(&a, b))
@@ -2503,7 +2555,13 @@ impl Infer {
             (_, "round", [x]) if of_math => con(if *x == con("Float") { "Int" } else { "Long" }),
             (_, "PI" | "E" | "Pi", []) if of_math => double,
             (_, _, [_]) if of_math && real => double,
-            _ => crate::lower::constant_type(name).unwrap_or(Ty::Undetermined),
+            _ => crate::lower::constant_type(name)
+                .or_else(|| {
+                    expanded
+                        .iter()
+                        .find_map(|p| crate::lower::stdlib_constant_type(&p.join(".")))
+                })
+                .unwrap_or(Ty::Undetermined),
         }
     }
 
