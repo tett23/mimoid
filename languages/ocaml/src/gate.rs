@@ -32,6 +32,18 @@ pub(crate) fn char_range(pattern: &CstNode) -> Option<[&CstNode; 2]> {
     ends.try_into().ok()
 }
 
+/// The operator, variable, input and continuation body of a single variable binding.
+pub(crate) fn variable_binding_operator(
+    node: &CstNode,
+) -> Option<(&CstNode, &CstNode, &CstNode, &CstNode)> {
+    let operator = node.children.iter().find(|n| n.kind == "LetOpTok")?;
+    let bindings = node.child_rule("LetopBindings")?;
+    let [binding] = bindings.child_rules("LetopBindingBody").try_into().ok()?;
+    let name = binding.child_rule("ValIdent")?.child_rule("Lid")?;
+    let rhs = binding.child_rule("StrictBinding")?.child_rule("SeqExpr")?;
+    Some((operator, name, rhs, node.child_rule("SeqExpr")?))
+}
+
 /// The name of the form of `n`, when the lowering does not know it.
 fn unsupported_form(n: &CstNode) -> Option<&'static str> {
     if has_extension(n) {
@@ -41,7 +53,9 @@ fn unsupported_form(n: &CstNode) -> Option<&'static str> {
         "SeqExpr" if has(n, "AttrId") => Some("extension"),
         "LetBindings" if !has(n, "LetBindingsNoExt") => Some("extension"),
         "TupleElem" if !has(n, "OrExpr") => Some("labeled tuple"),
-        "OpenExpr" if has(n, "LetOpTok") => Some("binding operator"),
+        "OpenExpr" if has(n, "LetOpTok") && variable_binding_operator(n).is_none() => {
+            Some("binding operator")
+        }
         "SimpleExpr" if has(n, "Hash") => Some("method call"),
         "SimpleDot" if has(n, "DotOpTok") => Some("index operator"),
         "SimpleAtom"
@@ -61,8 +75,6 @@ fn unsupported_form(n: &CstNode) -> Option<&'static str> {
         "PatGen" if n.has_token("exception") => Some("exception pattern"),
         "PatGen" if n.has_token("effect") => Some("effect pattern"),
         "SimplePattern" if has(n, "DotDot") && char_range(n).is_none() => Some("range pattern"),
-        "SimplePattern" if has(n, "Hash") => Some("polymorphic variant"),
-        "SignedConstant" if find_first_token_kind(n, "FloatLit").is_some() => Some("float pattern"),
         "SimpleDelimitedPattern" if has(n, "LBracketBar") => Some("array pattern"),
         _ => None,
     }
