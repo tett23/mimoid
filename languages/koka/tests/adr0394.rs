@@ -165,7 +165,7 @@ under_file:err
 }
 
 #[test]
-fn adr0394_wasm_returns_error_instead_of_trapping() {
+fn adr0394_a1_wasm_returns_error_instead_of_trapping() {
     let source = r#"import std/os/path
 import std/os/dir
 
