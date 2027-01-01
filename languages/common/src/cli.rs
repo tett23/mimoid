@@ -137,6 +137,7 @@ fn path_function(op: &str) -> Option<&'static str> {
         "rt_path_stat" => "f_stat",
         "rt_path_access" => "f_access",
         "rt_path_mkdir" => "f_mkdir",
+        "rt_koka_ensure_dir" => "f_koka_ensure_dir",
         "rt_path_unlink" => "f_unlink",
         "rt_path_rmdir" => "f_rmdir",
         "rt_path_rename" => "f_rename",

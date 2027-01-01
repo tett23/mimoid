@@ -933,7 +933,7 @@ fn adr0052_i6_ambiguous_name_used_qualified_is_accepted() {
 
 #[test]
 fn adr0052_i7_non_pub_names_are_not_visible_to_other_modules() {
-    let util = "type tc\n  T(x : int)\n\nfun g(x : int) : int\n  x\n";
+    let util = "module util\n\ntype tc\n  T(x : int)\n\nfun g(x : int) : int\n  x\n";
     adr0052_assert_error(
         &[
             ("main.kk", "import util\n\nfun main()\n  println(g(1))\n"),
@@ -1757,5 +1757,108 @@ fun main()
 "#,
         )],
         "fin\nErr=kaboom\n",
+    );
+}
+
+#[test]
+fn effect_op_overloads_with_same_named_helper_function() {
+    assert_program_prints(
+        &[(
+            "eff_overload.kk",
+            r#"effect cancel-eff
+  ctl cancel(code : int) : int
+
+pub fun noscope/cancel() : cancel-eff int
+  cancel(42)
+
+fun main()
+  with ctl cancel(code)
+    resume(code + 1)
+  println(cancel())
+  println(cancel(10))
+"#,
+        )],
+        "43\n11\n",
+    );
+}
+
+#[test]
+fn extend_type_shares_identity_with_imported_open_type() {
+    assert_program_prints(
+        &[(
+            "ext_type.kk",
+            r#"pub extend type exception-info
+  CustomInfo
+
+fun info-of(e : exception) : exception-info
+  e.info
+
+fun main()
+  val r = error/try fn()
+    throw("boom", CustomInfo)
+  match r
+    Ok(_) -> println("ok")
+    Error(e) -> match info-of(e)
+      CustomInfo -> println("custom:" ++ e.message)
+      _ -> println("other")
+"#,
+        )],
+        "custom:boom\n",
+    );
+}
+
+#[test]
+fn returned_lambda_inherits_expanded_return_alias_params() {
+    assert_program_prints(
+        &[(
+            "ret_alias_lam.kk",
+            r#"pub type box<a>
+  con Box(value : a)
+
+pub alias transform<a,b> = box<a> -> box<b>
+pub alias str-transform<b> = transform<string, b>
+
+pub fun map(b : box<a>, f : a -> b) : box<b>
+  match b
+    Box(x) -> Box(f(x))
+
+fun shout() : str-transform<string>
+  fn(src)
+    src.map(fn(s) s ++ "!")
+
+fun main()
+  val f = shout()
+  match f(Box("hi"))
+    Box(s) -> println(s)
+"#,
+        )],
+        "hi!\n",
+    );
+}
+
+#[test]
+fn overloaded_zero_arg_call_disambiguated_by_dot_receiver() {
+    assert_program_prints(
+        &[(
+            "dot_recv_overload.kk",
+            r#"pub type bag<a>
+  con Bag(items : list<a>)
+
+pub fun empty() : bag<a>
+  Bag([])
+
+pub fun count-bag(b : bag<a>) : int
+  match b
+    Bag(xs) -> xs.length
+
+fun main()
+  // `empty()` collides with `std/core/vector/empty` and `std/core/types/cctx/empty`.
+  println(empty().count-bag())
+  println(count-bag(empty()))
+  val b = (empty() : bag<int>)
+  println(b.count-bag())
+"#,
+        )],
+        "0\n0\n0\n",
     );
 }

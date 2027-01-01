@@ -1750,6 +1750,7 @@ const EFFECTS_WITH_C: &[(&str, &str)] = &[
     ),
     ("rt_path_access", "getPermissions"),
     ("rt_path_mkdir", "createDirectory"),
+    ("rt_koka_ensure_dir", "ensure-dir"),
     ("rt_path_unlink", "removeFile"),
     ("rt_path_rmdir", "removeDirectory"),
     (
