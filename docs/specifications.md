@@ -3408,6 +3408,19 @@ macOS と Linux のアーカイブの `licenses/` には、libpeghs と peg-runt
 `formal/` 配下の Lean 4 証明（停止性 4 モジュール、マルチスレッド安全性 1 モジュール、および循環の回収 1 モジュール、`lean-toolchain` は `leanprover/lean4:v4.7.0`）は、`sorry`・`admit`・`sorryAx` 依存 0 件で実証明を完了済みである（[ADR 0102](adr/0102-lean-compiler-termination-proofs.md)、[ADR 0103](adr/0103-multithreaded-safety-proofs.md)、[lean-dependencies-termination.md](lean-dependencies-termination.md)、[lean-dependencies-multithreaded.md](lean-dependencies-multithreaded.md)、[ADR 0209](adr/0209-reclaim-cyclic-lazy-values.md)、[lean-dependencies-cycle-collection.md](lean-dependencies-cycle-collection.md)）。
 また、並行プロトコル `formal/MultithreadedRcAndThunk.tla`（`formal/MultithreadedRcAndThunk.cfg`）の TLC 2.19 モデル検査結果も [lean-dependencies-multithreaded.md](lean-dependencies-multithreaded.md) に記録済みである。
 `formal/HaskellThreads.tla` は、Haskell のスレッドが待つ規則と起こす規則を調べる（[ADR 0216](adr/0216-run-haskell-threads-and-processes.md)）。値がちょうど一つの `takeMVar` に順に届くこと、報告する循環が本物であること、プログラムが必ず終わることを、3 スレッド、`MVar` 1 個、サンク 2 個、操作 2 回ずつの範囲で確かめる。
+安全点で順番が渡る動作（[ADR 0250](adr/0250-stop-haskell-computation-at-safepoints.md)）も持ち、一つの実行で 1 回まで起こる。
+`MVar` の操作は、`prim'holdTurn` で順番を保持する間だけを一つの動作とし、起こすスレッドごとにも動作を分ける。
+
+`scripts/ci/check-threads-model.sh` は、このモデルを `languages/common/src/threads.c` と `GHC.Internal.Conc` に両方の向きで照らす（[ADR 0475](adr/0475-check-the-thread-model-against-the-runtime.md)）。
+モデルからコードへは、TLC 2.19 が書き出す状態の図の全ての遷移を本物の実装で再生し、一歩ごとに状態を比べる。
+ふだんは 2 スレッドのモデルと、操作の数かサンクを減らした 3 スレッドのモデル二つを再生する。
+`--threads 3` を付けると、減らさない 3 スレッドのモデルも再生し、実装に入れて見つかることを確かめる誤りを 6 個から 24 個に増やす。
+コードからモデルへは、乱数で操作を選ぶプログラムの 12 本の記録と、`languages/haskell/tests/adr0216/` の `thunks.hs` と `order.hs` の記録の先頭の 3,000 行が、モデルの動作の列かを `formal/HaskellThreadsTrace.tla` で調べる。
+土台は `languages/haskell/tests/adr0475/` にあり、C コンパイラに渡る `shim.c` の前後に足すので、製品のコードは変わらない。
+
+`formal/HaskellThreads.map.tsv` は、`threads.c` のロックを取る関数、スレッドの場所、スレッドの欄、ファイルの `static` の変数が、モデルの何に当たるかを書く。
+`cargo test` の `adr0475` は、`threads.c` にあって一覧に無い名前と、その逆を、名前を示して失敗にする。
+モデルに無いもの（ハンドルの待ち、ほかのスレッドからの例外）は、理由の ADR とともに `-` と書き、記録の照合はそこで止める。
 `scripts/ci/check-formal.sh` は全 6 `.lean` ファイルの型検査とコード内 `sorry`/`admit`/`sorryAx` ゼロ検査（および `--tla` 指定時の TLC 検査）を実行する（[ADR 0151](adr/0151-ci-issue-reporting-formal-checks-and-conformance-fixes.md)）。
 
 ## mCore の関数についての証明の検査（`crates/mimoid-proof`、`formal/mcore/`）
@@ -3603,7 +3616,7 @@ Log_Leave(t) == Leave(t)
 
 #### 試験
 
-Lean か TLC を動かす試験は `cargo test` に入れず、`scripts/ci/check-mcore-proofs.sh` が CI の `formal` ジョブで動かす。
+Lean か TLC を動かす試験は `cargo test` に入れず、`scripts/ci/check-mcore-proofs.sh` と `scripts/ci/check-threads-model.sh` が CI の `formal` ジョブで動かす。
 このスクリプトは `formal/mcore/` も検査し、次のことを確かめる。
 
 - 意味の定義と付属の補題に、`sorry` や `axiom` などの禁止した語が無い。主な定理は `con-leche` に受理され、許した公理だけを使う。禁止した語の検査は `cargo test -p mimoid-proof` でも動く。
@@ -3618,8 +3631,8 @@ Lean か TLC を動かす試験は `cargo test` に入れず、`scripts/ci/check
 CI は [ADR 0001](adr/0001-ci-docs-only-and-time-budget.md)、[ADR 0005](adr/0005-golem-style-docs-ci-skip.md)、[ADR 0025](adr/0025-per-language-independent-ci-filtering.md)、[ADR 0026](adr/0026-independent-coverage-fuzzing-and-input-hardening.md)、および [ADR 0151](adr/0151-ci-issue-reporting-formal-checks-and-conformance-fixes.md) に基づき、`.github/workflows/` の 8 ワークフローで構成する。
 
 - `docs.yml`: `adr` ジョブによる `adr-guard v0.18.0` の検査（[ADR 0033](adr/0033-update-adr-guard-to-v0.14.0.md)、[ADR 0151](adr/0151-ci-issue-reporting-formal-checks-and-conformance-fixes.md)）。
-- `ci.yml`: `changes`、`rust`、`targets`（対応するターゲットごとの `cargo check`）、`formal`（`formal/**`、`lean-toolchain`、および `scripts/ci/check-mcore-proofs.sh` の対象の変更時のみ起動）、`languages`、`haskell-e2e`、`language-tests` の各ジョブと `ci` ゲート。`languages/<言語>/test-seconds.txt` を持つ言語（Scala 3、OCaml、F#、Koka）の試験ファイルは、`scripts/ci/language-tests.sh` が、このファイルの秒数を使って、`languages` と、その言語の `language-tests` のどれか一つに割り当てる。ファイルを持たない言語の試験は、Haskell のほかは `languages` が全て動かす。`changes` ジョブは `scripts/test-release-assets.sh`、`scripts/test-lang-libs.sh`、および `scripts/test-adr0151.sh` も実行し、予算計測結果を `budget-results-*` アーティファクトとして出力する。
-- `nightly.yml`: 毎晩の `warm-libpeghs-cache`、`windows-nightly`、`peg-hs-head`、`popular-libs-nightly`、`ocaml-compare-bench`（[ADR 0286](adr/0286-compare-ocaml-values-by-structure.md) の実装の前と今の速さの比較。合否にしない）、`formal-nightly`（Lean 4、TLC 2.19、および `scripts/ci/check-mcore-proofs.sh`）、および `nightly-budgets`（[docs/scala3/budgets.md](scala3/budgets.md)、[docs/budgets-nightly.md](budgets-nightly.md)）。実機でしか数えられない macOS の命令数の予算（[docs/budgets-manual-macos.md](budgets-manual-macos.md)）は、CI では計らず、手で計る。
+- `ci.yml`: `changes`、`rust`、`targets`（対応するターゲットごとの `cargo check`）、`formal`（`formal/**`、`lean-toolchain`、`scripts/ci/check-mcore-proofs.sh` の対象、および `scripts/ci/check-threads-model.sh` の対象の変更時のみ起動。後者は、`threads.c`、`Conc.hs`、モデルの変更で 3 スレッド、ほかの対象の変更で 2 スレッドを再生する）、`languages`、`haskell-e2e`、`language-tests` の各ジョブと `ci` ゲート。`languages/<言語>/test-seconds.txt` を持つ言語（Scala 3、OCaml、F#、Koka）の試験ファイルは、`scripts/ci/language-tests.sh` が、このファイルの秒数を使って、`languages` と、その言語の `language-tests` のどれか一つに割り当てる。ファイルを持たない言語の試験は、Haskell のほかは `languages` が全て動かす。`changes` ジョブは `scripts/test-release-assets.sh`、`scripts/test-lang-libs.sh`、および `scripts/test-adr0151.sh` も実行し、予算計測結果を `budget-results-*` アーティファクトとして出力する。
+- `nightly.yml`: 毎晩の `warm-libpeghs-cache`、`windows-nightly`、`peg-hs-head`、`popular-libs-nightly`、`ocaml-compare-bench`（[ADR 0286](adr/0286-compare-ocaml-values-by-structure.md) の実装の前と今の速さの比較。合否にしない）、`formal-nightly`（Lean 4、TLC 2.19、`scripts/ci/check-mcore-proofs.sh`、および 3 スレッドの `scripts/ci/check-threads-model.sh`）、および `nightly-budgets`（[docs/scala3/budgets.md](scala3/budgets.md)、[docs/budgets-nightly.md](budgets-nightly.md)）。実機でしか数えられない macOS の命令数の予算（[docs/budgets-manual-macos.md](budgets-manual-macos.md)）は、CI では計らず、手で計る。
 - `official-tests.yml`: 週次および手動実行による 6 言語公式テストスイートの全量実行。
 - `compiler-release.yml`: タグプッシュ等での 3 ホスト配布バンドル生成、添付、および失敗時の `report-ci-failure release` 報告ジョブ。
 - `budget-report.yml`: `CI` と `Nightly verification` の完了時に `--report-from` で `budget-violation` issue を更新する分離報告ワークフロー（最小権限 `contents: read`、`issues: write`、`actions: read`）。
