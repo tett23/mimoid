@@ -497,7 +497,7 @@ impl LowerCtx {
     }
 
     /// Whether `x` and `y` of the type `ty` are equal.
-    fn equal(&mut self, ty: &Ty, x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
+    pub(super) fn equal(&mut self, ty: &Ty, x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
         let shape = self.shape(ty);
         if matches!(shape, Some(Shape::Exact)) {
             return exact::ex(PrimOp::Eq, x, y);

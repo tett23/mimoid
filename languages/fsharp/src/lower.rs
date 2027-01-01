@@ -2,10 +2,11 @@
 
 use crate::number::{Number, Value};
 use crate::typeck::{
-    BIGINT, EXN, FLOAT, FLOAT32, InlineTypeck, LAZY, LIST, NumericBound, REGEX, REGEX_MATCH,
-    STRING, STRING_BUILDER, argument_of, builtin_enum_value, char_change_case, char_predicate,
-    double_predicate, is_plain, is_regex, is_string_builder, is_string_concat, is_string_equals,
-    is_string_join, numeric_bound_value, try_parse_target, whole_type_test,
+    BIGINT, EXN, FLOAT, FLOAT32, HASH_SET, InlineTypeck, LAZY, LIST, NumericBound, REGEX,
+    REGEX_MATCH, STRING, STRING_BUILDER, argument_of, builtin_enum_value, char_change_case,
+    char_predicate, double_predicate, is_hash_set, is_object_reference_equals, is_plain, is_regex,
+    is_string_builder, is_string_concat, is_string_equals, is_string_join, is_system_string_ctor,
+    numeric_bound_value, try_parse_target, whole_type_test,
 };
 use mimoid::frontend_ir::{FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, PrimOp};
 use mimoid_lang_common::ast_kit::{
@@ -39,6 +40,7 @@ mod classes;
 mod computation;
 mod exceptions;
 mod format;
+mod hash_set;
 mod integer;
 mod iterate;
 mod lazy;
@@ -4708,12 +4710,17 @@ impl LowerCtx {
             }
         }
         if path.len() >= 2
-            && let Some(b) = env.get(&path[0])
+            && let Some(mut recv) = env.get(&path[0]).map(|b| self.eval_binding(b)).or_else(|| {
+                if self.resolve_name(path).is_some() {
+                    return None;
+                }
+                self.resolve_name(&path[..1])
+                    .filter(|r| matches!(r, Resolved::Func { arity: 0, .. }))
+                    .map(|r| self.resolved_value(r))
+            })
         {
-            let mut recv = self.eval_binding(b);
-            if let Some(ac) = node.child_rule("AtomCore") {
-                recv = self.typed(place_of(ac), recv);
-            }
+            let recv_node = node.child_rule("AtomCore").unwrap_or(node);
+            recv = self.typed(place_of(recv_node), recv);
             for member in &path[1..path.len() - 1] {
                 recv = self.resolve_dot_member(node, recv, member, scope)?;
             }
@@ -4729,6 +4736,20 @@ impl LowerCtx {
                     ("IsMatch", [arg]) => return Ok(self.regex_is_match(recv, arg.clone())),
                     ("Match", [arg]) => return Ok(self.regex_match(recv, arg.clone())),
                     ("Replace", [arg]) => return Ok(self.regex_replace(recv, arg.clone())),
+                    _ => {}
+                }
+            }
+            if recv
+                .ty
+                .as_ref()
+                .and_then(|t| argument_of(t, HASH_SET))
+                .is_some()
+            {
+                match (last.as_str(), args.as_slice()) {
+                    ("Add", [arg]) => return Ok(self.hash_set_add(recv, arg.clone())),
+                    ("Contains", [arg]) => return Ok(self.hash_set_contains(recv, arg.clone())),
+                    ("Remove", [arg]) => return Ok(self.hash_set_remove(recv, arg.clone())),
+                    ("Clear", [_]) => return Ok(self.hash_set_clear(recv)),
                     _ => {}
                 }
             }
@@ -4858,6 +4879,12 @@ impl LowerCtx {
         if !self.is_stdlib_unit && is_string_concat(path) && self.resolve_name(path).is_none() {
             return self.string_concat(node, args);
         }
+        if !self.is_stdlib_unit
+            && is_object_reference_equals(path)
+            && self.resolve_name(path).is_none()
+        {
+            return self.object_reference_equals(node, args);
+        }
         if !self.is_stdlib_unit && is_string_equals(path) && self.resolve_name(path).is_none() {
             return self.string_equals(node, args);
         }
@@ -4906,6 +4933,14 @@ impl LowerCtx {
             && let [arg] = args.as_slice()
         {
             return Ok(self.sign_expr(arg.clone()));
+        }
+        if !self.is_stdlib_unit && is_hash_set(path) && self.resolve_name(path).is_none() {
+            let expected = self.type_at(node);
+            return self.new_hash_set(node, args, expected.as_ref());
+        }
+        if !self.is_stdlib_unit && is_system_string_ctor(path) && self.resolve_name(path).is_none()
+        {
+            return self.new_system_string(node, args);
         }
         if !self.is_stdlib_unit && is_string_builder(path) && self.resolve_name(path).is_none() {
             let args = match args.as_slice() {
@@ -5277,6 +5312,31 @@ impl LowerCtx {
                         }
                     }
                 }
+                if !self.is_stdlib_unit
+                    && is_object_reference_equals(&parts)
+                    && self.resolve_name(&parts).is_none()
+                    && let Some(pb) = paren.child_rule("ParenBody")
+                    && let Some(ba) = pb.child_rule("BlockAt")
+                    && let core = crate::typeck::core_of(ba)
+                    && core.kind == "TupleExpr"
+                    && let items = core.child_rules("RangeExpr")
+                    && items.len() == 2
+                {
+                    let a = self.lower_range_expr(items[0], env, scope)?;
+                    let b = self.lower_range_expr(items[1], env, scope)?;
+                    let e = self.object_reference_equals_pair(
+                        a.expr,
+                        a.ty.as_ref(),
+                        b.expr,
+                        b.ty.as_ref(),
+                    );
+                    let mut res = self.typed(place_to(paren), e);
+                    for pf in &rest[1..] {
+                        let e = self.apply_postfix(res, pf, env, scope)?;
+                        res = self.typed(place_to(pf), e);
+                    }
+                    return Ok(res);
+                }
                 let arg_t = if let Some(pb) = paren.child_rule("ParenBody")
                     && let Some(ba) = pb.child_rule("BlockAt")
                 {
@@ -5337,6 +5397,25 @@ impl LowerCtx {
                         }
                     };
                     return Ok(self.typed(place, e));
+                }
+                if is_object_reference_equals(&parts) && self.resolve_name(&parts).is_none() {
+                    let pv = self.fresh.fresh("_rep");
+                    let [av, bv] = ["_rea", "_reb"].map(|n| self.fresh.fresh(n));
+                    let body = self
+                        .object_reference_equals_pair(var(&av), None, var(&bv), None)
+                        .expr;
+                    let match_body = case_expr(
+                        var(&pv),
+                        vec![FrontendAlt {
+                            tag: TAG_TUPLE2,
+                            ctor_name: "_Tuple2".to_owned(),
+                            bindings: vec![av, bv],
+                            body,
+                        }],
+                        None,
+                    );
+                    let clo = self.lift_closure(vec![pv], match_body, &BTreeSet::new());
+                    return Ok(self.typed(place, TypedExpr::scalar(clo)));
                 }
                 if let Some(target) = try_parse_target(&parts)
                     && self.resolve_name(&parts).is_none()
@@ -5420,6 +5499,42 @@ impl LowerCtx {
                     "IsMatch" => Some(self.regex_is_match(cur.clone(), arg)),
                     "Match" => Some(self.regex_match(cur.clone(), arg)),
                     "Replace" => Some(self.regex_replace(cur.clone(), arg)),
+                    _ => None,
+                };
+                if let Some(e) = next {
+                    cur = self.typed(place_to(call), e);
+                    i += 2;
+                    continue;
+                }
+            }
+            if let Some(dt) = pfs[i].child_rule("DotTarget")
+                && let Some(call) = pfs.get(i + 1)
+                && call.has_token("(")
+                && cur
+                    .ty
+                    .as_ref()
+                    .and_then(|t| argument_of(t, HASH_SET))
+                    .is_some()
+            {
+                let name = dot_target_name(dt);
+                let is_empty_call = call
+                    .child_rule("ParenBody")
+                    .and_then(|pb| pb.child_rule("BlockAt"))
+                    .is_none();
+                let arg = if is_empty_call {
+                    TypedExpr::scalar(unit()).of_type(&Ty::con(crate::typeck::UNIT))
+                } else {
+                    let ba = call
+                        .child_rule("ParenBody")
+                        .and_then(|pb| pb.child_rule("BlockAt"))
+                        .unwrap();
+                    self.lower_block_at(ba, env, scope)?
+                };
+                let next = match name.as_str() {
+                    "Add" if !is_empty_call => Some(self.hash_set_add(cur.clone(), arg)),
+                    "Contains" if !is_empty_call => Some(self.hash_set_contains(cur.clone(), arg)),
+                    "Remove" if !is_empty_call => Some(self.hash_set_remove(cur.clone(), arg)),
+                    "Clear" if is_empty_call => Some(self.hash_set_clear(cur.clone())),
                     _ => None,
                 };
                 if let Some(e) = next {
@@ -5811,6 +5926,53 @@ impl LowerCtx {
                             TypedExpr::scalar(var(&rv)),
                             TypedExpr::scalar(var(&arg_v)),
                         ),
+                    };
+                    let clo = self.lift_closure(vec![arg_v], body.expr, &cap_scope);
+                    return Ok(TypedExpr::scalar(let_in(rv, recv.expr, clo)));
+                }
+                _ => {}
+            }
+        }
+        if recv
+            .ty
+            .as_ref()
+            .and_then(|t| argument_of(t, HASH_SET))
+            .is_some()
+        {
+            match prop {
+                "Count" => return Ok(self.hash_set_count(recv)),
+                "Clear" => {
+                    let rv = self.fresh.fresh("_this_v");
+                    let u = self.fresh.fresh("_mp");
+                    let mut cap_scope = scope.clone();
+                    cap_scope.insert(rv.clone());
+                    let body = self.hash_set_clear(TypedExpr::scalar(var(&rv)));
+                    let clo = self.lift_closure(vec![u], body.expr, &cap_scope);
+                    return Ok(TypedExpr::scalar(let_in(rv, recv.expr, clo)));
+                }
+                "Add" | "Contains" | "Remove" => {
+                    let elem_ty = recv
+                        .ty
+                        .as_ref()
+                        .and_then(|t| argument_of(t, HASH_SET))
+                        .cloned();
+                    let rv = self.fresh.fresh("_this_v");
+                    let arg_v = self.fresh.fresh("_mp");
+                    let mut cap_scope = scope.clone();
+                    cap_scope.insert(rv.clone());
+                    let set_expr = TypedExpr {
+                        expr: var(&rv),
+                        ty: recv.ty.clone(),
+                        ..TypedExpr::scalar(var(&rv))
+                    };
+                    let item_expr = match elem_ty {
+                        Some(ty) => TypedExpr::scalar(var(&arg_v)).of_type(&ty),
+                        None => TypedExpr::scalar(var(&arg_v)),
+                    };
+                    let body = match prop {
+                        "Add" => self.hash_set_add(set_expr, item_expr),
+                        "Contains" => self.hash_set_contains(set_expr, item_expr),
+                        _ => self.hash_set_remove(set_expr, item_expr),
                     };
                     let clo = self.lift_closure(vec![arg_v], body.expr, &cap_scope);
                     return Ok(TypedExpr::scalar(let_in(rv, recv.expr, clo)));
