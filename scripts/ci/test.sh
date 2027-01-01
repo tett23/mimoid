@@ -85,18 +85,15 @@ for path in crates/mimoid-ir/src/mcore/inline.rs crates/mimoid-native/src/lib.rs
   actual_formal_0471=$(printf '%s\n' "$path" | sh "$ci_dir/needs-build.sh" --formal)
   assert_eq "ADR 0471: --formal false on $path" "false" "$actual_formal_0471"
 done
-# ADR 0475 I9. languages/haskell/tests/adr0475.rs tries every path.
-for change in 3:languages/common/src/threads.c 3:languages/haskell/lib/GHC/Internal/Conc.hs \
-  3:formal/HaskellThreads.tla 2:languages/common/src/sleep.c 2:formal/HaskellThreadsTrace.tla \
-  2:scripts/ci/check-threads-model.sh 2:.github/workflows/ci.yml; do
-  path=${change#*:}
+# ADR 0475 I9, ADR 0476 I1. languages/haskell/tests/adr0475.rs tries every path.
+for path in languages/common/src/threads.c languages/haskell/lib/GHC/Internal/Conc.hs \
+  formal/HaskellThreads.tla languages/common/src/sleep.c formal/HaskellThreadsTrace.tla \
+  scripts/ci/check-threads-model.sh .github/workflows/ci.yml; do
   actual_threads_0475=$(printf '%s\n' "$path" | sh "$ci_dir/needs-build.sh" --threads-model)
-  assert_eq "ADR 0475: --threads-model on $path" "${change%%:*}" "$actual_threads_0475"
+  assert_eq "ADR 0475: --threads-model on $path" "true" "$actual_threads_0475"
   actual_formal_0475=$(printf '%s\n' "$path" | sh "$ci_dir/needs-build.sh" --formal)
   assert_eq "ADR 0475: --formal true on $path" "true" "$actual_formal_0475"
 done
-actual_threads_0475=$(printf 'languages/common/src/threads.c\nlanguages/common/src/sleep.c\n' | sh "$ci_dir/needs-build.sh" --threads-model)
-assert_eq "ADR 0475: --threads-model takes the larger number" "3" "$actual_threads_0475"
 for path in docs/roadmap.md crates/mimoid-native/src/lib.rs formal/MultithreadedSafety.lean; do
   actual_threads_0475=$(printf '%s\n' "$path" | sh "$ci_dir/needs-build.sh" --threads-model)
   assert_eq "ADR 0475: --threads-model false on $path" "false" "$actual_threads_0475"

@@ -74,7 +74,7 @@ jobs:
           else
             build=true
             formal=true
-            threads_model=2
+            threads_model=true
             languages='["common","haskell","scala3","ocaml","fsharp","koka","idris2","emet"]'
           fi
           if [[ "$languages" == "[]" ]]; then
@@ -348,15 +348,14 @@ jobs:
           CARGO_INCREMENTAL: '0'
         run: sh scripts/ci/check-mcore-proofs.sh
       - name: Check the model of the threads against the runtime (root ADR 0475)
-        if: needs.changes.outputs.threads_model != 'false'
+        if: needs.changes.outputs.threads_model == 'true'
         env:
           LIBPEGHS_DIR: ${{ github.workspace }}/languages/.libpeghs/b4d5179
           TLA2TOOLS_JAR: ${{ runner.temp }}/tla2tools.jar
           CARGO_PROFILE_TEST_DEBUG: '0'
           RUSTUP_TOOLCHAIN: stable
           CARGO_INCREMENTAL: '0'
-          THREADS: ${{ needs.changes.outputs.threads_model }}
-        run: sh scripts/ci/check-threads-model.sh --threads "$THREADS"
+        run: sh scripts/ci/check-threads-model.sh --threads 2
 
   languages:
     needs: changes

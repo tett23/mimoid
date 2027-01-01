@@ -370,19 +370,8 @@ fn adr0475_i9_change_of_an_input_starts_the_check() {
     ];
     for path in all {
         assert_eq!(needs("--formal", path), "true", "{path}");
-        assert_ne!(needs("--threads-model", path), "false", "{path}");
+        assert_eq!(needs("--threads-model", path), "true", "{path}");
     }
-    for path in [
-        "languages/common/src/threads.c",
-        "languages/haskell/lib/GHC/Internal/Conc.hs",
-        MODEL,
-    ] {
-        assert_eq!(needs("--threads-model", path), "3", "{path}");
-    }
-    assert_eq!(
-        needs("--threads-model", "languages/common/src/sleep.c"),
-        "2"
-    );
     for path in [
         "docs/roadmap.md",
         "crates/mimoid-native/src/lib.rs",
@@ -390,4 +379,16 @@ fn adr0475_i9_change_of_an_input_starts_the_check() {
     ] {
         assert_eq!(needs("--threads-model", path), "false", "{path}");
     }
+}
+
+#[test]
+fn adr0476_i2_pull_requests_replay_two_threads() {
+    let ci = text(".github/workflows/ci.yml");
+    assert!(ci.contains("check-threads-model.sh --threads 2\n"));
+    assert!(!ci.contains("--threads 3"));
+}
+
+#[test]
+fn adr0476_i3_every_night_replays_three_threads() {
+    assert!(text(".github/workflows/nightly.yml").contains("check-threads-model.sh --threads 3\n"));
 }

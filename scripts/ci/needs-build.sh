@@ -3,9 +3,9 @@
 #   default: print "true" if root Rust build/tests are needed, "false" otherwise
 #   --languages: print JSON array of independent languages/ crates affected
 #   --formal: print "true" if formal/ or lean-toolchain changed (ADR 0151), or what
-#     scripts/ci/check-mcore-proofs.sh checks (ADR 0471), or --threads-model is not "false"
-#   --threads-model: print how many threads scripts/ci/check-threads-model.sh replays (ADR 0475):
-#     3 if the model or what it is a model of changed, 2 if another part of the check did, or "false"
+#     scripts/ci/check-mcore-proofs.sh checks (ADR 0471), or --threads-model is "true"
+#   --threads-model: print "true" if scripts/ci/check-threads-model.sh checks what changed
+#     (ADR 0475, ADR 0476)
 #   --list: print BUILD_DOCS paths (ADR 0005, ADR 0025)
 set -eu
 
@@ -77,17 +77,13 @@ while IFS= read -r path || [ -n "$path" ]; do
 
   case "$path" in
     languages/common/src/threads.c | languages/haskell/lib/GHC/Internal/Conc.hs | \
-    formal/HaskellThreads.tla | formal/HaskellThreads.cfg)
-      need_formal=true
-      need_threads_model=3
-      ;;
     languages/common/src/sleep.c | languages/common/src/cli.rs | formal/HaskellThreads* | \
     languages/haskell/tests/adr0475/?* | languages/haskell/tests/adr0475.rs | \
     languages/haskell/tests/lean/adr0475_tla.rs | languages/haskell/tests/adr0216/?* | \
     scripts/ci/check-threads-model.sh | scripts/ci/needs-build.sh | \
     .github/workflows/ci.yml | .github/workflows/nightly.yml)
       need_formal=true
-      [ "$need_threads_model" = 3 ] || need_threads_model=2
+      need_threads_model=true
       ;;
   esac
 
