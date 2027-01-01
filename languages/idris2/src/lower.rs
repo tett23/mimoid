@@ -3304,19 +3304,25 @@ impl LowerCtx {
                 Ok(TypedExpr::scalar(successor(n.expr)))
             }
             Resolved::Ctor { sym, tag, arity } => {
-                let mut a_exprs: Vec<FrontendExpr> = args.into_iter().map(|a| a.expr).collect();
+                let a_exprs: Vec<FrontendExpr> = args.into_iter().map(|a| a.expr).collect();
                 if a_exprs.len() < arity {
+                    let given: Vec<String> =
+                        (0..a_exprs.len()).map(|_| self.fresh.fresh("_g")).collect();
                     let rem = arity - a_exprs.len();
                     let ps: Vec<String> = (0..rem)
                         .map(|i| self.fresh.fresh(&format!("_ca{i}")))
                         .collect();
-                    a_exprs.extend(ps.iter().map(var));
-                    let body = make_con(tag, sym, a_exprs);
-                    return Ok(TypedExpr::scalar(self.lift_closure(
-                        ps,
-                        body,
-                        &BTreeSet::new(),
-                    )));
+                    let mut fields: Vec<FrontendExpr> = given.iter().map(var).collect();
+                    fields.extend(ps.iter().map(var));
+                    let body = make_con(tag, sym, fields);
+                    let f = self.lift_closure(ps, body, &given.iter().cloned().collect());
+                    return Ok(TypedExpr::scalar(
+                        given
+                            .into_iter()
+                            .zip(a_exprs)
+                            .rev()
+                            .fold(f, |f, (g, a)| let_in(g, a, f)),
+                    ));
                 }
                 Ok(TypedExpr::scalar(make_con(tag, sym, a_exprs)))
             }
