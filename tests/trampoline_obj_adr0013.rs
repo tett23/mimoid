@@ -3,7 +3,7 @@ use mimoid::frontend_ir::{
     FrontendAlt, FrontendCoreModule, FrontendCtor, FrontendExpr, FrontendFunc, FrontendHandler,
     MCORE_IR_SCHEMA_VERSION,
 };
-use mimoid::mcore::{HandlerKind, PrimOp};
+use mimoid::mcore::{HandlerKind, IntKind, PrimOp};
 use mimoid::{CompileOptions, EmitKind, TargetTriple, compile_mcore_binary};
 use std::collections::BTreeSet;
 use std::fs;
@@ -180,17 +180,20 @@ fn tree_and_sum_module(with_main_expr: Option<FrontendExpr>) -> FrontendCoreModu
             FrontendExpr::If {
                 cond: Box::new(FrontendExpr::Prim {
                     op: PrimOp::Le,
+                    kind: IntKind::Unresolved,
                     args: vec![FrontendExpr::Var("n".to_owned()), FrontendExpr::IntLit(0)],
                 }),
                 then_br: Box::new(FrontendExpr::IntLit(0)),
                 else_br: Box::new(FrontendExpr::Prim {
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     args: vec![
                         FrontendExpr::Var("n".to_owned()),
                         FrontendExpr::App {
                             func: "sum_non_tail".to_owned(),
                             args: vec![FrontendExpr::Prim {
                                 op: PrimOp::Sub,
+                                kind: IntKind::Unresolved,
                                 args: vec![
                                     FrontendExpr::Var("n".to_owned()),
                                     FrontendExpr::IntLit(1),
@@ -211,6 +214,7 @@ fn tree_and_sum_module(with_main_expr: Option<FrontendExpr>) -> FrontendCoreModu
             FrontendExpr::If {
                 cond: Box::new(FrontendExpr::Prim {
                     op: PrimOp::Le,
+                    kind: IntKind::Unresolved,
                     args: vec![FrontendExpr::Var("d".to_owned()), FrontendExpr::IntLit(0)],
                 }),
                 then_br: Box::new(FrontendExpr::MakeCon {
@@ -226,6 +230,7 @@ fn tree_and_sum_module(with_main_expr: Option<FrontendExpr>) -> FrontendCoreModu
                             func: "mk_tree".to_owned(),
                             args: vec![FrontendExpr::Prim {
                                 op: PrimOp::Sub,
+                                kind: IntKind::Unresolved,
                                 args: vec![
                                     FrontendExpr::Var("d".to_owned()),
                                     FrontendExpr::IntLit(1),
@@ -237,6 +242,7 @@ fn tree_and_sum_module(with_main_expr: Option<FrontendExpr>) -> FrontendCoreModu
                             func: "mk_tree".to_owned(),
                             args: vec![FrontendExpr::Prim {
                                 op: PrimOp::Sub,
+                                kind: IntKind::Unresolved,
                                 args: vec![
                                     FrontendExpr::Var("d".to_owned()),
                                     FrontendExpr::IntLit(1),
@@ -313,6 +319,7 @@ fn tree_and_sum_module(with_main_expr: Option<FrontendExpr>) -> FrontendCoreModu
                         bindings: vec!["l".to_owned(), "r".to_owned()],
                         body: FrontendExpr::Prim {
                             op: PrimOp::Add,
+                            kind: IntKind::Unresolved,
                             args: vec![
                                 FrontendExpr::App {
                                     func: "sum_tree".to_owned(),
@@ -394,6 +401,7 @@ fn full_poc_module(with_main_expr: Option<FrontendExpr>) -> FrontendCoreModule {
             FrontendExpr::If {
                 cond: Box::new(FrontendExpr::Prim {
                     op: PrimOp::Le,
+                    kind: IntKind::Unresolved,
                     args: vec![FrontendExpr::Var("n".to_owned()), FrontendExpr::IntLit(0)],
                 }),
                 then_br: Box::new(FrontendExpr::Var("acc".to_owned())),
@@ -402,10 +410,12 @@ fn full_poc_module(with_main_expr: Option<FrontendExpr>) -> FrontendCoreModule {
                     args: vec![
                         FrontendExpr::Prim {
                             op: PrimOp::Sub,
+                            kind: IntKind::Unresolved,
                             args: vec![FrontendExpr::Var("n".to_owned()), FrontendExpr::IntLit(1)],
                         },
                         FrontendExpr::Prim {
                             op: PrimOp::Add,
+                            kind: IntKind::Unresolved,
                             args: vec![
                                 FrontendExpr::Var("acc".to_owned()),
                                 FrontendExpr::Var("n".to_owned()),
@@ -425,6 +435,7 @@ fn full_poc_module(with_main_expr: Option<FrontendExpr>) -> FrontendCoreModule {
             FrontendExpr::If {
                 cond: Box::new(FrontendExpr::Prim {
                     op: PrimOp::Eq,
+                    kind: IntKind::Unresolved,
                     args: vec![FrontendExpr::Var("n".to_owned()), FrontendExpr::IntLit(0)],
                 }),
                 then_br: Box::new(FrontendExpr::IntLit(1)),
@@ -432,6 +443,7 @@ fn full_poc_module(with_main_expr: Option<FrontendExpr>) -> FrontendCoreModule {
                     func: "is_odd".to_owned(),
                     args: vec![FrontendExpr::Prim {
                         op: PrimOp::Sub,
+                        kind: IntKind::Unresolved,
                         args: vec![FrontendExpr::Var("n".to_owned()), FrontendExpr::IntLit(1)],
                     }],
                     is_tail: true,
@@ -446,6 +458,7 @@ fn full_poc_module(with_main_expr: Option<FrontendExpr>) -> FrontendCoreModule {
             FrontendExpr::If {
                 cond: Box::new(FrontendExpr::Prim {
                     op: PrimOp::Eq,
+                    kind: IntKind::Unresolved,
                     args: vec![FrontendExpr::Var("n".to_owned()), FrontendExpr::IntLit(0)],
                 }),
                 then_br: Box::new(FrontendExpr::IntLit(0)),
@@ -453,6 +466,7 @@ fn full_poc_module(with_main_expr: Option<FrontendExpr>) -> FrontendCoreModule {
                     func: "is_even".to_owned(),
                     args: vec![FrontendExpr::Prim {
                         op: PrimOp::Sub,
+                        kind: IntKind::Unresolved,
                         args: vec![FrontendExpr::Var("n".to_owned()), FrontendExpr::IntLit(1)],
                     }],
                     is_tail: true,
@@ -468,6 +482,7 @@ fn full_poc_module(with_main_expr: Option<FrontendExpr>) -> FrontendCoreModule {
             FrontendExpr::Handle {
                 body: Box::new(FrontendExpr::Prim {
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     args: vec![
                         FrontendExpr::Perform {
                             eff: Some("State".to_owned()),
@@ -498,6 +513,7 @@ fn full_poc_module(with_main_expr: Option<FrontendExpr>) -> FrontendCoreModule {
                         kind: HandlerKind::TailResumptive,
                         body: FrontendExpr::Resume(Box::new(FrontendExpr::Prim {
                             op: PrimOp::Mul,
+                            kind: IntKind::Unresolved,
                             args: vec![FrontendExpr::Var("v".to_owned()), FrontendExpr::IntLit(2)],
                         })),
                     },
@@ -514,6 +530,7 @@ fn full_poc_module(with_main_expr: Option<FrontendExpr>) -> FrontendCoreModule {
             FrontendExpr::Handle {
                 body: Box::new(FrontendExpr::Prim {
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     args: vec![
                         FrontendExpr::Perform {
                             eff: Some("State".to_owned()),
@@ -531,6 +548,7 @@ fn full_poc_module(with_main_expr: Option<FrontendExpr>) -> FrontendCoreModule {
                     kind: HandlerKind::GeneralCont,
                     body: FrontendExpr::Prim {
                         op: PrimOp::Add,
+                        kind: IntKind::Unresolved,
                         args: vec![
                             FrontendExpr::IntLit(100),
                             FrontendExpr::Resume(Box::new(FrontendExpr::IntLit(20))),
@@ -549,6 +567,7 @@ fn full_poc_module(with_main_expr: Option<FrontendExpr>) -> FrontendCoreModule {
             FrontendExpr::Handle {
                 body: Box::new(FrontendExpr::Prim {
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     args: vec![
                         FrontendExpr::Perform {
                             eff: Some("Abort".to_owned()),
@@ -883,6 +902,7 @@ int main(void) {
     {
         let exe_bin = full_poc_module(Some(FrontendExpr::Prim {
             op: PrimOp::Add,
+            kind: IntKind::Unresolved,
             args: vec![
                 FrontendExpr::App {
                     func: "sum_non_tail".to_owned(),

@@ -10,7 +10,9 @@ use mimoid_ir::frontend_ir::{
     CycleMode, FrontendAlt, FrontendCoreModule, FrontendCtor, FrontendExpr as E, FrontendFunc,
     FrontendRecBinding, FrontendValType, InlineHint, MCORE_IR_SCHEMA_VERSION, lower_frontend_core,
 };
-use mimoid_ir::mcore::{OptimizationStats, PrimOp, Purity, optimize_core_program_profiled};
+use mimoid_ir::mcore::{
+    IntKind, OptimizationStats, PrimOp, Purity, optimize_core_program_profiled,
+};
 use mimoid_ir::mssa::{
     ConcurrencyMode, LowerToSsaOptions, SsaBlock, SsaFunc, SsaInst, SsaProgram, SsaTerm,
     analyze_local_allocs, lower_to_ssa_with_options, lower_trampolines,
@@ -68,7 +70,11 @@ fn text(s: &str) -> E {
 }
 
 fn prim(op: PrimOp, args: Vec<E>) -> E {
-    E::Prim { op, args }
+    E::Prim {
+        op,
+        kind: IntKind::Unresolved,
+        args,
+    }
 }
 
 fn add(a: E, b: E) -> E {
@@ -417,7 +423,13 @@ fn konst(dst: usize, val: i64) -> SsaInst {
 }
 
 fn binop(dst: usize, op: PrimOp, lhs: usize, rhs: usize) -> SsaInst {
-    SsaInst::BinOp { dst, op, lhs, rhs }
+    SsaInst::BinOp {
+        dst,
+        op,
+        kind: IntKind::Unresolved,
+        lhs,
+        rhs,
+    }
 }
 
 fn cell(dst: usize, field: usize) -> SsaInst {

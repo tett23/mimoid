@@ -1523,13 +1523,17 @@ pub(super) fn simplify_core(
                 ret: sret,
             }
         }
-        CoreExpr::Prim { op, args } => {
+        CoreExpr::Prim { op, kind, args } => {
             let mut arg_scope = scope.without_linear();
             let sargs: Vec<CoreExpr> = args
                 .into_iter()
                 .map(|a| simplify_core(a, &mut arg_scope, ctx))
                 .collect();
-            if op == PrimOp::Gt
+            // An exact operation on known 64-bit integers has the wrong mark: the lowering to mSSA
+            // reports it, so it must not be folded away here.
+            let on_words = kind != IntKind::Exact;
+            if on_words
+                && op == PrimOp::Gt
                 && sargs.len() == 2
                 && let (CoreExpr::Var(vid), CoreExpr::IntLit(0)) = (&sargs[0], &sargs[1])
                 && let Some(ref facts) = scope.facts
@@ -1538,7 +1542,8 @@ pub(super) fn simplify_core(
                 ctx.changed = true;
                 return CoreExpr::BoolLit(true);
             }
-            if op == PrimOp::Ge
+            if on_words
+                && op == PrimOp::Ge
                 && sargs.len() == 2
                 && let (CoreExpr::Var(vid), CoreExpr::IntLit(0)) = (&sargs[0], &sargs[1])
                 && let Some(ref facts) = scope.facts
@@ -1547,7 +1552,8 @@ pub(super) fn simplify_core(
                 ctx.changed = true;
                 return CoreExpr::BoolLit(true);
             }
-            if sargs.len() == 2
+            if on_words
+                && sargs.len() == 2
                 && let (CoreExpr::IntLit(l), CoreExpr::IntLit(r)) = (&sargs[0], &sargs[1])
             {
                 let folded = match op {
@@ -1579,7 +1585,11 @@ pub(super) fn simplify_core(
                     return res;
                 }
             }
-            CoreExpr::Prim { op, args: sargs }
+            CoreExpr::Prim {
+                op,
+                kind,
+                args: sargs,
+            }
         }
         CoreExpr::If {
             cond,
@@ -1796,8 +1806,9 @@ where
             name,
             args: args.into_iter().map(&mut *f).collect(),
         },
-        CoreExpr::Prim { op, args } => CoreExpr::Prim {
+        CoreExpr::Prim { op, kind, args } => CoreExpr::Prim {
             op,
+            kind,
             args: args.into_iter().map(&mut *f).collect(),
         },
         CoreExpr::MakeCon {

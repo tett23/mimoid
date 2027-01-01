@@ -3,8 +3,8 @@ use mimoid::ast::{
 };
 use mimoid::builtins::ValType;
 use mimoid::mcore::{
-    CoreAlt, CoreExpr, CycleMode, OptimizationStats, PrimOp, Purity, elaborate_and_optimize,
-    inline_small_funcs, sink_conditional_thunks, strictify_thunks,
+    CoreAlt, CoreExpr, CycleMode, IntKind, OptimizationStats, PrimOp, Purity,
+    elaborate_and_optimize, inline_small_funcs, sink_conditional_thunks, strictify_thunks,
 };
 use mimoid::mssa::{
     SsaBlock, SsaFunc, SsaInst, SsaTerm, cse_ssa, licm_ssa, lower_to_ssa, lower_trampolines,
@@ -439,6 +439,7 @@ fn adr0008_i1_inlining_and_mutual_recursion_boundary() {
                 purity: Purity::PartialPure,
                 body: CoreExpr::Prim {
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     args: vec![
                         CoreExpr::App {
                             func: syms.intern("callee"),
@@ -682,12 +683,14 @@ fn adr0008_i2_conditional_thunk_sinking_and_strictify_purity() {
         cycle_mode: CycleMode::StrictCycleError,
         value: Box::new(CoreExpr::Prim {
             op: PrimOp::Div,
+            kind: IntKind::Unresolved,
             args: vec![CoreExpr::IntLit(10), CoreExpr::Var(syms.intern("d"))],
         }),
         body: Box::new(CoreExpr::Let {
             name: syms.intern("flag"),
             value: Box::new(CoreExpr::Prim {
                 op: PrimOp::Gt,
+                kind: IntKind::Unresolved,
                 args: vec![CoreExpr::Var(syms.intern("d")), CoreExpr::IntLit(0)],
             }),
             purity: Purity::TotalPure,
@@ -736,6 +739,7 @@ fn adr0008_i2_conditional_thunk_sinking_and_strictify_purity() {
         cycle_mode: CycleMode::StrictCycleError,
         value: Box::new(CoreExpr::Prim {
             op: PrimOp::Add,
+            kind: IntKind::Unresolved,
             args: vec![CoreExpr::Var(syms.intern("x")), CoreExpr::IntLit(1)],
         }),
         body: Box::new(CoreExpr::Case {
@@ -1047,23 +1051,27 @@ fn adr0008_i3_speculative_licm_cse_folding_and_purity_propagation() {
                     SsaInst::BinOp {
                         dst: 4,
                         op: PrimOp::Mul,
+                        kind: IntKind::Unresolved,
                         lhs: 2,
                         rhs: 2,
                     },
                     SsaInst::UnOp {
                         dst: 5,
                         op: PrimOp::Neg,
+                        kind: IntKind::Unresolved,
                         arg: 4,
                     },
                     SsaInst::BinOp {
                         dst: 6,
                         op: PrimOp::Div,
+                        kind: IntKind::Unresolved,
                         lhs: 2,
                         rhs: 3,
                     },
                     SsaInst::BinOp {
                         dst: 7,
                         op: PrimOp::Mod,
+                        kind: IntKind::Unresolved,
                         lhs: 2,
                         rhs: 3,
                     },
@@ -1103,6 +1111,7 @@ fn adr0008_i3_speculative_licm_cse_folding_and_purity_propagation() {
                 insts: vec![SsaInst::BinOp {
                     dst: 12,
                     op: PrimOp::Sub,
+                    kind: IntKind::Unresolved,
                     lhs: 3,
                     rhs: 5,
                 }],
@@ -1157,6 +1166,7 @@ fn adr0008_i3_speculative_licm_cse_folding_and_purity_propagation() {
                 SsaInst::BinOp {
                     dst: 6,
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     lhs: 4,
                     rhs: 5,
                 },

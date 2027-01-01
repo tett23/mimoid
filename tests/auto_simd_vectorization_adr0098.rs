@@ -4,7 +4,7 @@ mod busy_exe;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use mimoid::HostDispatchMode;
 use mimoid::frontend_ir::{
-    FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendHostEffect, FrontendValType,
+    FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendHostEffect, FrontendValType, IntKind,
     MCORE_IR_SCHEMA_VERSION, PrimOp,
 };
 use mimoid::mcore::Purity;
@@ -54,7 +54,11 @@ fn lit_i(v: i64) -> FrontendExpr {
 }
 
 fn prim(op: PrimOp, args: Vec<FrontendExpr>) -> FrontendExpr {
-    FrontendExpr::Prim { op, args }
+    FrontendExpr::Prim {
+        op,
+        kind: IntKind::Unresolved,
+        args,
+    }
 }
 
 fn let_(name: &str, value: FrontendExpr, body: FrontendExpr) -> FrontendExpr {

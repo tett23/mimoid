@@ -51,6 +51,7 @@ pub(super) fn lower_records(program: &mut CoreProgram, fresh: &mut usize) {
                             name: wild_sym,
                             value: Box::new(CoreExpr::Prim {
                                 op: PrimOp::ArraySet,
+                                kind: IntKind::Unresolved,
                                 args: vec![
                                     CoreExpr::Var(arr_name),
                                     CoreExpr::IntLit(val_idx),
@@ -64,6 +65,7 @@ pub(super) fn lower_records(program: &mut CoreProgram, fresh: &mut usize) {
                             name: wild_sym,
                             value: Box::new(CoreExpr::Prim {
                                 op: PrimOp::ArraySet,
+                                kind: IntKind::Unresolved,
                                 args: vec![
                                     CoreExpr::Var(arr_name),
                                     CoreExpr::IntLit(key_idx),
@@ -78,6 +80,7 @@ pub(super) fn lower_records(program: &mut CoreProgram, fresh: &mut usize) {
                         name: arr_name,
                         value: Box::new(CoreExpr::Prim {
                             op: PrimOp::ArrayNew,
+                            kind: IntKind::Unresolved,
                             args: vec![CoreExpr::IntLit((n * 2) as i64), CoreExpr::UnitLit],
                         }),
                         body: Box::new(body),
@@ -255,6 +258,7 @@ pub(super) fn collect_record_labels(
 pub(super) fn prim2(op: PrimOp, a: CoreExpr, b: CoreExpr) -> CoreExpr {
     CoreExpr::Prim {
         op,
+        kind: IntKind::Unresolved,
         args: vec![a, b],
     }
 }
@@ -262,6 +266,7 @@ pub(super) fn prim2(op: PrimOp, a: CoreExpr, b: CoreExpr) -> CoreExpr {
 pub(super) fn prim3(op: PrimOp, a: CoreExpr, b: CoreExpr, c: CoreExpr) -> CoreExpr {
     CoreExpr::Prim {
         op,
+        kind: IntKind::Unresolved,
         args: vec![a, b, c],
     }
 }
@@ -304,6 +309,7 @@ pub(super) fn make_record_get_fn(syms: &mut SymTable) -> CoreFunc {
                 PrimOp::AShr,
                 CoreExpr::Prim {
                     op: PrimOp::ArrayLen,
+                    kind: IntKind::Unresolved,
                     args: vec![CoreExpr::Var(rec)],
                 },
                 CoreExpr::IntLit(1),
@@ -686,6 +692,7 @@ pub(super) fn make_record_set_fn(syms: &mut SymTable) -> CoreFunc {
             PrimOp::AShr,
             CoreExpr::Prim {
                 op: PrimOp::ArrayLen,
+                kind: IntKind::Unresolved,
                 args: vec![CoreExpr::Var(rec)],
             },
             CoreExpr::IntLit(1),

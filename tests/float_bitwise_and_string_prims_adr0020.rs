@@ -1,7 +1,7 @@
 use mimoid::frontend_ir::{
-    FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendValType, MCORE_BIN_FLAG_EXT_V2,
-    MCORE_BIN_MAGIC, MCORE_IR_SCHEMA_VERSION, MCORE_IR_SCHEMA_VERSION_V2, PrimOp,
-    parse_frontend_core_binary,
+    FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendValType, IntKind,
+    MCORE_BIN_FLAG_EXT_V2, MCORE_BIN_MAGIC, MCORE_IR_SCHEMA_VERSION, MCORE_IR_SCHEMA_VERSION_V2,
+    PrimOp, parse_frontend_core_binary,
 };
 use mimoid::{
     CompileOptions, EmitKind, HostDispatchMode, MeteringMode, ResourceLimits, TargetTriple,
@@ -190,10 +190,12 @@ fn adr0020_i2_mcor_v2_float64_and_ext_prims_roundtrip() {
                 FrontendValType::Float64,
                 FrontendExpr::Prim {
                     op: PrimOp::FAdd,
+                    kind: IntKind::Unresolved,
                     args: vec![
                         FrontendExpr::Var("x".to_owned()),
                         FrontendExpr::Prim {
                             op: PrimOp::FSqrt,
+                            kind: IntKind::Unresolved,
                             args: vec![FrontendExpr::Var("y".to_owned())],
                         },
                     ],
@@ -249,16 +251,21 @@ fn adr0020_i1_i3_float_bitwise_and_unsigned_wasm_and_native() {
                 FrontendValType::Float64,
                 FrontendExpr::Prim {
                     op: PrimOp::FSub,
+                    kind: IntKind::Unresolved,
                     args: vec![
                         FrontendExpr::Prim {
                             op: PrimOp::FSqrt,
+                            kind: IntKind::Unresolved,
                             args: vec![FrontendExpr::Prim {
                                 op: PrimOp::FMul,
+                                kind: IntKind::Unresolved,
                                 args: vec![
                                     FrontendExpr::Prim {
                                         op: PrimOp::FAbs,
+                                        kind: IntKind::Unresolved,
                                         args: vec![FrontendExpr::Prim {
                                             op: PrimOp::FAdd,
+                                            kind: IntKind::Unresolved,
                                             args: vec![
                                                 FrontendExpr::Var("x".to_owned()),
                                                 FrontendExpr::Var("y".to_owned()),
@@ -271,6 +278,7 @@ fn adr0020_i1_i3_float_bitwise_and_unsigned_wasm_and_native() {
                         },
                         FrontendExpr::Prim {
                             op: PrimOp::FNeg,
+                            kind: IntKind::Unresolved,
                             args: vec![FrontendExpr::FloatLit(1.5)],
                         },
                     ],
@@ -283,12 +291,15 @@ fn adr0020_i1_i3_float_bitwise_and_unsigned_wasm_and_native() {
                 FrontendValType::Scalar,
                 FrontendExpr::Prim {
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     args: vec![
                         FrontendExpr::Prim {
                             op: PrimOp::Add,
+                            kind: IntKind::Unresolved,
                             args: vec![
                                 FrontendExpr::Prim {
                                     op: PrimOp::FEq,
+                                    kind: IntKind::Unresolved,
                                     args: vec![
                                         FrontendExpr::Var("x".to_owned()),
                                         FrontendExpr::Var("x".to_owned()),
@@ -296,6 +307,7 @@ fn adr0020_i1_i3_float_bitwise_and_unsigned_wasm_and_native() {
                                 },
                                 FrontendExpr::Prim {
                                     op: PrimOp::FNe,
+                                    kind: IntKind::Unresolved,
                                     args: vec![
                                         FrontendExpr::Var("x".to_owned()),
                                         FrontendExpr::Var("y".to_owned()),
@@ -305,10 +317,12 @@ fn adr0020_i1_i3_float_bitwise_and_unsigned_wasm_and_native() {
                         },
                         FrontendExpr::Prim {
                             op: PrimOp::FLt,
+                            kind: IntKind::Unresolved,
                             args: vec![
                                 FrontendExpr::FloatLit(1.0),
                                 FrontendExpr::Prim {
                                     op: PrimOp::FDiv,
+                                    kind: IntKind::Unresolved,
                                     args: vec![
                                         FrontendExpr::Var("y".to_owned()),
                                         FrontendExpr::FloatLit(2.0),
@@ -326,14 +340,18 @@ fn adr0020_i1_i3_float_bitwise_and_unsigned_wasm_and_native() {
                 FrontendValType::Scalar,
                 FrontendExpr::Prim {
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     args: vec![
                         FrontendExpr::Prim {
                             op: PrimOp::FloatToInt,
+                            kind: IntKind::Unresolved,
                             args: vec![FrontendExpr::Prim {
                                 op: PrimOp::FAdd,
+                                kind: IntKind::Unresolved,
                                 args: vec![
                                     FrontendExpr::Prim {
                                         op: PrimOp::IntToFloat,
+                                        kind: IntKind::Unresolved,
                                         args: vec![FrontendExpr::Var("n".to_owned())],
                                     },
                                     FrontendExpr::Var("d".to_owned()),
@@ -342,9 +360,11 @@ fn adr0020_i1_i3_float_bitwise_and_unsigned_wasm_and_native() {
                         },
                         FrontendExpr::Prim {
                             op: PrimOp::FEq,
+                            kind: IntKind::Unresolved,
                             args: vec![
                                 FrontendExpr::Prim {
                                     op: PrimOp::FRound32,
+                                    kind: IntKind::Unresolved,
                                     args: vec![FrontendExpr::FloatLit(1.0 + 1e-12)],
                                 },
                                 FrontendExpr::FloatLit(1.0),
@@ -364,12 +384,15 @@ fn adr0020_i1_i3_float_bitwise_and_unsigned_wasm_and_native() {
                 FrontendValType::Scalar,
                 FrontendExpr::Prim {
                     op: PrimOp::BitXor,
+                    kind: IntKind::Unresolved,
                     args: vec![
                         FrontendExpr::Prim {
                             op: PrimOp::BitOr,
+                            kind: IntKind::Unresolved,
                             args: vec![
                                 FrontendExpr::Prim {
                                     op: PrimOp::BitAnd,
+                                    kind: IntKind::Unresolved,
                                     args: vec![
                                         FrontendExpr::Var("a".to_owned()),
                                         FrontendExpr::Var("b".to_owned()),
@@ -377,6 +400,7 @@ fn adr0020_i1_i3_float_bitwise_and_unsigned_wasm_and_native() {
                                 },
                                 FrontendExpr::Prim {
                                     op: PrimOp::LShr,
+                                    kind: IntKind::Unresolved,
                                     args: vec![
                                         FrontendExpr::Var("a".to_owned()),
                                         FrontendExpr::Var("s".to_owned()),
@@ -386,9 +410,11 @@ fn adr0020_i1_i3_float_bitwise_and_unsigned_wasm_and_native() {
                         },
                         FrontendExpr::Prim {
                             op: PrimOp::Add,
+                            kind: IntKind::Unresolved,
                             args: vec![
                                 FrontendExpr::Prim {
                                     op: PrimOp::Shl,
+                                    kind: IntKind::Unresolved,
                                     args: vec![
                                         FrontendExpr::Var("b".to_owned()),
                                         FrontendExpr::IntLit(3),
@@ -396,8 +422,10 @@ fn adr0020_i1_i3_float_bitwise_and_unsigned_wasm_and_native() {
                                 },
                                 FrontendExpr::Prim {
                                     op: PrimOp::BitNot,
+                                    kind: IntKind::Unresolved,
                                     args: vec![FrontendExpr::Prim {
                                         op: PrimOp::AShr,
+                                        kind: IntKind::Unresolved,
                                         args: vec![
                                             FrontendExpr::Var("a".to_owned()),
                                             FrontendExpr::Var("s".to_owned()),
@@ -416,9 +444,11 @@ fn adr0020_i1_i3_float_bitwise_and_unsigned_wasm_and_native() {
                 FrontendValType::Scalar,
                 FrontendExpr::Prim {
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     args: vec![
                         FrontendExpr::Prim {
                             op: PrimOp::UDiv,
+                            kind: IntKind::Unresolved,
                             args: vec![
                                 FrontendExpr::Var("x".to_owned()),
                                 FrontendExpr::Var("y".to_owned()),
@@ -426,9 +456,11 @@ fn adr0020_i1_i3_float_bitwise_and_unsigned_wasm_and_native() {
                         },
                         FrontendExpr::Prim {
                             op: PrimOp::Add,
+                            kind: IntKind::Unresolved,
                             args: vec![
                                 FrontendExpr::Prim {
                                     op: PrimOp::UMod,
+                                    kind: IntKind::Unresolved,
                                     args: vec![
                                         FrontendExpr::Var("x".to_owned()),
                                         FrontendExpr::Var("y".to_owned()),
@@ -436,6 +468,7 @@ fn adr0020_i1_i3_float_bitwise_and_unsigned_wasm_and_native() {
                                 },
                                 FrontendExpr::Prim {
                                     op: PrimOp::ULt,
+                                    kind: IntKind::Unresolved,
                                     args: vec![
                                         FrontendExpr::IntLit(5),
                                         FrontendExpr::Var("x".to_owned()),
@@ -520,12 +553,15 @@ fn adr0020_i4_string_and_char_prims_wasm_and_native() {
                 FrontendValType::Scalar,
                 FrontendExpr::Prim {
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     args: vec![
                         FrontendExpr::Prim {
                             op: PrimOp::Mul,
+                            kind: IntKind::Unresolved,
                             args: vec![
                                 FrontendExpr::Prim {
                                     op: PrimOp::StrLen,
+                                    kind: IntKind::Unresolved,
                                     args: vec![FrontendExpr::StrLit("hello".to_owned())],
                                 },
                                 FrontendExpr::IntLit(1000),
@@ -533,6 +569,7 @@ fn adr0020_i4_string_and_char_prims_wasm_and_native() {
                         },
                         FrontendExpr::Prim {
                             op: PrimOp::StrByteAt,
+                            kind: IntKind::Unresolved,
                             args: vec![
                                 FrontendExpr::StrLit("hello".to_owned()),
                                 FrontendExpr::Var("idx".to_owned()),
@@ -548,6 +585,7 @@ fn adr0020_i4_string_and_char_prims_wasm_and_native() {
                 FrontendValType::HeapPtr,
                 FrontendExpr::Prim {
                     op: PrimOp::CharToStr,
+                    kind: IntKind::Unresolved,
                     args: vec![FrontendExpr::Var("cp".to_owned())],
                 },
             ),
@@ -558,6 +596,7 @@ fn adr0020_i4_string_and_char_prims_wasm_and_native() {
                 FrontendValType::HeapPtr,
                 FrontendExpr::Prim {
                     op: PrimOp::IntToStr,
+                    kind: IntKind::Unresolved,
                     args: vec![FrontendExpr::Var("n".to_owned())],
                 },
             ),
@@ -568,9 +607,11 @@ fn adr0020_i4_string_and_char_prims_wasm_and_native() {
                 FrontendValType::Scalar,
                 FrontendExpr::Prim {
                     op: PrimOp::StrEq,
+                    kind: IntKind::Unresolved,
                     args: vec![
                         FrontendExpr::Prim {
                             op: PrimOp::StrSlice,
+                            kind: IntKind::Unresolved,
                             args: vec![
                                 FrontendExpr::StrLit("abcdefgh".to_owned()),
                                 FrontendExpr::Var("start".to_owned()),

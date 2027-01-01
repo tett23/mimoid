@@ -9,8 +9,8 @@ use crate::frontend_ir::{
     core_func_to_frontend, lower_frontend_core,
 };
 use crate::mcore::{
-    ConstraintPred, CoreAlt, CoreExpr, CoreFunc, CoreHandler, CoreProgram, CycleMode, LowerError,
-    OptimizationStats, PrimOp, Purity, classify_handler_body, collect_free_vars,
+    ConstraintPred, CoreAlt, CoreExpr, CoreFunc, CoreHandler, CoreProgram, CycleMode, IntKind,
+    LowerError, OptimizationStats, PrimOp, Purity, classify_handler_body, collect_free_vars,
     collect_free_vars_and_calls, infer_expr_purity, optimize_core_program, rewrite_bottom_up,
 };
 use crate::sym::{SymId, SymTable};
@@ -90,6 +90,7 @@ impl LowerCtx {
             let body = if name == "div" && arity == 2 {
                 CoreExpr::Prim {
                     op: PrimOp::Div,
+                    kind: IntKind::Unresolved,
                     args,
                 }
             } else if !is_backend_builtin(name, arity) {
@@ -1145,6 +1146,7 @@ fn wrap_single_pat(
                 Ok(CoreExpr::If {
                     cond: Box::new(CoreExpr::Prim {
                         op: PrimOp::Eq,
+                        kind: IntKind::Unresolved,
                         args: vec![CoreExpr::Var(scrut), CoreExpr::IntLit(val)],
                     }),
                     then_br: Box::new(success),
@@ -1154,6 +1156,7 @@ fn wrap_single_pat(
                 Ok(CoreExpr::If {
                     cond: Box::new(CoreExpr::Prim {
                         op: PrimOp::StrEq,
+                        kind: IntKind::Unresolved,
                         args: vec![CoreExpr::Var(scrut), CoreExpr::StrLit(n.clone())],
                     }),
                     then_br: Box::new(success),
@@ -1167,6 +1170,7 @@ fn wrap_single_pat(
             Ok(CoreExpr::If {
                 cond: Box::new(CoreExpr::Prim {
                     op: PrimOp::Eq,
+                    kind: IntKind::Unresolved,
                     args: vec![CoreExpr::Var(scrut), CoreExpr::IntLit(code)],
                 }),
                 then_br: Box::new(success),
@@ -1178,6 +1182,7 @@ fn wrap_single_pat(
             Ok(CoreExpr::If {
                 cond: Box::new(CoreExpr::Prim {
                     op: PrimOp::StrEq,
+                    kind: IntKind::Unresolved,
                     args: vec![CoreExpr::Var(scrut), CoreExpr::StrLit(s.clone())],
                 }),
                 then_br: Box::new(success),
@@ -1191,6 +1196,7 @@ fn wrap_single_pat(
                 return Ok(CoreExpr::If {
                     cond: Box::new(CoreExpr::Prim {
                         op: PrimOp::Eq,
+                        kind: IntKind::Unresolved,
                         args: vec![CoreExpr::Var(scrut), CoreExpr::BoolLit(expected)],
                     }),
                     then_br: Box::new(success),
@@ -1358,6 +1364,7 @@ fn lower_expr(
             } else {
                 Ok(CoreExpr::Prim {
                     op: PrimOp::Neg,
+                    kind: IntKind::Unresolved,
                     args: vec![sub],
                 })
             }
@@ -1398,6 +1405,7 @@ fn lower_expr(
                 }
                 return Ok(CoreExpr::Prim {
                     op: PrimOp::Append,
+                    kind: IntKind::Unresolved,
                     args: vec![l, r],
                 });
             }
@@ -1408,6 +1416,7 @@ fn lower_expr(
             if has_str_lit && (op == "==" || op == "/=") {
                 let eq = CoreExpr::Prim {
                     op: PrimOp::StrEq,
+                    kind: IntKind::Unresolved,
                     args: vec![l, r],
                 };
                 return if op == "==" {
@@ -1437,6 +1446,7 @@ fn lower_expr(
             };
             Ok(CoreExpr::Prim {
                 op: prim_op,
+                kind: IntKind::Unresolved,
                 args: vec![l, r],
             })
         }
@@ -1478,6 +1488,7 @@ fn lower_expr(
                         if binfo.kind == BuiltinKind::Div && lowered_args.len() == 2 {
                             return Ok(CoreExpr::Prim {
                                 op: PrimOp::Div,
+                                kind: IntKind::Unresolved,
                                 args: lowered_args,
                             });
                         }

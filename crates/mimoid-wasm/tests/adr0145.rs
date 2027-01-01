@@ -1,5 +1,5 @@
 use mimoid_ir::builtins::ValType;
-use mimoid_ir::mcore::PrimOp;
+use mimoid_ir::mcore::{IntKind, PrimOp};
 use mimoid_ir::mssa::ConcurrencyMode;
 use mimoid_ir::mssa::{SsaBlock, SsaFunc, SsaInst, SsaProgram, SsaTerm};
 use mimoid_ir::{CompileOptions, TailCallMode, TrapMode};
@@ -210,6 +210,7 @@ fn adr0145_i1_scalar_thunk_force_skips_dup_and_drop() {
                     SsaInst::BinOp {
                         dst: 6,
                         op: PrimOp::Gt,
+                        kind: IntKind::Unresolved,
                         lhs: 3,
                         rhs: 5,
                     },
@@ -231,6 +232,7 @@ fn adr0145_i1_scalar_thunk_force_skips_dup_and_drop() {
                     SsaInst::BinOp {
                         dst: 9,
                         op: PrimOp::Sub,
+                        kind: IntKind::Unresolved,
                         lhs: 3,
                         rhs: 8,
                     },
@@ -264,6 +266,7 @@ fn adr0145_i1_scalar_thunk_force_skips_dup_and_drop() {
                     SsaInst::BinOp {
                         dst: 14,
                         op: PrimOp::Add,
+                        kind: IntKind::Unresolved,
                         lhs: 4,
                         rhs: 13,
                     },
@@ -341,6 +344,7 @@ fn adr0145_i2_single_cell_thunk_releases_captures_and_cell() {
                     SsaInst::BinOp {
                         dst: 5,
                         op: PrimOp::Gt,
+                        kind: IntKind::Unresolved,
                         lhs: 2,
                         rhs: 4,
                     },
@@ -383,6 +387,7 @@ fn adr0145_i2_single_cell_thunk_releases_captures_and_cell() {
                     SsaInst::BinOp {
                         dst: 11,
                         op: PrimOp::Add,
+                        kind: IntKind::Unresolved,
                         lhs: 3,
                         rhs: 10,
                     },
@@ -390,6 +395,7 @@ fn adr0145_i2_single_cell_thunk_releases_captures_and_cell() {
                     SsaInst::BinOp {
                         dst: 13,
                         op: PrimOp::Sub,
+                        kind: IntKind::Unresolved,
                         lhs: 2,
                         rhs: 12,
                     },
@@ -517,6 +523,7 @@ fn adr0145_i4_escape_only_adapters_omit_direct_functions() {
             insts: vec![SsaInst::BinOp {
                 dst: 2,
                 op: PrimOp::Add,
+                kind: IntKind::Unresolved,
                 lhs: 0,
                 rhs: 1,
             }],
@@ -567,6 +574,7 @@ fn adr0145_i4_escape_only_adapters_omit_direct_functions() {
                 SsaInst::BinOp {
                     dst: 6,
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     lhs: 4,
                     rhs: 5,
                 },
@@ -599,12 +607,14 @@ fn adr0145_i5_direct_closure_call_partial_and_trampoline() {
                 SsaInst::BinOp {
                     dst: 3,
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     lhs: 0,
                     rhs: 1,
                 },
                 SsaInst::BinOp {
                     dst: 4,
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     lhs: 3,
                     rhs: 2,
                 },
@@ -621,6 +631,7 @@ fn adr0145_i5_direct_closure_call_partial_and_trampoline() {
             insts: vec![SsaInst::BinOp {
                 dst: 2,
                 op: PrimOp::Add,
+                kind: IntKind::Unresolved,
                 lhs: 0,
                 rhs: 1,
             }],
@@ -675,6 +686,7 @@ fn adr0145_i5_direct_closure_call_partial_and_trampoline() {
                 SsaInst::BinOp {
                     dst: 10,
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     lhs: 6,
                     rhs: 9,
                 },
@@ -685,12 +697,14 @@ fn adr0145_i5_direct_closure_call_partial_and_trampoline() {
                 SsaInst::BinOp {
                     dst: 12,
                     op: PrimOp::Ge,
+                    kind: IntKind::Unresolved,
                     lhs: 8,
                     rhs: 11,
                 },
                 SsaInst::BinOp {
                     dst: 13,
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     lhs: 10,
                     rhs: 12,
                 },

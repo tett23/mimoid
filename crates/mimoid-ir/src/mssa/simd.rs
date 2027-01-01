@@ -132,7 +132,9 @@ pub(super) fn match_scalar_counted_loop(func: &SsaFunc) -> Option<MatchedScalarL
     // - UpByOne: `iv < limit` (continue_on_then == true)
     // - DownByOne: `iv == 0` (continue_on_then == false) or `iv > 0` (continue_on_then == true)
     let (iv, limit, iv_dir) = func.blocks[1].insts.iter().rev().find_map(|inst| {
-        if let SsaInst::BinOp { dst, op, lhs, rhs } = inst
+        if let SsaInst::BinOp {
+            dst, op, lhs, rhs, ..
+        } = inst
             && *dst == cond
         {
             match (op, continue_on_then) {
@@ -174,7 +176,9 @@ pub(super) fn match_scalar_counted_loop(func: &SsaFunc) -> Option<MatchedScalarL
         }
         if hp == iv {
             let found_step = func.blocks[body_bb].insts.iter().find_map(|inst| {
-                if let SsaInst::BinOp { dst, op, lhs, rhs } = inst
+                if let SsaInst::BinOp {
+                    dst, op, lhs, rhs, ..
+                } = inst
                     && *dst == ba
                 {
                     match (iv_dir, op) {
@@ -205,7 +209,9 @@ pub(super) fn match_scalar_counted_loop(func: &SsaFunc) -> Option<MatchedScalarL
         }
         // Check reduction accumulator: acc_next = op(acc, val) or op(val, acc).
         let found_red = func.blocks[body_bb].insts.iter().find_map(|inst| {
-            if let SsaInst::BinOp { dst, op, lhs, rhs } = inst
+            if let SsaInst::BinOp {
+                dst, op, lhs, rhs, ..
+            } = inst
                 && *dst == ba
             {
                 let rk = match op {
@@ -469,6 +475,7 @@ pub(super) fn emit_vector_loop(func: &mut SsaFunc, plan: VerifiedVectorLoop, wid
     func.blocks[0].insts.push(SsaInst::BinOp {
         dst: iv_nonneg,
         op: PrimOp::Ge,
+        kind: IntKind::Unresolved,
         lhs: entry_args[iv_idx],
         rhs: zero_v,
     });
@@ -487,12 +494,14 @@ pub(super) fn emit_vector_loop(func: &mut SsaFunc, plan: VerifiedVectorLoop, wid
             } else {
                 PrimOp::ArrayLen
             },
+            kind: IntKind::Unresolved,
             arg: arr,
         });
         let ok_v = fresh();
         func.blocks[0].insts.push(SsaInst::BinOp {
             dst: ok_v,
             op: PrimOp::Le,
+            kind: IntKind::Unresolved,
             lhs: limit,
             rhs: len_v,
         });
@@ -505,6 +514,7 @@ pub(super) fn emit_vector_loop(func: &mut SsaFunc, plan: VerifiedVectorLoop, wid
             func.blocks[0].insts.push(SsaInst::BinOp {
                 dst: ne_v,
                 op: PrimOp::Ne,
+                kind: IntKind::Unresolved,
                 lhs: w_arr,
                 rhs: r_arr,
             });
@@ -524,6 +534,7 @@ pub(super) fn emit_vector_loop(func: &mut SsaFunc, plan: VerifiedVectorLoop, wid
                 func.blocks[0].insts.push(SsaInst::BinOp {
                     dst: tc,
                     op: PrimOp::Sub,
+                    kind: IntKind::Unresolved,
                     lhs: vec_limit,
                     rhs: entry_args[iv_idx],
                 });
@@ -540,6 +551,7 @@ pub(super) fn emit_vector_loop(func: &mut SsaFunc, plan: VerifiedVectorLoop, wid
         func.blocks[0].insts.push(SsaInst::BinOp {
             dst: enough_iters,
             op: PrimOp::Ge,
+            kind: IntKind::Unresolved,
             lhs: trip_count_vreg,
             rhs: lanes_c,
         });
@@ -568,6 +580,7 @@ pub(super) fn emit_vector_loop(func: &mut SsaFunc, plan: VerifiedVectorLoop, wid
         func.blocks[0].insts.push(SsaInst::BinOp {
             dst: combined,
             op: PrimOp::BitAnd,
+            kind: IntKind::Unresolved,
             lhs: can_vec,
             rhs: c,
         });
@@ -678,12 +691,14 @@ pub(super) fn emit_vector_loop(func: &mut SsaFunc, plan: VerifiedVectorLoop, wid
                 SsaInst::BinOp {
                     dst: iv_step,
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     lhs: iv_vec,
                     rhs: w_const,
                 },
                 SsaInst::BinOp {
                     dst: has_vec,
                     op: PrimOp::Le,
+                    kind: IntKind::Unresolved,
                     lhs: iv_step,
                     rhs: vec_limit,
                 },
@@ -699,12 +714,14 @@ pub(super) fn emit_vector_loop(func: &mut SsaFunc, plan: VerifiedVectorLoop, wid
                 SsaInst::BinOp {
                     dst: iv_step,
                     op: PrimOp::Sub,
+                    kind: IntKind::Unresolved,
                     lhs: iv_vec,
                     rhs: w_const,
                 },
                 SsaInst::BinOp {
                     dst: has_vec,
                     op: PrimOp::Ge,
+                    kind: IntKind::Unresolved,
                     lhs: iv_vec,
                     rhs: w_const,
                 },
@@ -782,7 +799,9 @@ pub(super) fn emit_vector_loop(func: &mut SsaFunc, plan: VerifiedVectorLoop, wid
                 s2v.insert(*dst, vv);
             }
             SsaInst::Dup { .. } | SsaInst::Drop { .. } => {}
-            SsaInst::BinOp { dst, op, lhs, rhs } => {
+            SsaInst::BinOp {
+                dst, op, lhs, rhs, ..
+            } => {
                 if *dst == iv_next_vreg {
                     continue;
                 }
@@ -909,6 +928,7 @@ pub(super) fn emit_vector_loop(func: &mut SsaFunc, plan: VerifiedVectorLoop, wid
         exit_insts.push(SsaInst::BinOp {
             dst: merged,
             op: pop,
+            kind: IntKind::Unresolved,
             lhs: entry_args[param_idx],
             rhs: reduced,
         });

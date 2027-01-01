@@ -3197,6 +3197,7 @@ fn lift_keyed_dispatcher(
     let miss = CoreExpr::If {
         cond: Box::new(CoreExpr::Prim {
             op: PrimOp::Eq,
+            kind: IntKind::Unresolved,
             args: vec![CoreExpr::Var(parent_var), CoreExpr::IntLit(0)],
         }),
         then_br: Box::new(CoreExpr::BuiltinCall {
@@ -5767,9 +5768,9 @@ pub(super) fn lift_first_nested_effect_subexpr(
             effect_key,
             args: a,
         }),
-        CoreExpr::Prim { op, args } => {
-            pull_from_vec(args, syms, probe, fresh, |a| CoreExpr::Prim { op, args: a })
-        }
+        CoreExpr::Prim { op, kind, args } => pull_from_vec(args, syms, probe, fresh, |a| {
+            CoreExpr::Prim { op, kind, args: a }
+        }),
         CoreExpr::MakeCon {
             tag,
             ctor_name,
@@ -5922,7 +5923,7 @@ pub(super) fn split_first_perform(expr: &CoreExpr, hole_var: SymId) -> Option<Sp
             }
             Some((*eff, *op, args.clone(), CoreExpr::Var(hole_var)))
         }
-        CoreExpr::Prim { op, args } => {
+        CoreExpr::Prim { op, kind, args } => {
             let (idx, (eff, pop, pargs, new_a)) = split_perform_in_vec(args, hole_var)?;
             let mut new_args = args.clone();
             new_args[idx] = new_a;
@@ -5932,6 +5933,7 @@ pub(super) fn split_first_perform(expr: &CoreExpr, hole_var: SymId) -> Option<Sp
                 pargs,
                 CoreExpr::Prim {
                     op: *op,
+                    kind: *kind,
                     args: new_args,
                 },
             ))
@@ -6510,6 +6512,7 @@ fn add_apply_helpers(max_args: usize, lazy: bool, lifted: &mut Vec<CoreFunc>, sy
         let is = |op, k: usize, then_br, else_br| CoreExpr::If {
             cond: Box::new(CoreExpr::Prim {
                 op,
+                kind: IntKind::Unresolved,
                 args: vec![CoreExpr::Var(missing), CoreExpr::IntLit(k as i64)],
             }),
             then_br: Box::new(then_br),
@@ -6551,6 +6554,7 @@ fn add_apply_helpers(max_args: usize, lazy: bool, lifted: &mut Vec<CoreFunc>, sy
                 name: missing,
                 value: Box::new(CoreExpr::Prim {
                     op: PrimOp::ClosureArity,
+                    kind: IntKind::Unresolved,
                     args: vec![CoreExpr::Var(g)],
                 }),
                 body: Box::new(body),
@@ -7337,7 +7341,9 @@ pub(super) fn split_first_bounce_subexpr(
     };
 
     match expr {
-        CoreExpr::Prim { op, args } => pick(args, &|a| CoreExpr::Prim { op, args: a }, syms, fresh),
+        CoreExpr::Prim { op, kind, args } => {
+            pick(args, &|a| CoreExpr::Prim { op, kind, args: a }, syms, fresh)
+        }
         CoreExpr::MakeCon {
             tag,
             ctor_name,
@@ -7693,6 +7699,7 @@ pub(super) fn lower_handle_on_bounce(
             } else {
                 CoreExpr::Prim {
                     op: PrimOp::Eq,
+                    kind: IntKind::Unresolved,
                     args: vec![CoreExpr::Var(key_var), CoreExpr::IntLit(0)],
                 }
             };
@@ -7707,6 +7714,7 @@ pub(super) fn lower_handle_on_bounce(
         yield_branch = CoreExpr::If {
             cond: Box::new(CoreExpr::Prim {
                 op: PrimOp::Eq,
+                kind: IntKind::Unresolved,
                 args: vec![CoreExpr::Var(op_var), CoreExpr::IntLit(target_op_id)],
             }),
             then_br: Box::new(matched_key),

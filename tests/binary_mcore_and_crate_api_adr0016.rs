@@ -1,7 +1,7 @@
 use mimoid::frontend_ir::{
     BuiltinKind, ConstraintPred, CycleMode, FrontendAlt, FrontendBuiltin, FrontendCoreModule,
     FrontendCtor, FrontendExpr, FrontendFunc, FrontendHandler, FrontendValType, HandlerKind,
-    MCORE_BIN_MAGIC, MCORE_IR_SCHEMA_VERSION, MCORE_MAX_EXPR_DEPTH, PrimOp, Purity,
+    IntKind, MCORE_BIN_MAGIC, MCORE_IR_SCHEMA_VERSION, MCORE_MAX_EXPR_DEPTH, PrimOp, Purity,
     parse_frontend_core_binary,
 };
 use mimoid::{
@@ -182,6 +182,7 @@ fn all_23_exprs_roundtrip_module() -> FrontendCoreModule {
     ] {
         exprs.push(FrontendExpr::Prim {
             op,
+            kind: IntKind::Unresolved,
             args: vec![FrontendExpr::Var(repeated_str.clone())],
         });
     }
@@ -393,6 +394,7 @@ fn compilable_23_exprs_module() -> FrontendCoreModule {
                 inline_hint: Default::default(),
                 body: FrontendExpr::Prim {
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     args: vec![
                         FrontendExpr::Var("env".to_owned()),
                         FrontendExpr::Var("x".to_owned()),
@@ -414,6 +416,7 @@ fn compilable_23_exprs_module() -> FrontendCoreModule {
                     pred: ConstraintPred::GtZero("a".to_owned()),
                     body: Box::new(FrontendExpr::Prim {
                         op: PrimOp::Add,
+                        kind: IntKind::Unresolved,
                         args: vec![
                             FrontendExpr::Var("a".to_owned()),
                             FrontendExpr::Var("b".to_owned()),
@@ -645,6 +648,7 @@ fn adr0016_i2_crate_api_no_deps_and_no_emet_boundary() {
                             bindings: vec!["x".to_owned()],
                             body: FrontendExpr::Prim {
                                 op: PrimOp::Add,
+                                kind: IntKind::Unresolved,
                                 args: vec![
                                     FrontendExpr::Var("x".to_owned()),
                                     FrontendExpr::Perform {

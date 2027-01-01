@@ -5,7 +5,7 @@ use mimoid_ir::frontend_ir::{
     CycleMode, FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendHostEffect, InlineHint,
     MCORE_IR_SCHEMA_VERSION_V2, Purity, lower_frontend_core,
 };
-use mimoid_ir::mcore::{OptimizationStats, PrimOp, optimize_core_program_profiled};
+use mimoid_ir::mcore::{IntKind, OptimizationStats, PrimOp, optimize_core_program_profiled};
 use mimoid_ir::mssa::{
     SsaProgram, analyze_local_allocs, lower_to_ssa_profiled_with_worklist_and_simd,
     lower_trampolines,
@@ -83,6 +83,7 @@ fn catch(body: FrontendExpr, handler: FrontendExpr) -> FrontendExpr {
 fn e_plus_35() -> FrontendExpr {
     FrontendExpr::Prim {
         op: PrimOp::Add,
+        kind: IntKind::Unresolved,
         args: vec![var("e"), int(35)],
     }
 }

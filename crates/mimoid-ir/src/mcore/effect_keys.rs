@@ -122,6 +122,7 @@ fn arg(syms: &mut SymTable, params: &[String], value: &EffectKeyArgExpr<CoreExpr
                     TAG_INT,
                     CoreExpr::Prim {
                         op: PrimOp::IntToStr,
+                        kind: IntKind::Unresolved,
                         args: vec![value],
                     },
                 ),
@@ -130,6 +131,7 @@ fn arg(syms: &mut SymTable, params: &[String], value: &EffectKeyArgExpr<CoreExpr
                     TAG_CHAR,
                     CoreExpr::Prim {
                         op: PrimOp::CharToStr,
+                        kind: IntKind::Unresolved,
                         args: vec![value],
                     },
                 ),
@@ -451,6 +453,7 @@ const EQ_WITNESS_FN: &str = "__effect_witness_equal";
 fn eq_strings(left: CoreExpr, right: CoreExpr) -> CoreExpr {
     CoreExpr::Prim {
         op: PrimOp::StrEq,
+        kind: IntKind::Unresolved,
         args: vec![left, right],
     }
 }
@@ -654,6 +657,7 @@ pub(super) fn match_captured_effect_key(
             bindings: vec![actual_effect, ignored_args],
             body: CoreExpr::Prim {
                 op: PrimOp::StrEq,
+                kind: IntKind::Unresolved,
                 args: vec![CoreExpr::Var(actual_effect), CoreExpr::Var(expected)],
             },
         }],

@@ -829,6 +829,7 @@ pub(super) fn find_eq_zero_idx_in_block(
             op: PrimOp::Eq,
             lhs,
             rhs,
+            ..
         } = inst
             && ((*lhs == tok && zero_vregs.contains(rhs))
                 || (*rhs == tok && zero_vregs.contains(lhs)))
@@ -997,6 +998,7 @@ pub(super) fn finalize_reuse_sites(
                 func.blocks[bb_idx].insts.push(SsaInst::BinOp {
                     dst: is_unique,
                     op: PrimOp::Ne,
+                    kind: IntKind::Unresolved,
                     lhs: tok,
                     rhs: zero,
                 });

@@ -6,7 +6,9 @@ use mimoid_ir::frontend_ir::{
     FrontendBuiltin, FrontendCoreModule, FrontendCtor, FrontendExpr as E, FrontendFunc, InlineHint,
     MCORE_IR_SCHEMA_VERSION_V2, lower_frontend_core,
 };
-use mimoid_ir::mcore::{CycleMode, OptimizationStats, PrimOp, optimize_core_program_profiled};
+use mimoid_ir::mcore::{
+    CycleMode, IntKind, OptimizationStats, PrimOp, optimize_core_program_profiled,
+};
 use mimoid_ir::mssa::{
     LowerToSsaOptions, SsaProgram, analyze_local_allocs, lower_to_ssa_with_options,
     lower_trampolines,
@@ -58,7 +60,11 @@ pub fn int(n: i64) -> E {
 }
 
 pub fn prim(op: PrimOp, args: Vec<E>) -> E {
-    E::Prim { op, args }
+    E::Prim {
+        op,
+        kind: IntKind::Unresolved,
+        args,
+    }
 }
 
 pub fn app(f: &str, args: Vec<E>) -> E {

@@ -16,8 +16,8 @@ pub use effects::{TAG_EFF_RAW_CTX, TAG_EVIDENCE_VEC, program_has_effects};
 pub use inline::{InlineBudget, inline_small_funcs, inline_small_funcs_with_budget};
 pub use ir::{
     CafDecl, ConstraintPred, CoreAlt, CoreExpr, CoreFunc, CoreHandler, CoreHostEffect, CoreProgram,
-    CoreRecBinding, CycleMode, HandlerKind, InlineHint, LowerError, OptimizationStats, OriginId,
-    PrimOp, Purity, RuntimeOrigin, fmt_core_expr,
+    CoreRecBinding, CycleMode, HandlerKind, InlineHint, IntKind, LowerError, OptimizationStats,
+    OriginId, PrimOp, Purity, RuntimeOrigin, fmt_core_expr,
 };
 pub(crate) use ir::{expr_result_val_type, variable_for_operand};
 pub use prune::{collect_reachable_ctors, is_internal_ctor_name};
@@ -628,6 +628,7 @@ mod tests {
                     vec!["v"],
                     CoreExpr::Prim {
                         op: PrimOp::Add,
+                        kind: IntKind::Unresolved,
                         args: vec![
                             CoreExpr::App {
                                 func: ret_factory,
@@ -664,6 +665,7 @@ mod tests {
                     CoreExpr::If {
                         cond: Box::new(CoreExpr::Prim {
                             op: PrimOp::Eq,
+                            kind: IntKind::Unresolved,
                             args: vec![CoreExpr::Var(n), CoreExpr::IntLit(0)],
                         }),
                         then_br: Box::new(CoreExpr::Closure {
@@ -675,6 +677,7 @@ mod tests {
                             args: vec![
                                 CoreExpr::Prim {
                                     op: PrimOp::Sub,
+                                    kind: IntKind::Unresolved,
                                     args: vec![CoreExpr::Var(n), CoreExpr::IntLit(1)],
                                 },
                                 CoreExpr::Var(f),
@@ -767,6 +770,7 @@ mod tests {
                 if next_u64() % 5 == 0 {
                     expr = CoreExpr::Prim {
                         op: PrimOp::Add,
+                        kind: IntKind::Unresolved,
                         args: vec![expr, CoreExpr::IntLit(1)],
                     };
                 }
@@ -907,6 +911,7 @@ mod tests {
         for i in 1..=20 {
             big_body = CoreExpr::Prim {
                 op: PrimOp::Add,
+                kind: IntKind::Unresolved,
                 args: vec![big_body, CoreExpr::IntLit(i)],
             };
         }
@@ -923,6 +928,7 @@ mod tests {
             vec!["a"],
             CoreExpr::Prim {
                 op: PrimOp::Add,
+                kind: IntKind::Unresolved,
                 args: vec![
                     CoreExpr::CallClosure {
                         closure: Box::new(CoreExpr::Closure {
@@ -971,6 +977,7 @@ mod tests {
 
         let unchanged = CoreExpr::Prim {
             op: PrimOp::Add,
+            kind: IntKind::Unresolved,
             args: vec![CoreExpr::Var(s_x), CoreExpr::IntLit(1)],
         };
         let mut fresh = 0usize;

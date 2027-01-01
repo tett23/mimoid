@@ -1,6 +1,6 @@
 use mimoid::frontend_ir::{
     FrontendAlt, FrontendCoreModule, FrontendCtor, FrontendExpr, FrontendFunc, FrontendValType,
-    MCORE_IR_SCHEMA_VERSION_V2, PrimOp,
+    IntKind, MCORE_IR_SCHEMA_VERSION_V2, PrimOp,
 };
 use mimoid::{
     CompileOptions, EmitKind, MeteringMode, ResourceLimits, TargetTriple, TrapMode,
@@ -163,7 +163,11 @@ fn lit(v: i64) -> FrontendExpr {
 }
 
 fn prim(op: PrimOp, args: Vec<FrontendExpr>) -> FrontendExpr {
-    FrontendExpr::Prim { op, args }
+    FrontendExpr::Prim {
+        op,
+        kind: IntKind::Unresolved,
+        args,
+    }
 }
 
 fn app(func: &str, args: Vec<FrontendExpr>) -> FrontendExpr {

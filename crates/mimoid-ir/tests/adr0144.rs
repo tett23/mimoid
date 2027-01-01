@@ -1,8 +1,8 @@
 use mimoid_ir::builtins::ValType;
 use mimoid_ir::frontend_ir::{
     FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendHandler, FrontendHostEffect,
-    FrontendValType, HandlerKind, InlineHint, MCORE_BIN_FLAG_HOST_CALL_V2, MCORE_IR_SCHEMA_VERSION,
-    MCORE_IR_SCHEMA_VERSION_V2, PrimOp, lower_frontend_core,
+    FrontendValType, HandlerKind, InlineHint, IntKind, MCORE_BIN_FLAG_HOST_CALL_V2,
+    MCORE_IR_SCHEMA_VERSION, MCORE_IR_SCHEMA_VERSION_V2, PrimOp, lower_frontend_core,
 };
 use mimoid_ir::mcore::{
     CoreExpr, CoreFunc, CoreHandler, CoreHostEffect, CoreProgram, OptimizationStats, Purity,
@@ -352,6 +352,7 @@ fn adr0144_i3_bitset_effect_analysis_matches_legacy_for_higher_order_handles() {
                     }),
                     body: Box::new(FrontendExpr::Prim {
                         op: PrimOp::Add,
+                        kind: IntKind::Unresolved,
                         args: vec![
                             FrontendExpr::Var("x".to_owned()),
                             FrontendExpr::Perform {
@@ -369,6 +370,7 @@ fn adr0144_i3_bitset_effect_analysis_matches_legacy_for_higher_order_handles() {
                 vec!["x"],
                 FrontendExpr::Prim {
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     args: vec![
                         FrontendExpr::Var("x".to_owned()),
                         FrontendExpr::Perform {
@@ -433,6 +435,7 @@ fn adr0144_i3_bitset_effect_analysis_matches_legacy_for_higher_order_handles() {
                         }),
                         body: Box::new(FrontendExpr::Prim {
                             op: PrimOp::Add,
+                            kind: IntKind::Unresolved,
                             args: vec![
                                 FrontendExpr::Var("a".to_owned()),
                                 FrontendExpr::Var("b".to_owned()),

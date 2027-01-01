@@ -2,7 +2,9 @@ use mimoid::frontend_ir::{
     FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendValType, MCORE_IR_SCHEMA_VERSION,
 };
 use mimoid::mcore::InlineHint;
-use mimoid::{CompileOptions, PrimOp, TargetTriple, compile_frontend_core, compile_mcore_binary};
+use mimoid::{
+    CompileOptions, IntKind, PrimOp, TargetTriple, compile_frontend_core, compile_mcore_binary,
+};
 use std::collections::BTreeSet;
 
 const DEFAULT_HOST_STACK_BYTES: usize = 8 * 1024 * 1024;
@@ -18,6 +20,7 @@ fn build_deep_let_module(depth: usize) -> FrontendCoreModule {
         } else {
             FrontendExpr::Prim {
                 op: PrimOp::Add,
+                kind: IntKind::Unresolved,
                 args: vec![
                     FrontendExpr::Var(format!("x{}", i - 1)),
                     FrontendExpr::IntLit(1),

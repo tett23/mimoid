@@ -3,7 +3,7 @@ use mimoid::frontend_ir::{
     FrontendAlt, FrontendCoreModule, FrontendCtor, FrontendExpr, FrontendFunc,
     MCORE_IR_SCHEMA_VERSION,
 };
-use mimoid::mcore::{PrimOp, Purity};
+use mimoid::mcore::{IntKind, PrimOp, Purity};
 use mimoid::{CompileOptions, EmitKind, TargetTriple, compile_frontend_core, compile_mcore_binary};
 use std::collections::BTreeSet;
 use std::fs;
@@ -176,7 +176,11 @@ fn int(v: i64) -> FrontendExpr {
 }
 
 fn prim(op: PrimOp, args: Vec<FrontendExpr>) -> FrontendExpr {
-    FrontendExpr::Prim { op, args }
+    FrontendExpr::Prim {
+        op,
+        kind: IntKind::Unresolved,
+        args,
+    }
 }
 
 fn let_in(name: &str, value: FrontendExpr, body: FrontendExpr) -> FrontendExpr {

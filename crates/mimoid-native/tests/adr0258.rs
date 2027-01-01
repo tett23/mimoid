@@ -7,7 +7,7 @@ mod busy_exe;
 mod memory_limit;
 
 use mimoid_ir::builtins::ValType;
-use mimoid_ir::mcore::{PrimOp, Purity};
+use mimoid_ir::mcore::{IntKind, PrimOp, Purity};
 use mimoid_ir::mssa::{ConcurrencyMode, SsaBlock, SsaFunc, SsaInst, SsaProgram, SsaTerm};
 use mimoid_ir::{AbiManifest, CompileOptions, EmitKind, MeteringMode, TargetTriple, TrapMode};
 use mimoid_native::emit_native_with_options;
@@ -57,6 +57,7 @@ fn module() -> SsaProgram {
         SsaInst::BinOp {
             dst: 2,
             op: PrimOp::ArrayNew,
+            kind: IntKind::Unresolved,
             lhs: 0,
             rhs: 1,
         },
@@ -64,11 +65,13 @@ fn module() -> SsaProgram {
     let make_bytes = vec![SsaInst::UnOp {
         dst: 1,
         op: PrimOp::BytesNew,
+        kind: IntKind::Unresolved,
         arg: 0,
     }];
     let append = vec![SsaInst::BinOp {
         dst: 2,
         op: PrimOp::Append,
+        kind: IntKind::Unresolved,
         lhs: 0,
         rhs: 1,
     }];

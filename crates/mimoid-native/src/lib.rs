@@ -57,7 +57,7 @@ pub(crate) fn inst_defs_uses(
         | SsaInst::ConstTaggedInt { dst, .. } => (Some(*dst), Vec::new(), Vec::new(), false),
         SsaInst::HostOpaqueLit { dst, .. } => (Some(*dst), Vec::new(), Vec::new(), true),
         SsaInst::HostCall { dst, args, .. } => (Some(*dst), args.clone(), Vec::new(), true),
-        SsaInst::UnOp { dst, op, arg } => {
+        SsaInst::UnOp { dst, op, arg, .. } => {
             let is_call = matches!(
                 op,
                 PrimOp::CharToStr
@@ -151,7 +151,9 @@ pub(crate) fn inst_defs_uses(
         SsaInst::DropReuse { dst_token, src, .. } => {
             (Some(*dst_token), vec![*src], Vec::new(), true)
         }
-        SsaInst::BinOp { dst, op, lhs, rhs } => {
+        SsaInst::BinOp {
+            dst, op, lhs, rhs, ..
+        } => {
             let is_call = matches!(
                 op,
                 PrimOp::Append

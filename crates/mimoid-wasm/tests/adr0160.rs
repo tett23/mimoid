@@ -1,5 +1,5 @@
 use mimoid_ir::builtins::ValType;
-use mimoid_ir::mcore::{PrimOp, Purity};
+use mimoid_ir::mcore::{IntKind, PrimOp, Purity};
 use mimoid_ir::mssa::{ConcurrencyMode, SsaBlock, SsaFunc, SsaInst, SsaProgram, SsaTerm};
 use mimoid_ir::{AbiManifest, CompileOptions, EmitKind, MeteringMode, TailCallMode, TrapMode};
 use mimoid_wasm::wasm::emit_wasm_with_options;
@@ -197,6 +197,7 @@ fn yield_add1_pair(prefix: &str) -> (SsaFunc, SsaFunc) {
                 SsaInst::BinOp {
                     dst: 3,
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     lhs: 1,
                     rhs: 2,
                 },
@@ -256,6 +257,7 @@ fn adr0160_i1_chunk_boundary_168_169_and_depth_20000() {
                     SsaInst::BinOp {
                         dst: 5,
                         op: PrimOp::Gt,
+                        kind: IntKind::Unresolved,
                         lhs: 2,
                         rhs: 4,
                     },
@@ -282,6 +284,7 @@ fn adr0160_i1_chunk_boundary_168_169_and_depth_20000() {
                     SsaInst::BinOp {
                         dst: 8,
                         op: PrimOp::Sub,
+                        kind: IntKind::Unresolved,
                         lhs: 2,
                         rhs: 7,
                     },
@@ -323,6 +326,7 @@ fn adr0160_i1_chunk_boundary_168_169_and_depth_20000() {
                     SsaInst::BinOp {
                         dst: 5,
                         op: PrimOp::Gt,
+                        kind: IntKind::Unresolved,
                         lhs: 2,
                         rhs: 4,
                     },
@@ -355,6 +359,7 @@ fn adr0160_i1_chunk_boundary_168_169_and_depth_20000() {
                     SsaInst::BinOp {
                         dst: 9,
                         op: PrimOp::Sub,
+                        kind: IntKind::Unresolved,
                         lhs: 2,
                         rhs: 8,
                     },
@@ -464,18 +469,21 @@ fn adr0160_i2_i5_memoized_reforce_and_zero_heap_in_use() {
                 SsaInst::UnOp {
                     dst: 3,
                     op: PrimOp::RefGet,
+                    kind: IntKind::Unresolved,
                     arg: 2,
                 },
                 SsaInst::ConstInt { dst: 4, val: 1 },
                 SsaInst::BinOp {
                     dst: 5,
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     lhs: 3,
                     rhs: 4,
                 },
                 SsaInst::BinOp {
                     dst: 6,
                     op: PrimOp::RefSet,
+                    kind: IntKind::Unresolved,
                     lhs: 2,
                     rhs: 5,
                 },
@@ -484,6 +492,7 @@ fn adr0160_i2_i5_memoized_reforce_and_zero_heap_in_use() {
                 SsaInst::BinOp {
                     dst: 8,
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     lhs: 7,
                     rhs: 4,
                 },
@@ -506,6 +515,7 @@ fn adr0160_i2_i5_memoized_reforce_and_zero_heap_in_use() {
                     SsaInst::UnOp {
                         dst: 1,
                         op: PrimOp::RefNew,
+                        kind: IntKind::Unresolved,
                         arg: 0,
                     },
                     SsaInst::BoxInt { dst: 2, src: 0 },
@@ -525,6 +535,7 @@ fn adr0160_i2_i5_memoized_reforce_and_zero_heap_in_use() {
                     SsaInst::BinOp {
                         dst: 9,
                         op: PrimOp::Gt,
+                        kind: IntKind::Unresolved,
                         lhs: 5,
                         rhs: 8,
                     },
@@ -553,6 +564,7 @@ fn adr0160_i2_i5_memoized_reforce_and_zero_heap_in_use() {
                     SsaInst::BinOp {
                         dst: 12,
                         op: PrimOp::Eq,
+                        kind: IntKind::Unresolved,
                         lhs: 5,
                         rhs: 11,
                     },
@@ -578,6 +590,7 @@ fn adr0160_i2_i5_memoized_reforce_and_zero_heap_in_use() {
                     SsaInst::UnOp {
                         dst: 21,
                         op: PrimOp::RefGet,
+                        kind: IntKind::Unresolved,
                         arg: 1,
                     },
                     SsaInst::Drop { src: 6 },
@@ -591,6 +604,7 @@ fn adr0160_i2_i5_memoized_reforce_and_zero_heap_in_use() {
                     SsaInst::BinOp {
                         dst: 23,
                         op: PrimOp::Mul,
+                        kind: IntKind::Unresolved,
                         lhs: 17,
                         rhs: 22,
                     },
@@ -598,18 +612,21 @@ fn adr0160_i2_i5_memoized_reforce_and_zero_heap_in_use() {
                     SsaInst::BinOp {
                         dst: 25,
                         op: PrimOp::Mul,
+                        kind: IntKind::Unresolved,
                         lhs: 20,
                         rhs: 24,
                     },
                     SsaInst::BinOp {
                         dst: 26,
                         op: PrimOp::Add,
+                        kind: IntKind::Unresolved,
                         lhs: 23,
                         rhs: 25,
                     },
                     SsaInst::BinOp {
                         dst: 27,
                         op: PrimOp::Add,
+                        kind: IntKind::Unresolved,
                         lhs: 26,
                         rhs: 21,
                     },
@@ -639,6 +656,7 @@ fn adr0160_i2_i5_memoized_reforce_and_zero_heap_in_use() {
                     SsaInst::BinOp {
                         dst: 15,
                         op: PrimOp::Sub,
+                        kind: IntKind::Unresolved,
                         lhs: 5,
                         rhs: 14,
                     },
@@ -697,6 +715,7 @@ fn adr0160_i3_error_unwind_and_reforce_after_caught_exception() {
                     SsaInst::UnOp {
                         dst: 2,
                         op: PrimOp::RefGet,
+                        kind: IntKind::Unresolved,
                         arg: 1,
                     },
                 ],
@@ -743,6 +762,7 @@ fn adr0160_i3_error_unwind_and_reforce_after_caught_exception() {
                     SsaInst::UnOp {
                         dst: 1,
                         op: PrimOp::RefNew,
+                        kind: IntKind::Unresolved,
                         arg: 0,
                     },
                     SsaInst::Dup { src: 1 },
@@ -767,6 +787,7 @@ fn adr0160_i3_error_unwind_and_reforce_after_caught_exception() {
                     SsaInst::BinOp {
                         dst: 7,
                         op: PrimOp::Gt,
+                        kind: IntKind::Unresolved,
                         lhs: 4,
                         rhs: 6,
                     },
@@ -793,6 +814,7 @@ fn adr0160_i3_error_unwind_and_reforce_after_caught_exception() {
                     SsaInst::BinOp {
                         dst: 10,
                         op: PrimOp::Sub,
+                        kind: IntKind::Unresolved,
                         lhs: 4,
                         rhs: 9,
                     },
@@ -820,6 +842,7 @@ fn adr0160_i3_error_unwind_and_reforce_after_caught_exception() {
                     SsaInst::BinOp {
                         dst: 16,
                         op: PrimOp::RefSet,
+                        kind: IntKind::Unresolved,
                         lhs: 1,
                         rhs: 15,
                     },
@@ -834,12 +857,14 @@ fn adr0160_i3_error_unwind_and_reforce_after_caught_exception() {
                     SsaInst::BinOp {
                         dst: 19,
                         op: PrimOp::Mul,
+                        kind: IntKind::Unresolved,
                         lhs: 14,
                         rhs: 18,
                     },
                     SsaInst::BinOp {
                         dst: 20,
                         op: PrimOp::Add,
+                        kind: IntKind::Unresolved,
                         lhs: 19,
                         rhs: 17,
                     },
@@ -910,6 +935,7 @@ fn adr0160_i4_cyclic_yield_chain_reports_cyclic_thunk() {
                     SsaInst::BinOp {
                         dst: 6,
                         op: PrimOp::Gt,
+                        kind: IntKind::Unresolved,
                         lhs: 3,
                         rhs: 5,
                     },
@@ -936,6 +962,7 @@ fn adr0160_i4_cyclic_yield_chain_reports_cyclic_thunk() {
                     SsaInst::BinOp {
                         dst: 9,
                         op: PrimOp::Sub,
+                        kind: IntKind::Unresolved,
                         lhs: 3,
                         rhs: 8,
                     },
@@ -1014,6 +1041,7 @@ fn adr0160_i6_reentrant_force_preserves_outer_cont_stack() {
                 SsaInst::BinOp {
                     dst: 4,
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     lhs: 2,
                     rhs: 3,
                 },
@@ -1047,6 +1075,7 @@ fn adr0160_i6_reentrant_force_preserves_outer_cont_stack() {
                     SsaInst::BinOp {
                         dst: 5,
                         op: PrimOp::Gt,
+                        kind: IntKind::Unresolved,
                         lhs: 2,
                         rhs: 4,
                     },
@@ -1073,6 +1102,7 @@ fn adr0160_i6_reentrant_force_preserves_outer_cont_stack() {
                     SsaInst::BinOp {
                         dst: 8,
                         op: PrimOp::Sub,
+                        kind: IntKind::Unresolved,
                         lhs: 2,
                         rhs: 7,
                     },
@@ -1107,6 +1137,7 @@ fn adr0160_i6_reentrant_force_preserves_outer_cont_stack() {
                     SsaInst::BinOp {
                         dst: 14,
                         op: PrimOp::Gt,
+                        kind: IntKind::Unresolved,
                         lhs: 11,
                         rhs: 13,
                     },
@@ -1133,6 +1164,7 @@ fn adr0160_i6_reentrant_force_preserves_outer_cont_stack() {
                     SsaInst::BinOp {
                         dst: 17,
                         op: PrimOp::Sub,
+                        kind: IntKind::Unresolved,
                         lhs: 11,
                         rhs: 16,
                     },
@@ -1196,6 +1228,7 @@ fn adr0160_i7_mt_mode_uses_fallback_thunk_path() {
                     SsaInst::BinOp {
                         dst: 5,
                         op: PrimOp::Gt,
+                        kind: IntKind::Unresolved,
                         lhs: 2,
                         rhs: 4,
                     },
@@ -1222,6 +1255,7 @@ fn adr0160_i7_mt_mode_uses_fallback_thunk_path() {
                     SsaInst::BinOp {
                         dst: 8,
                         op: PrimOp::Sub,
+                        kind: IntKind::Unresolved,
                         lhs: 2,
                         rhs: 7,
                     },

@@ -1,6 +1,6 @@
 use mimoid_ir::builtins::{CtorInfo, ValType};
 use mimoid_ir::mcore::{
-    CoreAlt, CoreExpr, CoreFunc, CoreProgram, OptimizationStats, PrimOp, Purity,
+    CoreAlt, CoreExpr, CoreFunc, CoreProgram, IntKind, OptimizationStats, PrimOp, Purity,
 };
 use mimoid_ir::mssa::{
     ClosedCtorFieldKind, HlirFunc, HlirInst, HlirProgram, HlirTypeAnalysis, LlirFunc, LlirInst,
@@ -181,6 +181,7 @@ fn adr0149_i1_hlir_llir_boundary_and_phase_order() {
                         bindings: vec![a, b],
                         body: CoreExpr::Prim {
                             op: PrimOp::Add,
+                            kind: IntKind::Unresolved,
                             args: vec![CoreExpr::Var(a), CoreExpr::Var(b)],
                         },
                     }],
@@ -360,6 +361,7 @@ fn adr0149_i3_rc_scalar_skipped_counts_non_rc_and_reduces_unknown() {
                 CoreExpr::Case {
                     scrutinee: Box::new(CoreExpr::Prim {
                         op: PrimOp::Le,
+                        kind: IntKind::Unresolved,
                         args: vec![CoreExpr::Var(n), CoreExpr::IntLit(0)],
                     }),
                     alts: vec![CoreAlt {
@@ -373,10 +375,12 @@ fn adr0149_i3_rc_scalar_skipped_counts_non_rc_and_reduces_unknown() {
                         args: vec![
                             CoreExpr::Prim {
                                 op: PrimOp::Sub,
+                                kind: IntKind::Unresolved,
                                 args: vec![CoreExpr::Var(n), CoreExpr::IntLit(1)],
                             },
                             CoreExpr::Prim {
                                 op: PrimOp::Add,
+                                kind: IntKind::Unresolved,
                                 args: vec![CoreExpr::Var(acc), CoreExpr::Var(n)],
                             },
                         ],

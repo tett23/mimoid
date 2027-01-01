@@ -2,7 +2,7 @@
 use mimoid::compile_ast_json;
 use mimoid::frontend_ir::{
     FrontendAlt, FrontendCoreModule, FrontendCtor, FrontendExpr, FrontendFunc, FrontendValType,
-    MCORE_IR_SCHEMA_VERSION_V2, PrimOp,
+    IntKind, MCORE_IR_SCHEMA_VERSION_V2, PrimOp,
 };
 use mimoid::{
     AbiManifest, CompileOptions, EmitKind, TargetTriple, compile_frontend_core,
@@ -138,6 +138,7 @@ fn adr0029_i1_used_makecon_and_case_ctors_remain_in_abi_manifest() {
                         bindings: vec!["l".to_owned(), "r".to_owned()],
                         body: FrontendExpr::Prim {
                             op: PrimOp::Add,
+                            kind: IntKind::Unresolved,
                             args: vec![
                                 FrontendExpr::Var("l".to_owned()),
                                 FrontendExpr::Var("r".to_owned()),
@@ -260,6 +261,7 @@ fn adr0029_i2_unused_emet_builtin_ctors_pruned_from_abi_and_shrinks_wasm() {
             inline_hint: Default::default(),
             body: FrontendExpr::Prim {
                 op: PrimOp::Add,
+                kind: IntKind::Unresolved,
                 args: vec![FrontendExpr::Var("x".to_owned()), FrontendExpr::IntLit(1)],
             },
         }],
@@ -389,17 +391,20 @@ fn adr0029_i3_internal_tramp_ctors_excluded_and_mabi_roundtrips() {
             body: FrontendExpr::If {
                 cond: Box::new(FrontendExpr::Prim {
                     op: PrimOp::Le,
+                    kind: IntKind::Unresolved,
                     args: vec![FrontendExpr::Var("n".to_owned()), FrontendExpr::IntLit(0)],
                 }),
                 then_br: Box::new(FrontendExpr::IntLit(0)),
                 else_br: Box::new(FrontendExpr::Prim {
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     args: vec![
                         FrontendExpr::App {
                             func: "non_tail_sum".to_owned(),
                             args: vec![
                                 FrontendExpr::Prim {
                                     op: PrimOp::Sub,
+                                    kind: IntKind::Unresolved,
                                     args: vec![
                                         FrontendExpr::Var("n".to_owned()),
                                         FrontendExpr::IntLit(1),
@@ -412,6 +417,7 @@ fn adr0029_i3_internal_tramp_ctors_excluded_and_mabi_roundtrips() {
                         },
                         FrontendExpr::Prim {
                             op: PrimOp::Add,
+                            kind: IntKind::Unresolved,
                             args: vec![
                                 FrontendExpr::Var("a".to_owned()),
                                 FrontendExpr::Var("b".to_owned()),
