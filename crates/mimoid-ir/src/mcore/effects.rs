@@ -15,6 +15,7 @@ pub(super) struct EvidenceSlot {
 }
 
 pub(super) struct EffectProgramInfo {
+    effect_thunks: Option<EffectThunks>,
     fn_syms: SymTable,
     eff_ops: Vec<BTreeSet<String>>,
     tr_op_arities: BTreeMap<String, usize>,
@@ -181,7 +182,11 @@ pub(super) fn lower_algebraic_effects(
             fresh,
         );
     }
-    let info = analyze_with_uniform_closures(program, fresh);
+    let effect_thunks = lower_effect_thunks(program, fresh);
+    let info = EffectProgramInfo {
+        effect_thunks,
+        ..analyze_with_uniform_closures(program, fresh)
+    };
     let max_args = max_closure_args(program);
     if !info.bounce_funcs.is_empty() {
         let syms = &mut program.syms;
@@ -261,6 +266,7 @@ pub(super) fn lower_algebraic_effects(
             &mut program.syms,
             &mut program.ctors,
             info.keyed_layout,
+            info.effect_thunks.is_some(),
         );
         for f in &lifted {
             top_fns.insert(f.name.clone());
@@ -271,6 +277,7 @@ pub(super) fn lower_algebraic_effects(
             if info.is_bounce(&func.name) {
                 func.ret_type = ValType::HeapPtr;
                 let mut bctx = BounceCtx {
+                    effect_thunks: info.effect_thunks.is_some(),
                     syms,
                     bounce_funcs: &mut bounce_returning_funcs,
                     handle_dispatch_funcs: &handle_dispatch_funcs,
@@ -1489,6 +1496,7 @@ pub(super) fn analyze_program_effects(
         .collect();
 
     EffectProgramInfo {
+        effect_thunks: None,
         fn_syms,
         eff_ops,
         tr_op_arities,
@@ -3042,7 +3050,7 @@ pub(super) struct EvidenceEnv {
     active_ops: BTreeMap<SymId, usize>,
 }
 
-fn insert_internal_ctor(
+pub(super) fn insert_internal_ctor(
     syms: &mut SymTable,
     ctors: &mut SymIdMap<CtorInfo>,
     name: &str,
@@ -6178,7 +6186,11 @@ pub(super) fn ensure_eff_runtime_helpers(
     syms: &mut SymTable,
     ctors: &mut SymIdMap<CtorInfo>,
     keyed_layout: bool,
+    effect_thunks: bool,
 ) {
+    if effect_thunks {
+        add_suspend_helpers(lifted, syms, ctors, keyed_layout);
+    }
     insert_internal_ctor(
         syms,
         ctors,
@@ -6195,27 +6207,13 @@ pub(super) fn ensure_eff_runtime_helpers(
         &["deep", "shallow"],
         &[ValType::Unknown, ValType::Unknown],
     );
-    insert_internal_ctor(
-        syms,
-        ctors,
-        "__EffYield",
-        TAG_EFF_YIELD,
-        if keyed_layout {
-            &["op_id", "key", "args", "cont"]
-        } else {
-            &["op_id", "args", "cont"]
-        },
-        if keyed_layout {
-            &[
-                ValType::Scalar,
-                ValType::Unknown,
-                ValType::Unknown,
-                ValType::HeapPtr,
-            ]
-        } else {
-            &[ValType::Scalar, ValType::Unknown, ValType::HeapPtr]
-        },
-    );
+    let (names, types): (Vec<&str>, Vec<ValType>) = [("op_id", ValType::Scalar)]
+        .into_iter()
+        .chain(keyed_layout.then_some(("key", ValType::Unknown)))
+        .chain([("args", ValType::Unknown), ("cont", ValType::HeapPtr)])
+        .chain(effect_thunks.then_some(("busy", ValType::HeapPtr)))
+        .unzip();
+    insert_internal_ctor(syms, ctors, "__EffYield", TAG_EFF_YIELD, &names, &types);
 
     let eff_done = syms.intern("__EffDone");
     let eff_yield = syms.intern("__EffYield");
@@ -6281,6 +6279,7 @@ pub(super) fn ensure_eff_runtime_helpers(
         let eff_key = syms.intern("__eff_key");
         let eff_args = syms.intern("__eff_args");
         let eff_kin = syms.intern("__eff_kin");
+        let eff_busy = effect_thunks.then(|| syms.intern("__eff_busy"));
         let bind_body = CoreExpr::Case {
             scrutinee: Box::new(CoreExpr::Var(eff_b)),
             alts: vec![
@@ -6301,7 +6300,10 @@ pub(super) fn ensure_eff_runtime_helpers(
                         vec![eff_op, eff_key, eff_args, eff_kin]
                     } else {
                         vec![eff_op, eff_args, eff_kin]
-                    },
+                    }
+                    .into_iter()
+                    .chain(eff_busy)
+                    .collect(),
                     body: CoreExpr::MakeCon {
                         tag: TAG_EFF_YIELD,
                         ctor_name: eff_yield,
@@ -6315,6 +6317,7 @@ pub(super) fn ensure_eff_runtime_helpers(
                                 func: eff_compose,
                                 captures: vec![CoreExpr::Var(eff_kin), CoreExpr::Var(eff_k)],
                             });
+                            fields.extend(eff_busy.map(CoreExpr::Var));
                             fields
                         },
                     },
@@ -6675,6 +6678,7 @@ pub(super) fn expr_needs_bounce(
 }
 
 pub(super) struct BounceCtx<'a> {
+    effect_thunks: bool,
     syms: &'a mut SymTable,
     bounce_funcs: &'a mut BTreeSet<String>,
     handle_dispatch_funcs: &'a BTreeSet<String>,
@@ -6720,6 +6724,14 @@ pub(super) fn bounce_transform_expr(
                 }
             } else {
                 let lhs = bounce_transform_expr(*value, ctx, fresh, lifted);
+                let lhs = match cell_of_value(name, ctx.syms) {
+                    Some(cell) => CoreExpr::App {
+                        func: ctx.syms.intern("__et_settle"),
+                        args: vec![lhs, CoreExpr::Var(cell)],
+                        is_tail: false,
+                    },
+                    None => lhs,
+                };
                 bind_bounce(lhs, name, *body, ctx, fresh, lifted)
             }
         }
@@ -6729,7 +6741,12 @@ pub(super) fn bounce_transform_expr(
                 .map(|b| CoreRecBinding {
                     name: b.name,
                     cycle_mode: b.cycle_mode,
-                    value: bounce_transform_expr(b.value, ctx, fresh, lifted),
+                    // A binding is a value or a thunk without an effect (ADR 0472).
+                    value: if ctx.effect_thunks {
+                        b.value
+                    } else {
+                        bounce_transform_expr(b.value, ctx, fresh, lifted)
+                    },
                 })
                 .collect(),
             body: Box::new(bounce_transform_expr(*body, ctx, fresh, lifted)),
@@ -6933,6 +6950,7 @@ pub(super) fn bounce_transform_expr(
                         func: ctx.syms.intern("__eff_id"),
                         captures: Vec::new(),
                     });
+                    fields.extend(ctx.effect_thunks.then(|| no_tokens(ctx.syms)));
                     fields
                 },
             }
@@ -7179,6 +7197,9 @@ pub(super) fn bounce_transform_expr(
             let argv = ctx.syms.intern_owned(format!("__eff_targs_{id}"));
             let kinv_name = format!("__eff_tkin_{id}");
             let kinv = ctx.syms.intern(&kinv_name);
+            let busyv = ctx
+                .effect_thunks
+                .then(|| ctx.syms.intern_owned(format!("__eff_tbusy_{id}")));
             let rvv_name = format!("__eff_trv_{id}");
             let rvv = ctx.syms.intern(&rvv_name);
 
@@ -7205,7 +7226,10 @@ pub(super) fn bounce_transform_expr(
                             vec![opv, keyv, argv, kinv]
                         } else {
                             vec![opv, argv, kinv]
-                        },
+                        }
+                        .into_iter()
+                        .chain(busyv)
+                        .collect(),
                         body: CoreExpr::MakeCon {
                             tag: TAG_EFF_YIELD,
                             ctor_name: ctx.syms.intern("__EffYield"),
@@ -7219,6 +7243,7 @@ pub(super) fn bounce_transform_expr(
                                     func: cont_sym,
                                     captures: cont_caps,
                                 });
+                                fields.extend(busyv.map(CoreExpr::Var));
                                 fields
                             },
                         },
@@ -7485,6 +7510,7 @@ pub(super) fn lower_handle_on_bounce(
 
     let body_bounce = {
         let mut bctx = BounceCtx {
+            effect_thunks: info.effect_thunks.is_some(),
             syms,
             bounce_funcs: bounce_returning_funcs,
             handle_dispatch_funcs,
@@ -7515,10 +7541,14 @@ pub(super) fn lower_handle_on_bounce(
     let eff_done = syms.intern("__EffDone");
     let eff_yield = syms.intern("__EffYield");
     let eff_args = syms.intern("__EffArgs");
+    let busy_var = info
+        .effect_thunks
+        .map(|_| syms.intern_owned(format!("__eff_hbusy_{id}")));
 
     let done_raw = wrap_ret(CoreExpr::Var(done_var), ret);
     let done_branch = if returns_bounce {
         let mut bctx = BounceCtx {
+            effect_thunks: info.effect_thunks.is_some(),
             syms,
             bounce_funcs: bounce_returning_funcs,
             handle_dispatch_funcs,
@@ -7604,6 +7634,7 @@ pub(super) fn lower_handle_on_bounce(
                         .clone()
                         .expect("bounce forwarding captures the dispatcher"),
                 );
+                fields.extend(busy_var.map(CoreExpr::Var));
                 fields
             },
         }
@@ -7615,8 +7646,25 @@ pub(super) fn lower_handle_on_bounce(
         let Some(&target_op_id) = info.op_ids.get(syms.resolve(h.op)) else {
             continue;
         };
+        let clause = match (busy_var, info.effect_thunks) {
+            (Some(busy), Some(EffectThunks { catches })) => {
+                let mut release = Release {
+                    busy,
+                    catches,
+                    b: Build { syms, fresh },
+                };
+                if h.kind == HandlerKind::CaptureCont {
+                    // The resumption can outlive the clause.
+                    let all = release.call();
+                    release.b.seq(all, h.body.clone())
+                } else {
+                    release.clause(h.body.clone())
+                }
+            }
+            _ => h.body.clone(),
+        };
         let mut h_body = replace_resume_with_handle(
-            h.body.clone(),
+            clause,
             handle_fn_sym,
             &cap_exprs,
             k_var,
@@ -7625,6 +7673,7 @@ pub(super) fn lower_handle_on_bounce(
         );
         if returns_bounce {
             let mut bctx = BounceCtx {
+                effect_thunks: info.effect_thunks.is_some(),
                 syms,
                 bounce_funcs: bounce_returning_funcs,
                 handle_dispatch_funcs,
@@ -7635,6 +7684,13 @@ pub(super) fn lower_handle_on_bounce(
                 keyed_layout: info.keyed_layout,
             };
             h_body = bounce_transform_expr(h_body, &mut bctx, fresh, lifted);
+            if let Some(busy) = busy_var {
+                h_body = CoreExpr::App {
+                    func: syms.intern("__et_finish"),
+                    args: vec![h_body, CoreExpr::Var(busy)],
+                    is_tail: true,
+                };
+            }
         }
 
         let mut params = h.params.as_slice();
@@ -7738,7 +7794,10 @@ pub(super) fn lower_handle_on_bounce(
                     vec![op_var, key_var, args_var, k_var]
                 } else {
                     vec![op_var, args_var, k_var]
-                },
+                }
+                .into_iter()
+                .chain(busy_var)
+                .collect(),
                 body: yield_branch,
             },
         ],
@@ -7937,7 +7996,7 @@ fn contains_handle(expr: &CoreExpr) -> bool {
 ///
 /// The passes below move clause bodies under the binders of the handled body, so a free
 /// variable of a clause must not share its name with one of them.
-fn uniquify_binders(
+pub(super) fn uniquify_binders(
     expr: CoreExpr,
     seen: &mut BTreeSet<SymId>,
     syms: &mut SymTable,
