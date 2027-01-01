@@ -139,3 +139,45 @@ let () =
         "32\n10\n",
     );
 }
+
+#[test]
+fn printexc_to_string_formats_predef_and_user_exceptions_with_printers() {
+    assert_output(
+        r#"
+exception Unit_err
+exception Code_err of int
+exception Msg_err of string
+exception Flag_err of bool
+exception Pair_err of int * string
+
+module Nested = struct
+  exception Boom of int
+end
+
+let () =
+  Printexc.register_printer (function
+    | Code_err 42 -> Some "custom(42)"
+    | _ -> None);
+  List.iter
+    (fun e -> print_endline (Printexc.to_string e))
+    [
+      Unit_err;
+      Code_err 7;
+      Code_err 42;
+      Msg_err "hi";
+      Flag_err true;
+      Pair_err (3, "x");
+      Nested.Boom 9;
+      Failure "boom";
+      Invalid_argument "bad";
+      Not_found;
+      Out_of_memory;
+      Stack_overflow;
+      Assert_failure ("a.ml", 3, 4);
+      Match_failure ("b.ml", 5, 2);
+      Undefined_recursive_module ("c.ml", 1, 0);
+    ]
+"#,
+        "Main.Unit_err\nMain.Code_err(7)\ncustom(42)\nMain.Msg_err(\"hi\")\nMain.Flag_err(1)\nMain.Pair_err(3, \"x\")\nMain.Nested.Boom(9)\nFailure(\"boom\")\nInvalid_argument(\"bad\")\nNot_found\nOut of memory\nStack overflow\nFile \"a.ml\", line 3, characters 4-10: Assertion failed\nFile \"b.ml\", line 5, characters 2-7: Pattern matching failed\nFile \"c.ml\", line 1, characters 0-6: Undefined recursive module\n",
+    );
+}
