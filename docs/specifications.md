@@ -1733,7 +1733,7 @@ CLI と、`compile_program`、`compile_program_to_output`、`compile_program_wit
 
 GHC と違う所は次のとおりである。
 
-- スレッドを作らないプログラムには、ほかのスレッドから例外が届かない。`mask` の類は、`getMaskingState` が返す状態だけを変える。
+- スレッドを作らないプログラムには、ほかのスレッドから例外が届かないので、`mask` の類は、渡された動作をそのまま実行する。`getMaskingState` は、いつも `Unmasked` を返す。スレッドを作るプログラムでは、[ADR 0250](adr/0250-stop-haskell-computation-at-safepoints.md) の決まりに従う。
 - `UserInterrupt` を捕まえないと、終了コードは `130` ではなく `1` になる。
 - `show` した `TypeRep` に、種の引数が出ない。`Proxy Int` は、GHC では `Proxy * Int` である。引数の足りない `->` も `->` と書く。
 - `Data.Typeable` の `eqT` は無い。型の等しさの値を作るのに `GADTs` が要るからである。
@@ -3263,7 +3263,7 @@ mimoid のコードを動かし、ヒープに触れるのは、「順番」を�
 区間の中では、順番も非同期の例外も渡らない。
 区間では、利用者の値を評価せず、待つ操作を呼ばない。引数の参照は、区間に入る前に評価する。
 例外で抜けるときも、区間の深さは元に戻る。
-スレッドを作らないプログラムでは、下ろしが `prim'holdTurn` を、渡された動作そのものに置き換える（`languages/haskell/src/lower.rs` の `run_without_other_threads`）。
+スレッドを作らないプログラムでは、下ろしが `prim'holdTurn` を、渡された動作そのものに置き換える（`languages/haskell/src/lower.rs` の `run_without_holding_turn`）。
 
 標準のライブラリのうち、共有する値を読んでから書く関数は、次のとおりである。
 
@@ -3304,8 +3304,12 @@ mimoid のコードを動かし、ヒープに触れるのは、「順番」を�
 | `atomically` | 取引の始めから、書き終えるか、並びから外れるまで | 呼ばれたときの値 |
 | `timeout`、`withCreateProcess`、`callProcess`、`callCommand`、`readProcess` の類、`System.Directory` の `withCurrentDirectory` | `bracket` か `bracketOnError` の上に書く | 同じ |
 
-`withFile`、`withBinaryFile`、`forkFinally`、`atomically` は、`GHC.Internal.Exception` の `prim'shield` でマスクし、`prim'unshield` で戻す。
-スレッドを作らないプログラムでは、`run_without_other_threads` がこの二つも、渡された動作そのものに置き換える。
+この表の関数と `mask` の類は、安全点を置くプログラムだけで変わる。
+標準のライブラリは、マスクしない関数 `f` と、マスクする関数 `f'masked` を持つ（`mask` の類と、`MVar` の待ちを含む）。
+プログラムがスレッドを作る関数か `throwTo` に届くときだけ、下ろしが `f` を `f'masked` に置き換える（`languages/haskell/src/lower.rs` の `put_in_place`）。
+`f'masked` の中の `f` は、マスクしない関数を指す。
+ほかのプログラムでは、`f'masked` を下ろさないので、成果物は変わらない。
+`forkFinally` は、いつもスレッドを作るので、一つだけである。
 
 非同期の例外を投げるとき、`MASK` が `0` なら `1` にする。
 `mask` の類の中から例外が出るときも、`MASK` を下げない。

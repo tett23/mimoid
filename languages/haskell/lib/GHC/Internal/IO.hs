@@ -345,19 +345,24 @@ openBinaryFile path mode = do
   return h
 
 -- `bracket` of `Control.Exception`, which needs this module.
-closing :: IO Handle -> (Handle -> IO r) -> IO r
-closing opened act = prim'shield $ \prev -> do
-  h <- opened
-  r <- prim'unshield prev (act h) `catch` \e -> hClose h >> throwIO (e :: SomeException)
+closing :: Handle -> (Handle -> IO r) -> IO r
+closing h act = do
+  r <- act h `catch` \e -> hClose h >> throwIO (e :: SomeException)
   hClose h
   return r
 
 withFile :: FilePath -> IOMode -> (Handle -> IO r) -> IO r
-withFile path mode = closing (open "withFile" path mode)
+withFile path mode act = open "withFile" path mode >>= \h -> closing h act
 
 withBinaryFile :: FilePath -> IOMode -> (Handle -> IO r) -> IO r
 withBinaryFile path mode act =
-  closing (open "withBinaryFile" path mode) (\h -> hSetBinaryMode h True >> act h)
+  open "withBinaryFile" path mode >>= \h -> closing h (\h' -> hSetBinaryMode h' True >> act h')
+
+withFile'masked, withBinaryFile'masked :: FilePath -> IOMode -> (Handle -> IO r) -> IO r
+withFile'masked path mode act =
+  prim'maskWith 1 (\prev -> withFile path mode (\h -> prim'restoreMask prev (act h)))
+withBinaryFile'masked path mode act =
+  prim'maskWith 1 (\prev -> withBinaryFile path mode (\h -> prim'restoreMask prev (act h)))
 
 hClose :: Handle -> IO ()
 hClose h = do

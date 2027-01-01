@@ -163,3 +163,21 @@ fn adr0250_i1_one_thread_does_not_hold_the_turn() {
         assert_eq!(!matches!(hold.body, FrontendExpr::Var(_)), holds);
     }
 }
+
+/// Without a second thread, the functions that mask are those without a mask (I1).
+#[test]
+fn adr0250_i1_one_thread_does_not_mask() {
+    for (fork, masks) in [("", false), ("  _ <- forkIO (return ())\n", true)] {
+        let source = format!(
+            "module Main where\nimport Control.Concurrent\n\nmain :: IO ()\nmain = do\n{fork}  \
+             newMVar 'a' >>= \\m -> modifyMVar_ m return\n"
+        );
+        let mods = compile_program(&[(Path::new("Main.hs"), &source)]).expect("compile Haskell");
+        let module = link_frontend_modules(&mods).expect("link");
+        let replaced = module
+            .funcs
+            .iter()
+            .any(|f| f.name.contains("modifyMVar") && f.name.ends_with("_plain"));
+        assert_eq!(replaced, masks);
+    }
+}

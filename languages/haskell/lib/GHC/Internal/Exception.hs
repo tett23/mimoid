@@ -45,8 +45,6 @@ module GHC.Internal.Exception
   , prim'holdTurn
   , prim'maskWith
   , prim'restoreMask
-  , prim'shield
-  , prim'unshield
   , BlockedIndefinitelyOnSTM (..)
   , Prim'Str
   , unpackStr
@@ -432,6 +430,11 @@ prim'holdTurn !io = do
   _ <- prim'threadHoldDelta (0 - 1)
   return r
 
+-- A program where another thread can throw an exception to this one has `f'masked` in the place of
+-- `f`, for each `f` of the library with such a partner (ADR 0250). Inside `f'masked`, `f` is the
+-- function without a mask. The compiler makes this change, so a program without threads stays as
+-- it is. Both take the same number of arguments to the left of `=`.
+
 -- Runs `io` with at least `level` as the state of the mask. Gives `io` the state from before. An
 -- exception leaves the state as it is, and `catch` sets it back. Or another one could come before
 -- the handler.
@@ -452,14 +455,6 @@ prim'restoreMask prev io = do
   r <- prim'catch io (\se -> prim'threadSetMask cur >> prim'throwIO se)
   _ <- prim'threadSetMask cur
   return r
-
--- `mask` for the functions of the library that show no state of the mask to their caller. In a
--- program without a second thread, `prim'shield io` is `io 0`, and `prim'unshield prev io` is `io`.
-prim'shield :: (Int -> IO a) -> IO a
-prim'shield io = prim'maskWith 1 io
-
-prim'unshield :: Int -> IO a -> IO a
-prim'unshield prev io = prim'restoreMask prev io
 
 throw :: Exception e => e -> a
 throw e = prim'throw (toException e)
