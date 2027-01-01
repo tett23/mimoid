@@ -22,3 +22,9 @@ CI の `budget-check` は最初の表だけを読むので、次の表は測ら�
 
 `bin/exact-int-insns` を引数なしで動かすと、1024 語と 2048 語の計算の命令数も出る。
 2048 語の値は、1024 語の値に比べて、積で 3.3 倍以下、商と 10 進の表示で 3.7 倍以下とする（[ADR 0185 A4](adr/0185-remove-the-4096-bit-limit-of-exact-integers.md)）。
+
+証明の検査の予算は、計測のコマンドを [ADR 0471](adr/0471-check-lean-proofs-about-mcore-at-compile-time.md) の段階 1 で作るまで測らない。
+
+| 名前 | 指標と単位 | 比較 | 値 | 計測のコマンド | ADR |
+| --- | --- | --- | --- | --- | --- |
+| 証明の控えがそろったビルド | 届く関数が 1,000 個、定理が 100 個の入力で、`--proofs` が増やすビルド時間（秒、CI の Linux） | <= | 0.2 | なし | [ADR 0471 A5](adr/0471-check-lean-proofs-about-mcore-at-compile-time.md) |

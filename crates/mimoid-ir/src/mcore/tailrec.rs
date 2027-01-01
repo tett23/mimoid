@@ -121,7 +121,8 @@ pub(super) fn mark_tail_positions_expr(expr: &mut CoreExpr, in_tail: bool) {
         | CoreExpr::BigIntLit { .. }
         | CoreExpr::FloatLit(_)
         | CoreExpr::UnitLit
-        | CoreExpr::Erased => {}
+        | CoreExpr::Erased
+        | CoreExpr::MakeEffectWitness { .. } => {}
     }
 }
 
@@ -588,7 +589,8 @@ pub(super) fn collect_referenced_funcs(expr: &CoreExpr, out: &mut BTreeSet<SymId
         | CoreExpr::BigIntLit { .. }
         | CoreExpr::FloatLit(_)
         | CoreExpr::UnitLit
-        | CoreExpr::Erased => {}
+        | CoreExpr::Erased
+        | CoreExpr::MakeEffectWitness { .. } => {}
     }
 }
 

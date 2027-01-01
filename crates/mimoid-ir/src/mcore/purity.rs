@@ -144,6 +144,7 @@ pub(super) fn infer_expr_purity_with_funcs(expr: &CoreExpr, ctx: PurityEnv<'_>) 
         | CoreExpr::FloatLit(_)
         | CoreExpr::UnitLit
         | CoreExpr::Erased
+        | CoreExpr::MakeEffectWitness { .. }
         | CoreExpr::Closure { .. } => Purity::TotalPure,
         CoreExpr::Prim { op, args } => {
             let mut p = if matches!(

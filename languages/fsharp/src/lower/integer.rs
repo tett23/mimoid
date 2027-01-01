@@ -100,7 +100,7 @@ pub(super) fn is_unsigned_64(ty: &Ty) -> bool {
 impl LowerCtx {
     /// Whether the types of the expressions are not inferred here, as in the embedded library.
     pub(super) fn is_untyped(&self) -> bool {
-        self.is_stdlib_unit || self.env.inference.tables.get(self.input_index).is_none()
+        self.is_stdlib_unit || self.active_table().is_none()
     }
 
     /// Whether the type that chooses an operation on `operands` is not known (ADR 0303, 5).
@@ -470,7 +470,7 @@ impl LowerCtx {
     }
 
     /// The functions that read a decimal number and that divide two exact integers.
-    fn number_reader(&mut self) -> String {
+    pub(super) fn number_reader(&mut self) -> String {
         self.runtime("read_number", |ctx, name| {
             let pair = (TAG_TUPLE2, "_Tuple2");
             let functions = read_number::functions(&mut ctx.fresh, name, pair);

@@ -92,3 +92,67 @@ fun main()
 "#;
     assert_prints(&[("main.kk", main)], "ok\n");
 }
+
+#[test]
+fn adr0074_i4_exported_function_type_expands_transitive_aliases() {
+    let model = "module alias-model\n\npub alias disposer<e> = () -> <exn|e> ()\n";
+    let facade = r#"module alias-wrap
+
+import alias-model
+
+pub alias stopper<e> = alias-model/disposer<e>
+
+pub fun make-stop() : stopper<<>>
+  fn() ()
+"#;
+    let main = r#"module alias-consumer
+
+import alias-wrap
+
+pub fun main()
+  val stop = make-stop()
+  stop()
+  println(42)
+"#;
+    assert_prints(
+        &[
+            ("pkg/alias-consumer.kk", main),
+            ("pkg/alias-wrap.kk", facade),
+            ("pkg/alias-model.kk", model),
+        ],
+        "42\n",
+    );
+}
+
+#[test]
+fn adr0074_i4_exported_alias_uses_the_defining_import_when_the_caller_shadows_it() {
+    let model = "module alias-model\n\npub alias disposer<a> = () -> a\n";
+    let facade = r#"module alias-wrap
+
+import selected = alias-model
+
+pub alias stopper<a> = selected/disposer<a>
+
+pub fun make-stop() : stopper<int>
+  fn() 42
+"#;
+    let shadow = "module alias-shadow\n\npub alias disposer<a> = a\n";
+    let main = r#"module alias-consumer
+
+import pkg/alias-wrap
+import selected = alias-shadow
+
+pub fun main()
+  val stop = make-stop()
+  println(stop())
+"#;
+    assert_prints(
+        &[
+            ("caller/alias-consumer.kk", main),
+            ("pkg/alias-wrap.kk", facade),
+            ("pkg/alias-model.kk", model),
+            ("caller/alias-shadow.kk", shadow),
+        ],
+        "42\n",
+    );
+}

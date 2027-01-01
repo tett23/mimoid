@@ -118,8 +118,7 @@ impl LowerCtx {
             Some(last) => (place_of(atomic).0, place_of(last).1),
             None => place_of(core),
         };
-        let tables = &self.env.inference.tables;
-        let ty = tables.get(self.input_index).and_then(|t| t.get(place));
+        let ty = self.active_table().and_then(|t| t.get(place));
         let ty = ty.cloned().unwrap_or(Ty::Undetermined);
         let f = self
             .choose_function(module, &name, &ty)

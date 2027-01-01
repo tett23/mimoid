@@ -11,6 +11,25 @@ fn check(src: &str, expected: &str) {
 }
 
 #[test]
+fn nonrecursive_function_right_hand_sides_see_outer_bindings() {
+    check(
+        r#"
+let read data =
+  let data i = Array.unsafe_get data i in
+  data 1
+
+let read_both data =
+  let data i = Array.unsafe_get data i
+  and sibling () = Array.unsafe_get data 1 in
+  data 0 + sibling ()
+
+let () = print_int (read [|0; 42|]); print_int (read_both [|20; 22|])
+"#,
+        "4242",
+    );
+}
+
+#[test]
 fn a_call_of_a_later_function_passes_its_captures() {
     check(
         "let f c =\n\

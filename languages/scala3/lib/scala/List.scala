@@ -82,6 +82,12 @@ package scala.collection.immutable {
     case h :: t => listAppend(f(h), listFlatMap(t, f))
   }
 
+  private def listMkStringAcc[A](xs: List[A], sep: String, acc: String): String = xs match {
+    case Nil => acc
+    case h :: Nil => acc + h
+    case h :: t => listMkStringAcc(t, sep, acc + h + sep)
+  }
+
   object List {
     def empty[A]: List[A] = Nil
     def fill[A](n: Int)(elem: => A): List[A] =
@@ -118,6 +124,7 @@ package scala.collection.immutable {
     def filter(p: A => Boolean): List[A] = listFilter(xs, p)
     def foldLeft[B](z: B)(op: (B, A) => B): B = listFoldLeft(xs, z, op)
     def appended(elem: A): List[A] = listAppend(xs, elem :: Nil)
+    def :+(elem: A): List[A] = listAppend(xs, elem :: Nil)
     def concat(ys: List[A]): List[A] = listAppend(xs, ys)
     def exists(p: A => Boolean): Boolean = listExists(xs, p)
     def forall(p: A => Boolean): Boolean = listForall(xs, p)
@@ -126,5 +133,6 @@ package scala.collection.immutable {
     def apply(n: Int): A = listApply(xs, n, n)
     def take(n: Int): List[A] = listTake(xs, n)
     def drop(n: Int): List[A] = listDrop(xs, n)
+    def mkString(sep: String): String = listMkStringAcc(xs, sep, "")
   }
 }

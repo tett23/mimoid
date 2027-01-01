@@ -7,10 +7,14 @@
 module GHC.Internal.Conc
   ( ThreadId
   , forkIO
+  , forkIOWithUnmask
   , forkFinally
   , myThreadId
+  , throwTo
+  , killThread
   , yield
   , threadDelay
+  , prim'holdTurn
   , MVar
   , newMVar
   , newEmptyMVar
@@ -36,6 +40,7 @@ prim'threadPark :: IO Int
 prim'threadUnpark :: Int -> IO Int
 prim'threadYield :: IO Int
 prim'threadDelay :: Int -> IO Int
+prim'threadThrowTo :: Int -> SomeException -> IO Int
 prim'sameIORef :: IORef a -> IORef a -> Bool
 prim'strPack :: String -> Prim'Str
 prim'strAppend :: Prim'Str -> Prim'Str -> Prim'Str
@@ -66,8 +71,37 @@ instance Exception BlockedIndefinitelyOnMVar
 
 forkIO :: IO () -> IO ThreadId
 forkIO action = do
-  n <- prim'threadFork (runThread action)
+  parentMask <- prim'threadGetMask
+  n <- prim'threadFork (prim'threadSetMask parentMask >> runThread action)
   if n < 0 then ioError (ioErrFromCode "forkIO" Nothing n) else return (Prim'ThreadId n)
+
+forkIOWithUnmask :: ((forall a. IO a -> IO a) -> IO ()) -> IO ThreadId
+forkIOWithUnmask io = do
+  parentMask <- prim'threadGetMask
+  n <- prim'threadFork (prim'threadSetMask parentMask >> runThread (io unmask))
+  if n < 0 then ioError (ioErrFromCode "forkIOWithUnmask" Nothing n) else return (Prim'ThreadId n)
+  where
+    unmask :: forall a. IO a -> IO a
+    unmask act = do
+      cur <- prim'threadGetMask
+      _ <- prim'threadSetMask 0
+      _ <- prim'threadRaisePending 0
+      r <- prim'catch act (\se -> prim'threadSetMask cur >> prim'throwIO se)
+      _ <- prim'threadSetMask cur
+      return r
+
+throwTo :: Exception e => ThreadId -> e -> IO ()
+throwTo (Prim'ThreadId n) e = do
+  me <- prim'threadSelf
+  let se = toException e
+  if n == me
+    then prim'throwIO se
+    else do
+      rc <- prim'threadThrowTo n se
+      if rc == (0 - 4) then prim'threadRaisePending 1 >> return () else return ()
+
+killThread :: ThreadId -> IO ()
+killThread tid = throwTo tid ThreadKilled
 
 -- An exception ends only its thread, with a message unless it is one of the two that tell a
 -- thread to end.
@@ -75,8 +109,10 @@ runThread :: IO () -> IO ()
 runThread action = action `catch` \e -> case fromException e of
   Just BlockedIndefinitelyOnMVar -> return ()
   Nothing -> case fromException e of
-    Just ThreadKilled -> return ()
-    _ -> report e
+    Just BlockedIndefinitelyOnSTM -> return ()
+    Nothing -> case fromException e of
+      Just ThreadKilled -> return ()
+      _ -> report e
 
 -- The message of `uncaughtException` in `GHC.Internal.Exception`, but for an exit code too. It is
 -- written again here, so that a program without threads stays as it is.
@@ -106,7 +142,9 @@ yield = prim'threadYield >> return ()
 threadDelay :: Int -> IO ()
 threadDelay us = do
   rc <- prim'threadDelay us
-  if rc < 0 then ioError (ioErrFromCode "threadDelay" Nothing rc) else return ()
+  if rc == (0 - 4)
+    then prim'threadRaisePending 1 >> return ()
+    else if rc < 0 then ioError (ioErrFromCode "threadDelay" Nothing rc) else return ()
 
 -- MVar -----------------------------------------------------------------------------------
 
@@ -180,6 +218,7 @@ await ready leave = go 0
     go rc = ready >>= \result -> case result of
       Just x -> return x
       Nothing
+        | rc == (0 - 4) -> leave >> prim'threadRaisePending 1 >> go 0
         | rc < 0 -> leave >> throwIO BlockedIndefinitelyOnMVar
         | otherwise -> prim'threadPark >>= go
 

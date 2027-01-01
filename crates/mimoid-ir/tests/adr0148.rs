@@ -52,7 +52,8 @@ fn expr_nodes(expr: &CoreExpr) -> usize {
         | CoreExpr::BigIntLit { .. }
         | CoreExpr::FloatLit(_)
         | CoreExpr::UnitLit
-        | CoreExpr::Erased => 1,
+        | CoreExpr::Erased
+        | CoreExpr::MakeEffectWitness { .. } => 1,
         CoreExpr::Force(e) | CoreExpr::Resume(e) | CoreExpr::Assume { body: e, .. } => {
             1 + expr_nodes(e)
         }
@@ -663,6 +664,7 @@ fn adr0148_i4_unforce_var_respects_lexical_shadowing() {
         body: Box::new(CoreExpr::Handle {
             body: Box::new(CoreExpr::Force(Box::new(CoreExpr::Var(syms.intern("x"))))),
             handlers: vec![CoreHandler {
+                effect_match: None,
                 op: syms.intern("Op"),
                 params: vec![syms.intern("x")],
                 kind: HandlerKind::TailResumptive,

@@ -64,23 +64,44 @@ fn adr0317_i1_ranges_of_unknown_types_have_the_elements_of_dotnet() {
         &[],
         include_str!("adr0317_unknown_ranges.txt"),
     );
-    // The order of `uint64`, the sums of `float32` and a large `bigint` are not those of the values
-    // that look the same.
-    for (first, second) in [
-        ("f 1UL 2UL |> List.length", "f -1 1 |> List.length"),
-        ("f 1 2 |> List.length", "f 1.5f 2.5f |> List.length"),
+    // Distinct call sites of `let inline f a b = [a .. b]` are monomorphized (ADR 0470),
+    // so `uint64`/`int` and `int`/`float32` each keep their own type.
+    for (first, second, expected) in [
         (
-            "f 1I 2I |> List.length",
-            "f 100000000000000000000I 100000000000000000001I |> List.length",
+            "f 1UL 2UL |> List.length",
+            "f -1 1 |> List.length",
+            "2\n3\n",
+        ),
+        (
+            "f 1 2 |> List.length",
+            "f 1.5f 2.5f |> List.length",
+            "2\n2\n",
         ),
     ] {
         let statements = format!("printfn \"%d\" ({first})\nprintfn \"%d\" ({second})");
-        let modules = compile(&program("let inline f a b = [a .. b]", &statements), &[]);
-        assert_e2e_stops_after(
-            &modules.expect("compile F#"),
-            "2\nMain.fs:2:21: cannot determine the type for `..`\n",
+        assert_prints(
+            &program("let inline f a b = [a .. b]", &statements),
+            &[],
+            expected,
         );
     }
+    let bigint_range = program(
+        "let inline f a b = [a .. b]",
+        "printfn \"%d\" (f 1I 2I |> List.length)",
+    );
+    assert_eq!(
+        compile(&bigint_range, &[]).unwrap_err(),
+        "Main.fs:2:21: unsupported operator `..` for the type `bigint`"
+    );
+    let poly = program(
+        "let inline f a b = [a .. b]\nlet callPoly a b = f a b",
+        "printfn \"%d\" (f 1UL 2UL |> List.length)\nprintfn \"%d\" (callPoly -1 1 |> List.length)",
+    );
+    let modules = compile(&poly, &[]);
+    assert_e2e_stops_after(
+        &modules.expect("compile F#"),
+        "2\nMain.fs:2:21: cannot determine the type for `..`\n",
+    );
 }
 
 #[test]

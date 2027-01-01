@@ -41,9 +41,8 @@ const ARITHMETIC: [&str; 8] = ["+", "-", "*", "/", "div", "mod", "negate", "abs"
 const COMPARISONS: [&str; 6] = ["==", "/=", "<", "<=", ">", ">="];
 
 /// The built-in names that have a lowering and no type here.
-const UNTYPED: [&str; 23] = [
+const UNTYPED: [&str; 22] = [
     "insert",
-    "primIO",
     "unsafePerformIO",
     "fromPrim",
     "void",
@@ -75,6 +74,26 @@ pub(super) struct BranchRefinement {
     pub extra_bindings: BTreeMap<String, Ty>,
 }
 
+/// A resolved runtime value argument for a parent implementation's value context (ADR 0449).
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum ValueArg {
+    /// Pass the enclosing implementation's value context parameter directly.
+    Direct(usize),
+    /// Apply a single visible `%hint` function (with its dictionaries) to one direct parameter.
+    HintCall {
+        sym: String,
+        dicts: Vec<Dict>,
+        arg: usize,
+    },
+}
+
+/// A resolved parent dictionary together with its value context arguments (ADR 0449).
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct SuperDict {
+    pub dict: Dict,
+    pub value_args: Vec<ValueArg>,
+}
+
 /// What the lowering does at a node, keyed by the node's start offset.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Decision {
@@ -90,6 +109,10 @@ pub(super) enum Decision {
     Sequence,
     /// A function with constraints: the dictionaries it takes first.
     Dicts(Vec<Dict>),
+    /// Parent dictionaries of an implementation, with resolved value contexts (ADR 0449).
+    Supers(Vec<SuperDict>),
+    /// A verified subset term admitted for an expression-position `%runElab` (ADR 0440).
+    ElabTerm(super::elab_evidence::ElabTerm),
     /// A record update of the record type `record`.
     Update { record: String },
     /// A list literal of another type than `List`: the symbols and tags of its `Nil` and `::`.
@@ -155,6 +178,8 @@ pub(super) struct Decisions {
     primitive: BTreeSet<usize>,
     /// The names whose operand is a `List`, by their start.
     lists: BTreeSet<usize>,
+    /// The names whose result (or element type) is a `List`, by their start.
+    result_lists: BTreeSet<usize>,
     /// The names that are a method although a `namespace` of the file has a function of the same
     /// name, by their start.
     methods: BTreeSet<usize>,
@@ -168,6 +193,8 @@ pub(super) struct Decisions {
     data_nats: BTreeSet<usize>,
     /// The values of `_` and `%search`, by the start of the atom.
     holes: BTreeMap<usize, HoleValue>,
+    /// Indices of `%runElab` evidence manifest entries consumed during checking (ADR 0440).
+    consumed_elab: BTreeSet<usize>,
 }
 
 impl Decisions {
@@ -216,6 +243,11 @@ impl Decisions {
     /// Whether the operand of the function named at `n` is a `List`.
     pub(super) fn is_list(&self, n: &CstNode) -> bool {
         self.lists.contains(&key(n))
+    }
+
+    /// Whether the result (or element type) of the function named at `n` is a `List`.
+    pub(super) fn is_result_list(&self, n: &CstNode) -> bool {
+        self.result_lists.contains(&key(n))
     }
 
     pub(super) fn expr(&self, n: &CstNode) -> Option<Prim> {
@@ -337,6 +369,7 @@ enum Pending {
         pos: (usize, usize),
         constraints: Vec<Constraint>,
         using_names: Vec<String>,
+        value_contexts: Vec<(usize, Ty)>,
     },
 }
 
@@ -411,6 +444,12 @@ struct Tc {
     gadt_refined: bool,
     is_stdlib: bool,
     lazy: LazyState,
+    /// Lexical binding positions (CST start offsets) of visible locals (ADR 0440 I2).
+    local_ids: BTreeMap<String, usize>,
+    /// Names of erased (quantity-0) local bindings in scope (ADR 0440 I2).
+    erased_locals: BTreeSet<String>,
+    /// Indices of `%runElab` evidence entries consumed in this check unit (ADR 0440).
+    consumed_elab: BTreeSet<usize>,
 }
 
 impl Tc {
@@ -444,6 +483,9 @@ impl Tc {
             gadt_refined: false,
             is_stdlib,
             lazy: LazyState::default(),
+            local_ids: BTreeMap::new(),
+            erased_locals: BTreeSet::new(),
+            consumed_elab: BTreeSet::new(),
         }
     }
 
@@ -476,6 +518,9 @@ impl Tc {
             gadt_refined: false,
             is_stdlib: self.is_stdlib,
             lazy: LazyState::default(),
+            local_ids: BTreeMap::new(),
+            erased_locals: BTreeSet::new(),
+            consumed_elab: BTreeSet::new(),
         }
     }
 
@@ -670,16 +715,17 @@ impl Tc {
 
     fn unify_pos(&mut self, at: (usize, usize), expected: &Ty, actual: &Ty) -> Result<(), String> {
         self.link_conses();
-        let e_norm = normalize_ty(&self.t, &self.s.apply(expected));
-        let a_norm = normalize_ty(&self.t, &self.s.apply(actual));
+        let mut norm = NormState::new();
+        let e_norm = normalize_ty_with(&self.t, &self.s.apply(expected), &mut norm);
+        let a_norm = normalize_ty_with(&self.t, &self.s.apply(actual), &mut norm);
         self.note_unknown(&e_norm, &a_norm);
         if unify(&mut self.s, &e_norm, &a_norm).is_ok() {
             self.link_conses();
             return Ok(());
         }
-        let e = normalize_ty(&self.t, &self.s.apply(&e_norm));
-        let a = normalize_ty(&self.t, &self.s.apply(&a_norm));
-        if same_shape_ignoring_qual(&e, &a) || e.to_string() == a.to_string() {
+        let e = normalize_ty_with(&self.t, &self.s.apply(&e_norm), &mut norm);
+        let a = normalize_ty_with(&self.t, &self.s.apply(&a_norm), &mut norm);
+        if same_shape_ignoring_qual(&self.t, &e, &a) || e.to_string() == a.to_string() {
             return Ok(());
         }
         if is_eq_compatible(&e, &a) {
@@ -693,7 +739,8 @@ impl Tc {
         }
         if self.is_stdlib
             && (is_stdlib_overloaded_pair(&e, &a)
-                || (same_head_con(&e, &a) && (has_var(&e) || has_var(&a))))
+                || (same_head_con(&e, &a)
+                    && (has_var(&e) || has_var(&a) || has_cons_con(&e) || has_cons_con(&a))))
         {
             return Ok(());
         }
@@ -820,7 +867,8 @@ impl Tc {
     /// Split a function type for one explicit argument: `(dom, cod)`. A dependent binder
     /// is replaced by `Undetermined` in the codomain.
     fn split_arrow(&mut self, ty: &Ty) -> (Ty, Ty) {
-        let ty = self.skip_implicits(ty.clone());
+        let ty = normalize_ty(&self.t, &self.s.apply(ty));
+        let ty = self.skip_implicits(ty);
         match ty {
             Ty::Pi { name, dom, cod, .. } => {
                 let cod = match name {
@@ -1130,7 +1178,10 @@ impl LowerCtx {
                 }
                 let sym = qualified_symbol(ns, &head);
                 let fty = t.fn_types.get(&sym).cloned();
-                let is_type_def = t.type_defs.contains_key(&(ns.clone(), head.clone()));
+                let is_type_def = t.type_defs.contains_key(&(ns.clone(), head.clone()))
+                    || t.type_list_defs
+                        .get(&(ns.clone(), head.clone()))
+                        .is_some_and(|d| d.body_ty.is_some());
                 if !is_type_def {
                     let givens = fty
                         .as_ref()
@@ -1163,6 +1214,9 @@ impl LowerCtx {
             idx += 1;
         }
         self.cur_ns = self.module_path.clone();
+        if let Some(ctx) = &self.elab_evidence {
+            ctx.verify_all_consumed(&decisions.consumed_elab)?;
+        }
         Ok(decisions)
     }
 
@@ -1191,6 +1245,16 @@ impl LowerCtx {
             .cloned()
             .zip(inst.head.clone())
             .collect();
+        let impl_vcs = t.impl_value_contexts.get(&sym).cloned().unwrap_or_default();
+        let vc_env_types: Vec<(usize, Ty)> = impl_vcs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, vc)| {
+                let ty = normalize_ty(&t, &vc.ty.subst_vars(&binds));
+                (!matches!(ty, Ty::Undetermined | Ty::Meta(_)) && ty != Ty::Con("Type".to_owned()))
+                    .then_some((i, ty))
+            })
+            .collect();
         // The parent dictionaries.
         let mut tc = Tc::new(
             t.clone(),
@@ -1210,8 +1274,15 @@ impl LowerCtx {
                 })
                 .collect(),
             using_names: h.using_names.clone(),
+            value_contexts: vc_env_types,
         });
         self.tc_finish(&mut tc, decisions)?;
+        let mut method_env = Env::new();
+        for vc in &impl_vcs {
+            if let Some(name) = &vc.name {
+                method_env.insert(name.clone(), Local::Mono(vc.ty.subst_vars(&binds)));
+            }
+        }
         for (m, clauses) in impl_defs(h.body, &self.fixities) {
             let Some((_, mty)) = info.iface.methods.iter().find(|(n, _)| *n == m) else {
                 return Err(format!(
@@ -1226,7 +1297,7 @@ impl LowerCtx {
             );
             let ty = mty.subst_vars(&binds);
             for c in &clauses {
-                self.tc_clause(&mut tc, c, Some(ty.clone()), None, &Env::new())?;
+                self.tc_clause(&mut tc, c, Some(ty.clone()), None, &method_env)?;
             }
             self.tc_finish(&mut tc, decisions)?;
         }
@@ -1550,8 +1621,10 @@ impl LowerCtx {
                         // The lowering reports the `do` that has no decision.
                         Err(_) if is_do => {}
                         Err(e)
-                            if matches!(name.as_str(), "map" | "pure" | "<*>" | ">>=")
-                                && !super::is_stdlib_module(&self.module_path)
+                            if matches!(
+                                name.as_str(),
+                                "map" | "pure" | "<*>" | ">>=" | "<$>" | "$>" | "<$"
+                            ) && !super::is_stdlib_module(&self.module_path)
                                 && last_name(&tc.s.apply(&c.args[0]))
                                     .is_some_and(|m| !matches!(m, "IO" | "Elab" | "Grammar")) =>
                         {
@@ -1561,7 +1634,16 @@ impl LowerCtx {
                             if tc.t.builtin_ifaces.contains(&iface)
                                 && (matches!(
                                     name.as_str(),
-                                    "show" | "print" | "printLn" | "map" | "pure" | "<*>" | ">>="
+                                    "show"
+                                        | "print"
+                                        | "printLn"
+                                        | "map"
+                                        | "pure"
+                                        | "<*>"
+                                        | ">>="
+                                        | "<$>"
+                                        | "$>"
+                                        | "<$"
                                 ) || COMPARISONS.contains(&name.as_str())
                                     || ARITHMETIC.contains(&name.as_str())) => {}
                         Err(e) => {
@@ -1611,6 +1693,7 @@ impl LowerCtx {
                     pos,
                     constraints,
                     using_names,
+                    value_contexts,
                 } => {
                     let mut ds = Vec::new();
                     let mut ok = true;
@@ -1635,10 +1718,36 @@ impl LowerCtx {
                                 }
                             }
                         };
-                        ds.push(d);
+                        let value_args = match self.resolve_super_value_args(
+                            tc,
+                            &interfaces,
+                            &d,
+                            c,
+                            &value_contexts,
+                            pos,
+                        ) {
+                            Ok(args) => args,
+                            Err(e) => {
+                                if super::is_stdlib_module(&self.module_path) {
+                                    ok = false;
+                                    break;
+                                }
+                                return Err(e);
+                            }
+                        };
+                        ds.push(SuperDict {
+                            dict: d,
+                            value_args,
+                        });
                     }
                     if ok {
-                        decisions.insert(key, Decision::Dicts(ds));
+                        let has_vc = ds.iter().any(|s| !s.value_args.is_empty());
+                        let decision = if has_vc {
+                            Decision::Supers(ds)
+                        } else {
+                            Decision::Dicts(ds.into_iter().map(|s| s.dict).collect())
+                        };
+                        decisions.insert(key, decision);
                     }
                 }
                 Pending::Field { .. }
@@ -1647,6 +1756,9 @@ impl LowerCtx {
                 | Pending::Part { .. } => {}
             }
         }
+        decisions
+            .consumed_elab
+            .extend(std::mem::take(&mut tc.consumed_elab));
         tc.record_steps(decisions);
         for (at, ty) in std::mem::take(&mut tc.exprs) {
             if let Some(p) = tc.prim(&ty) {
@@ -1668,6 +1780,10 @@ impl LowerCtx {
             let operand = normalize_ty(&tc.t, &tc.s.apply(&l));
             if matches!(operand.spine().0, Ty::Con(c) if c == "List") {
                 decisions.lists.insert(at);
+            }
+            let result = normalize_ty(&tc.t, &tc.s.apply(&r));
+            if matches!(result.spine().0, Ty::Con(c) if c == "List") {
+                decisions.result_lists.insert(at);
             }
             let words = [l, r].map(|ty| {
                 let ty = tc.s.apply(&ty);
@@ -1825,9 +1941,14 @@ impl LowerCtx {
         };
         // An action runs where it is written, so only a method that takes it at once may have
         // the `Monad` of `IO`: a function would run its argument before the call, and once.
+        let method_name = if matches!(name, "<$>" | "$>" | "<$") {
+            "map"
+        } else {
+            name
+        };
         let direct = interfaces
             .get(&c.iface)
-            .is_some_and(|i| i.methods.iter().any(|(m, _)| m == name));
+            .is_some_and(|i| i.methods.iter().any(|(m, _)| m == method_name));
         if r.as_ref().is_ok_and(|d| passes_io(d, direct)) {
             let iface = c.iface.rsplit('.').next().unwrap_or(&c.iface);
             return Err(format!(
@@ -1850,6 +1971,108 @@ impl LowerCtx {
                 format!("{line}:{col}: no implementation named `{n}`")
             }
         })
+    }
+
+    /// Resolve non-interface value contexts required by a parent implementation (ADR 0449).
+    /// Direct runtime value matches take priority over `%hint` lookup (I2); `%hint` lookup
+    /// requires a unique visible function with exactly one explicit runtime argument (I1, I3, I4).
+    fn resolve_super_value_args(
+        &self,
+        tc: &Tc,
+        interfaces: &BTreeMap<String, mimoid_lang_common::types::Interface>,
+        dict: &Dict,
+        constraint: &Constraint,
+        vc_env: &[(usize, Ty)],
+        pos: (usize, usize),
+    ) -> Result<Vec<ValueArg>, String> {
+        let Dict::Instance { symbol, .. } = dict else {
+            return Ok(Vec::new());
+        };
+        let Some(vcs) = tc.t.impl_value_contexts.get(symbol) else {
+            return Ok(Vec::new());
+        };
+        let Some(parent_inst) = tc.t.instances.iter().find(|i| i.symbol == *symbol) else {
+            return Ok(Vec::new());
+        };
+        let mut parent_binds = BTreeMap::new();
+        for (pat, arg) in parent_inst.head.iter().zip(&constraint.args) {
+            let p_norm = normalize_ty(&tc.t, pat);
+            let a_norm = normalize_ty(&tc.t, &tc.s.apply(arg));
+            match_type_pattern(&p_norm, &a_norm, &mut parent_binds);
+        }
+        let mut out = Vec::with_capacity(vcs.len());
+        for vc in vcs {
+            let need = normalize_ty(&tc.t, &tc.s.apply(&vc.ty.subst_vars(&parent_binds)));
+            // (a) Direct runtime value match first (ADR 0449 I2).
+            let direct_hits: Vec<usize> = vc_env
+                .iter()
+                .filter_map(|(idx, vty)| {
+                    let vn = normalize_ty(&tc.t, vty);
+                    (vn == need || same_shape_ignoring_qual(&tc.t, &vn, &need)).then_some(*idx)
+                })
+                .collect();
+            if let [idx] = direct_hits.as_slice() {
+                out.push(ValueArg::Direct(*idx));
+                continue;
+            }
+            if direct_hits.len() > 1 {
+                return Err(format!(
+                    "{}:{}: ambiguous value context `{need}` for parent `{}`",
+                    pos.0, pos.1, constraint.iface
+                ));
+            }
+            // (b) Single visible `%hint` function with exactly one explicit runtime argument.
+            let mut candidates = Vec::new();
+            for hsym in &tc.t.hints {
+                let Some(fty) = tc.t.fn_types.get(hsym) else {
+                    continue;
+                };
+                let mut trial = tc.clone();
+                let (inst_ty, constraints) = trial.instantiate(fty);
+                let Some((arg_ty, ret_ty)) = single_runtime_arg_fn(&inst_ty) else {
+                    continue;
+                };
+                let ret_norm = normalize_ty(&trial.t, &trial.s.apply(&ret_ty));
+                if unify(&mut trial.s, &ret_norm, &need).is_err() {
+                    continue;
+                }
+                let arg_norm = normalize_ty(&trial.t, &trial.s.apply(&arg_ty));
+                for (idx, vty) in vc_env {
+                    let mut vtrial = trial.clone();
+                    let vn = normalize_ty(&vtrial.t, vty);
+                    if unify(&mut vtrial.s, &arg_norm, &vn).is_err() {
+                        continue;
+                    }
+                    let dicts: Result<Vec<Dict>, String> = constraints
+                        .iter()
+                        .map(|hc| self.tc_resolve(&vtrial, interfaces, hc, None, pos, hsym, &[]))
+                        .collect();
+                    if let Ok(dicts) = dicts {
+                        candidates.push(ValueArg::HintCall {
+                            sym: hsym.clone(),
+                            dicts,
+                            arg: *idx,
+                        });
+                    }
+                }
+            }
+            match candidates.as_slice() {
+                [only] => out.push(only.clone()),
+                [] => {
+                    return Err(format!(
+                        "{}:{}: cannot determine value context `{need}` for parent `{}`",
+                        pos.0, pos.1, constraint.iface
+                    ));
+                }
+                _ => {
+                    return Err(format!(
+                        "{}:{}: ambiguous `%hint` candidates for value context `{need}` of parent `{}`",
+                        pos.0, pos.1, constraint.iface
+                    ));
+                }
+            }
+        }
+        Ok(out)
     }
 
     fn postfix_fn_candidates(&self, t: &Tables, field: &str) -> Vec<(String, FnType)> {
@@ -2120,7 +2343,7 @@ impl LowerCtx {
                         None => {
                             let (a, b) = (tc.fresh(), tc.fresh());
                             let pair = Ty::apps(Ty::con("Pair"), vec![a.clone(), b.clone()]);
-                            match unify(&mut tc.s, arg, &pair) {
+                            match unify(&mut tc.s, &found, &pair) {
                                 Ok(()) => (if *first { a } else { b }, Some("Pair")),
                                 Err(_) => (Ty::Undetermined, None),
                             }
@@ -2294,6 +2517,8 @@ impl LowerCtx {
         let prev_gadt = tc.gadt_refined;
         let prev_g = tc.givens.len();
         let prev_gv = tc.given_vars.len();
+        let prev_ids = tc.local_ids.clone();
+        let prev_erased = tc.erased_locals.clone();
         tc.gadt_refined = false;
         let mut env = outer_env.clone();
         if let Some(ref t) = ty {
@@ -2403,11 +2628,15 @@ impl LowerCtx {
             let res = self.tc_with(tc, clause, pats, (declared, dependent), (outer_env, &env));
             tc.truncate_pat_dicts(prev_g, prev_gv);
             tc.gadt_refined = prev_gadt;
+            tc.local_ids = prev_ids;
+            tc.erased_locals = prev_erased;
             return res;
         }
         if rhs.child_rule("TypeExpr").is_none() {
             tc.truncate_pat_dicts(prev_g, prev_gv);
             tc.gadt_refined = prev_gadt;
+            tc.local_ids = prev_ids;
+            tc.erased_locals = prev_erased;
             return Ok(());
         }
         if let Some(wb) = rhs.child_rule("WhereBlock")
@@ -2424,6 +2653,8 @@ impl LowerCtx {
         };
         tc.truncate_pat_dicts(prev_g, prev_gv);
         tc.gadt_refined = prev_gadt;
+        tc.local_ids = prev_ids;
+        tc.erased_locals = prev_erased;
         res
     }
 
@@ -2575,16 +2806,21 @@ impl LowerCtx {
         op: &str,
         expected: &Ty,
     ) -> (Ty, Ty) {
+        let norm_expected = normalize_ty(&tc.t, &tc.s.apply(expected));
+        self.choose_ctor_named(tc, op_node, op, &norm_expected);
         if let Some((sym, _)) = self.resolve_pat_ctor(op_node, op).ok().flatten()
             && let Some(cty) = tc.t.ctor_types.get(&sym).cloned()
         {
             let cty = tc.instantiate(&cty).0;
             let (d1, c1) = tc.split_arrow(&cty);
             let (d2, res) = tc.split_arrow(&c1);
-            if unify(&mut tc.s, expected, &res).is_err() {
+            if unify(&mut tc.s, &norm_expected, &res).is_err() {
                 tc.gadt_refined = true;
             }
-            return (d1, d2);
+            return (
+                normalize_ty(&tc.t, &tc.s.apply(&d1)),
+                normalize_ty(&tc.t, &tc.s.apply(&d2)),
+            );
         }
         match op {
             "::" => {
@@ -2767,17 +3003,26 @@ impl LowerCtx {
     /// same name.
     fn choose_ctor(&mut self, tc: &Tc, nm: &CstNode, expected: &Ty) {
         let raw = clean_idr_name(nm);
+        self.choose_ctor_named(tc, nm, &raw, expected);
+    }
+
+    fn choose_ctor_named(&mut self, tc: &Tc, nm: &CstNode, raw: &str, expected: &Ty) {
         let ty = normalize_ty(&tc.t, &tc.s.apply(expected));
-        let (Ty::Con(name), None) = (ty.spine().0, split_qualified(&raw)) else {
+        let (Ty::Con(name), None) = (ty.spine().0, split_qualified(raw)) else {
             return;
         };
-        let Some(chosen) = tc.t.data_defs.get(name).and_then(|d| {
-            let c = d.ctors.iter().find(|c| c.name == raw)?;
-            Some((c.sym.clone(), c.tag))
-        }) else {
+        let chosen = match (name.as_str(), raw) {
+            ("List", "::") => Some(("Cons".to_owned(), super::TAG_CONS)),
+            ("List", "Nil") => Some(("Nil".to_owned(), super::TAG_NIL)),
+            _ => tc.t.data_defs.get(name).and_then(|d| {
+                let c = d.ctors.iter().find(|c| c.name == raw)?;
+                Some((c.sym.clone(), c.tag))
+            }),
+        };
+        let Some(chosen) = chosen else {
             return;
         };
-        if !matches!(self.resolve_pat_ctor(nm, &raw), Ok(Some((sym, _))) if sym == chosen.0) {
+        if !matches!(self.resolve_pat_ctor(nm, raw), Ok(Some((sym, _))) if sym == chosen.0) {
             self.typed_ctors
                 .borrow_mut()
                 .insert(nm.span.start.offset, chosen);
@@ -2975,7 +3220,8 @@ impl LowerCtx {
                     doms.push(d);
                     cur = c;
                 }
-                if let Some(ref_ctx) = refine_gadt_branch(&mut tc.s, expected, &cur) {
+                let norm_expected = normalize_ty(&tc.t, &tc.s.apply(expected));
+                if let Some(ref_ctx) = refine_gadt_branch(&mut tc.s, &norm_expected, &cur) {
                     if !ref_ctx.subst.is_empty() {
                         tc.gadt_refined = true;
                     }
@@ -3035,7 +3281,9 @@ impl LowerCtx {
                                 return;
                             }
                             if let Some(cty) = self.pat_ctor_type(tc, node) {
-                                if let Some(ref_ctx) = refine_gadt_branch(&mut tc.s, expected, &cty)
+                                let norm_expected = normalize_ty(&tc.t, &tc.s.apply(expected));
+                                if let Some(ref_ctx) =
+                                    refine_gadt_branch(&mut tc.s, &norm_expected, &cty)
                                 {
                                     if !ref_ctx.subst.is_empty() {
                                         tc.gadt_refined = true;
@@ -3045,6 +3293,8 @@ impl LowerCtx {
                                 }
                             }
                         } else {
+                            tc.local_ids.insert(raw.clone(), nm.span.start.offset);
+                            tc.erased_locals.remove(&raw);
                             env.insert(raw, Local::Mono(expected.clone()));
                         }
                         return;
@@ -3075,7 +3325,8 @@ impl LowerCtx {
                         return self.tc_pat(tc, items[0], expected, env);
                     }
                     let tys: Vec<Ty> = items.iter().map(|_| tc.fresh()).collect();
-                    if unify(&mut tc.s, expected, &tuple_ty(tys.clone())).is_err() {
+                    let norm_expected = normalize_ty(&tc.t, &tc.s.apply(expected));
+                    if unify(&mut tc.s, &norm_expected, &tuple_ty(tys.clone())).is_err() {
                         tc.gadt_refined = true;
                     }
                     for (i, t) in items.iter().zip(tys) {
@@ -3095,6 +3346,23 @@ impl LowerCtx {
                     return;
                 }
                 if let Some(le) = node.child_rule("ListExpr") {
+                    let norm_exp = normalize_ty(&tc.t, &tc.s.apply(expected));
+                    if let Ty::Con(name) = &norm_exp
+                        && name != "List"
+                        && let Some(ctors) = self.nullary_list_ctors(tc, name)
+                    {
+                        tc.decided.push((
+                            key(node),
+                            Decision::ListOf {
+                                nil: ctors.nil,
+                                cons: ctors.cons,
+                            },
+                        ));
+                        for e in le.child_rules("Expr") {
+                            self.tc_pat(tc, e, &ctors.elem_ty, env);
+                        }
+                        return;
+                    }
                     let elem = tc.fresh();
                     let lst = tc.listy(elem.clone());
                     tc.list_lits.push((key(node), lst.clone()));
@@ -3191,7 +3459,7 @@ impl LowerCtx {
     /// of the type, as in Idris 2.
     fn decide_list_lits(&mut self, tc: &mut Tc) {
         for (key, ty) in std::mem::take(&mut tc.list_lits) {
-            let mut head = tc.s.apply(&ty);
+            let mut head = normalize_ty(&tc.t, &tc.s.apply(&ty));
             while let Ty::App(f, _) = head {
                 head = *f;
             }
@@ -3211,6 +3479,131 @@ impl LowerCtx {
             };
             tc.decided.push((key, decision));
         }
+    }
+
+    /// Constructors for a nullary user-defined type that declares `Nil` and `(::)` (so list
+    /// literals like `[]` and `[x]` can be checked against it without a `f a` container meta).
+    fn nullary_list_ctors(&self, tc: &mut Tc, name: &str) -> Option<NullaryListCtors> {
+        let data = tc.t.data_defs.get(name)?;
+        let nil = data
+            .ctors
+            .iter()
+            .find(|c| c.name == "Nil" && c.arg_tys.is_empty())
+            .map(|c| (c.sym.clone(), c.tag))?;
+        let cons_ctor = data
+            .ctors
+            .iter()
+            .find(|c| c.name == "::" && c.arg_tys.len() == 2)?;
+        let cons = (cons_ctor.sym.clone(), cons_ctor.tag);
+        let elem_ty = match tc.t.ctor_types.get(&cons.0).cloned() {
+            Some(f) => {
+                let (ty, _) = tc.instantiate(&f);
+                tc.split_arrow(&ty).0
+            }
+            None => Ty::Undetermined,
+        };
+        Some(NullaryListCtors { nil, cons, elem_ty })
+    }
+
+    fn tc_nullary_list(
+        &mut self,
+        tc: &mut Tc,
+        syntax: &CstNode,
+        list: &CstNode,
+        expected: &Ty,
+        env: &Env,
+    ) -> Result<bool, String> {
+        let norm_exp = normalize_ty(&tc.t, &tc.s.apply(expected));
+        let Ty::Con(name) = norm_exp else {
+            return Ok(false);
+        };
+        if name == "List" {
+            return Ok(false);
+        }
+        let Some(ctors) = self.nullary_list_ctors(tc, &name) else {
+            return Ok(false);
+        };
+        for entry in list.child_rules("Expr") {
+            let elem_ty = normalize_ty(&tc.t, &tc.s.apply(&ctors.elem_ty));
+            self.tc_check(tc, entry, &elem_ty, env)?;
+        }
+        tc.decided.push((
+            key(syntax),
+            Decision::ListOf {
+                nil: ctors.nil,
+                cons: ctors.cons,
+            },
+        ));
+        Ok(true)
+    }
+
+    /// Checks each cell against the index of the expected container at that position
+    /// (root ADR 0116, root ADR 0457).
+    fn tc_indexed_list(
+        &mut self,
+        tc: &mut Tc,
+        syntax: &CstNode,
+        list: &CstNode,
+        expected: &Ty,
+        env: &Env,
+    ) -> Result<bool, String> {
+        let expected = normalize_ty(&tc.t, &tc.s.apply(expected));
+        let (Ty::Con(head), indices) = expected.spine() else {
+            return Ok(false);
+        };
+        if !indices
+            .iter()
+            .any(|index| matches!(index.head_con(), Some("::" | "Nil")))
+        {
+            return Ok(false);
+        }
+        let Some((owner, _)) = head.rsplit_once('.') else {
+            return Ok(false);
+        };
+        let Some(data) = tc.t.data_defs.get(head) else {
+            return Ok(false);
+        };
+        let constructor = |name, arity| {
+            let ctor = data
+                .ctors
+                .iter()
+                .find(|ctor| ctor.name == name && ctor.arg_tys.len() == arity)?;
+            let signature = tc.t.ctor_types.get(&ctor.sym)?;
+            signature
+                .constraints
+                .is_empty()
+                .then(|| ((ctor.sym.clone(), ctor.tag), signature.clone()))
+        };
+        let (Some((nil, nil_ty)), Some((cons, cons_ty))) =
+            (constructor("Nil", 0), constructor("::", 2))
+        else {
+            return Ok(false);
+        };
+        let owner_mod = ModulePath::from_dotted(owner);
+        for (name, (symbol, _)) in [("Nil", &nil), ("::", &cons)] {
+            if !matches!(
+                self.module_ctor(&owner_mod, name),
+                Some((sym, _, _)) if sym == *symbol
+            ) {
+                return Ok(false);
+            }
+        }
+
+        let mut tail = expected;
+        for entry in list.child_rules("Expr") {
+            let (signature, _) = tc.instantiate(&cons_ty);
+            let (item, remaining_and_result) = tc.split_arrow(&signature);
+            let (remaining, result) = tc.split_arrow(&remaining_and_result);
+            tc.unify_at(entry, &tail, &result)?;
+            let item = normalize_ty(&tc.t, &tc.s.apply(&item));
+            self.tc_check(tc, entry, &item, env)?;
+            tail = remaining;
+        }
+        let (signature, _) = tc.instantiate(&nil_ty);
+        tc.unify_at(list, &tail, &signature)?;
+        tc.decided
+            .push((key(syntax), Decision::ListOf { nil, cons }));
+        Ok(true)
     }
 
     /// Instantiate a constructor type; `Nil`/`Cons` get a defaulting container.
@@ -3233,6 +3626,51 @@ impl LowerCtx {
 
     // ----- expressions -----
 
+    fn tc_type_tuple(
+        &mut self,
+        tc: &mut Tc,
+        node: &CstNode,
+        expected: &Ty,
+        env: &Env,
+    ) -> Result<bool, String> {
+        if tc.s.apply(expected) != Ty::con("Type") {
+            return Ok(false);
+        }
+        let core_node = core(node);
+        if core_node.child_rule("PostfixProj").is_some() {
+            return Ok(false);
+        }
+        let Some(sre) = core_node.child_rule("SimplerExpr") else {
+            return Ok(false);
+        };
+        let Some(be) = sre.child_rule("BracketedExpr") else {
+            return Ok(false);
+        };
+        if be.child_rule("DPairType").is_some()
+            || be.has_token("**")
+            || be.child_rule("IOperator").is_some()
+            || be.child_rule("Expr").is_some()
+        {
+            return Ok(false);
+        }
+        let mut items: Vec<&CstNode> = be.child_rules("TypeExpr");
+        if let Some(net) = be
+            .child_rule("Tuple")
+            .and_then(|t| t.child_rule("NonEmptyTuple"))
+            .or_else(|| be.child_rule("NonEmptyTuple"))
+        {
+            items.extend(net.child_rules("TypeExpr"));
+        }
+        if items.len() < 2 {
+            return Ok(false);
+        }
+        for item in items {
+            self.tc_check(tc, item, expected, env)?;
+        }
+        tc.exprs.push((extent(node), expected.clone()));
+        Ok(true)
+    }
+
     fn tc_check(
         &mut self,
         tc: &mut Tc,
@@ -3241,6 +3679,33 @@ impl LowerCtx {
         env: &Env,
     ) -> Result<(), String> {
         tc.want(node, expected);
+        if self.tc_type_tuple(tc, node, expected, env)? {
+            return Ok(());
+        }
+        if let Some(sre) = core(node).child_rule("SimplerExpr")
+            && let Some(list) = sre.child_rule("ListExpr")
+            && super::plain_list(sre).is_some()
+            && (self.tc_indexed_list(tc, sre, list, expected, env)?
+                || self.tc_nullary_list(tc, sre, list, expected, env)?)
+        {
+            tc.exprs.push((extent(node), expected.clone()));
+            return Ok(());
+        }
+        let inner = core(node);
+        if inner.kind == "OpExprBase"
+            && let Some(tree) = split_op_expr_base(inner, &self.fixities)
+            && matches!(&tree, OpTree::BinOp { op, .. } if op == "::")
+        {
+            if let Some(want) = tc.wanted(inner) {
+                tc.want_elements(&tree, &want);
+            }
+            let actual = self.tc_op_tree_expected(tc, &tree, Some(expected), env)?;
+            tc.exprs.push((extent(inner), actual.clone()));
+            if !std::ptr::eq(inner, node) {
+                tc.exprs.push((extent(node), actual.clone()));
+            }
+            return tc.check_ty_at(node, expected, &actual);
+        }
         let actual = self.tc_infer(tc, node, env)?;
         tc.check_ty_at(node, expected, &actual)
     }
@@ -3280,6 +3745,9 @@ impl LowerCtx {
                     self.tc_infer(tc, body, env)?;
                     return Ok(Ty::Undetermined);
                 }
+                if super::elab_evidence::is_run_elab_expr(node) {
+                    return self.tc_run_elab_expr(tc, node, env);
+                }
                 match node.child_rule("OpExpr") {
                     Some(oe) => self.tc_infer(tc, oe, env),
                     None => Ok(Ty::Undetermined),
@@ -3299,16 +3767,167 @@ impl LowerCtx {
         }
     }
 
+    fn tc_run_elab_expr(&mut self, tc: &mut Tc, node: &CstNode, env: &Env) -> Result<Ty, String> {
+        let Some(ctx) = self.elab_evidence.clone() else {
+            return Err(super::unsupported_expression(super::form(node)));
+        };
+        let (idx, entry) = ctx.verify_entry_for_node(node, &tc.local_ids, &tc.erased_locals)?;
+        let expected_ty = normalize_ty(&tc.t, &entry.ty);
+        // Check all declared global refs are visible before checking the term.
+        for gsym in &entry.global_refs {
+            let Some((m, name)) = split_qualified(gsym) else {
+                return Err(format!(
+                    "{}:{}: `%runElab` evidence global `{gsym}` must be qualified",
+                    node.span.start.line, node.span.start.column
+                ));
+            };
+            let mp = ModulePath::from_dotted(m);
+            if self.module_fn(&mp, name).is_none() && self.module_ctor(&mp, name).is_none() {
+                return Err(format!(
+                    "{}:{}: `%runElab` evidence references unavailable global `{gsym}`",
+                    node.span.start.line, node.span.start.column
+                ));
+            }
+        }
+        let mut inner_env = env.clone();
+        let actual_ty = self.tc_elab_term(tc, node, &entry.term, &mut inner_env)?;
+        tc.unify_at(node, &expected_ty, &actual_ty)?;
+        tc.consumed_elab.insert(idx);
+        tc.decided
+            .push((key(node), Decision::ElabTerm(entry.term.clone())));
+        Ok(expected_ty)
+    }
+
+    fn tc_elab_term(
+        &mut self,
+        tc: &mut Tc,
+        at: &CstNode,
+        term: &super::elab_evidence::ElabTerm,
+        env: &mut Env,
+    ) -> Result<Ty, String> {
+        use super::elab_evidence::ElabTerm;
+        let line = at.span.start.line;
+        let col = at.span.start.column;
+        match term {
+            ElabTerm::Int(_) => Ok(Ty::con("Int")),
+            ElabTerm::Nat(_) => Ok(Ty::con("Nat")),
+            ElabTerm::Bool(_) => Ok(bool_ty()),
+            ElabTerm::Str(_) => Ok(string()),
+            ElabTerm::Unit => Ok(Ty::con("Unit")),
+            ElabTerm::Local { name, .. } => match env.get(name) {
+                Some(Local::Mono(t) | Local::Dependent(t, _)) => Ok(normalize_ty(&tc.t, t)),
+                Some(Local::Poly(f)) => {
+                    let f = f.clone();
+                    let inst = tc.instantiate(&f).0;
+                    Ok(normalize_ty(&tc.t, &inst))
+                }
+                None => Err(format!(
+                    "{line}:{col}: `%runElab` evidence references unbound local `{name}`"
+                )),
+            },
+            ElabTerm::Global(sym) => {
+                let (m, name) = split_qualified(sym).ok_or_else(|| {
+                    format!("{line}:{col}: `%runElab` evidence global `{sym}` must be qualified")
+                })?;
+                let mp = ModulePath::from_dotted(m);
+                if let Some(Resolved::Fn { sym: fsym, .. }) = self.module_fn(&mp, name) {
+                    if let Some(f) = tc.t.fn_types.get(&fsym).cloned() {
+                        let inst = tc.instantiate(&f).0;
+                        return Ok(normalize_ty(&tc.t, &inst));
+                    }
+                    return Ok(Ty::Undetermined);
+                }
+                if let Some((csym, _, 0)) = self.module_ctor(&mp, name)
+                    && let Some(f) = tc.t.ctor_types.get(&csym).cloned()
+                {
+                    let inst = tc.instantiate(&f).0;
+                    return Ok(normalize_ty(&tc.t, &inst));
+                }
+                Err(format!(
+                    "{line}:{col}: `%runElab` evidence references unavailable global `{sym}`"
+                ))
+            }
+            ElabTerm::Ctor { sym, args } => {
+                let (m, name) = split_qualified(sym).ok_or_else(|| {
+                    format!(
+                        "{line}:{col}: `%runElab` evidence constructor `{sym}` must be qualified"
+                    )
+                })?;
+                let mp = ModulePath::from_dotted(m);
+                let (csym, _, arity) = self.module_ctor(&mp, name).ok_or_else(|| {
+                    format!("{line}:{col}: `%runElab` evidence references unavailable constructor `{sym}`")
+                })?;
+                if args.len() != arity {
+                    return Err(format!(
+                        "{line}:{col}: `%runElab` constructor `{sym}` expects {arity} args, got {}",
+                        args.len()
+                    ));
+                }
+                let f = tc.t.ctor_types.get(&csym).cloned().ok_or_else(|| {
+                    format!("{line}:{col}: missing type for `%runElab` constructor `{sym}`")
+                })?;
+                let mut cur = tc.instantiate(&f).0;
+                for arg in args {
+                    let (dom, cod) = tc.split_arrow(&cur);
+                    let aty = self.tc_elab_term(tc, at, arg, env)?;
+                    tc.unify_at(at, &dom, &aty)?;
+                    cur = cod;
+                }
+                Ok(normalize_ty(&tc.t, &tc.s.apply(&cur)))
+            }
+            ElabTerm::App { func, args } => {
+                let mut cur = self.tc_elab_term(tc, at, func, env)?;
+                for arg in args {
+                    let (dom, cod) = tc.split_arrow(&cur);
+                    let aty = self.tc_elab_term(tc, at, arg, env)?;
+                    tc.unify_at(at, &dom, &aty)?;
+                    cur = cod;
+                }
+                Ok(normalize_ty(&tc.t, &tc.s.apply(&cur)))
+            }
+            ElabTerm::Let {
+                name, value, body, ..
+            } => {
+                let vty = self.tc_elab_term(tc, at, value, env)?;
+                let mut inner = env.clone();
+                inner.insert(name.clone(), Local::Mono(vty));
+                self.tc_elab_term(tc, at, body, &mut inner)
+            }
+            ElabTerm::Lam { param, body, .. } => {
+                let pty = tc.fresh();
+                let mut inner = env.clone();
+                inner.insert(param.clone(), Local::Mono(pty.clone()));
+                let rty = self.tc_elab_term(tc, at, body, &mut inner)?;
+                Ok(Ty::arrow(pty, rty))
+            }
+            ElabTerm::List(items) => {
+                let elem = tc.fresh();
+                for item in items {
+                    let it = self.tc_elab_term(tc, at, item, env)?;
+                    tc.unify_at(at, &elem, &it)?;
+                }
+                Ok(Ty::app(Ty::con("List"), tc.s.apply(&elem)))
+            }
+        }
+    }
+
     fn tc_let(&mut self, tc: &mut Tc, l: &CstNode, env: &Env) -> Result<Ty, String> {
         let mut env = env.clone();
+        let prev_ids = tc.local_ids.clone();
+        let prev_erased = tc.erased_locals.clone();
         let result = tc.wanted(l).unwrap_or_else(|| tc.fresh());
         if let Some(nb) = l.child_rule("NonEmptyBlock") {
             env = self.tc_let_blocks(tc, &nb.find_all("LetBlock"), &result, &env)?;
         }
         let Some(te) = l.child_rule("TypeExpr") else {
+            tc.local_ids = prev_ids;
+            tc.erased_locals = prev_erased;
             return Ok(Ty::Undetermined);
         };
-        self.tc_check(tc, te, &result, &env)?;
+        let r = self.tc_check(tc, te, &result, &env);
+        tc.local_ids = prev_ids;
+        tc.erased_locals = prev_erased;
+        r?;
         Ok(result)
     }
 
@@ -3388,16 +4007,31 @@ impl LowerCtx {
                     continue;
                 }
                 let ann = (tes.len() > 1).then(|| self.read_ty(tes[0], &t));
-                if let Some(ann) = &ann {
-                    tc.want(rhs, ann);
-                }
-                let mut rty = self.tc_infer(tc, rhs, &env)?;
-                if let Some(ann) = ann {
-                    tc.supply(rhs, &ann, &rty)?;
-                    rty = tc.wanted(core(rhs)).unwrap_or(rty);
-                }
+                let rty = match &ann {
+                    Some(ann) if self.tc_type_tuple(tc, rhs, ann, &env)? => ann.clone(),
+                    _ => {
+                        if let Some(ann) = &ann {
+                            tc.want(rhs, ann);
+                        }
+                        let mut rty = self.tc_infer(tc, rhs, &env)?;
+                        if let Some(ann) = ann {
+                            tc.supply(rhs, &ann, &rty)?;
+                            rty = tc.wanted(core(rhs)).unwrap_or(rty);
+                        }
+                        rty
+                    }
+                };
                 self.tc_case_alts(tc, &super::alternatives(binder), (&rty, None), result, &env)?;
+                let was_erased = super::erased::is_zero(binder);
+                let prev_ids = tc.local_ids.clone();
                 self.tc_pat(tc, lhs, &rty, &mut env);
+                if was_erased {
+                    for k in tc.local_ids.keys() {
+                        if prev_ids.get(k) != tc.local_ids.get(k) {
+                            tc.erased_locals.insert(k.clone());
+                        }
+                    }
+                }
             } else if lb.child_rule("TopDecl").is_some() {
                 env = self.tc_local_block(tc, lb, &env)?;
             }
@@ -3418,6 +4052,8 @@ impl LowerCtx {
             return Ok(Ty::Undetermined);
         };
         let mut env = env.clone();
+        let prev_ids = tc.local_ids.clone();
+        let prev_erased = tc.erased_locals.clone();
         let mut params = Vec::new();
         let mut want = tc.wanted_value(lam);
         for bi in bl.child_rules("BindItem") {
@@ -3446,6 +4082,8 @@ impl LowerCtx {
             }
             None => self.tc_infer(tc, te, &env)?,
         };
+        tc.local_ids = prev_ids;
+        tc.erased_locals = prev_erased;
         Ok(Ty::arrows(params, body))
     }
 
@@ -3506,8 +4144,24 @@ impl LowerCtx {
     }
 
     fn tc_op_tree(&mut self, tc: &mut Tc, tree: &OpTree<'_>, env: &Env) -> Result<Ty, String> {
+        self.tc_op_tree_expected(tc, tree, None, env)
+    }
+
+    fn tc_op_tree_expected(
+        &mut self,
+        tc: &mut Tc,
+        tree: &OpTree<'_>,
+        expected: Option<&Ty>,
+        env: &Env,
+    ) -> Result<Ty, String> {
         match tree {
-            OpTree::Atom(n) => self.tc_infer(tc, n, env),
+            OpTree::Atom(n) => match expected {
+                Some(exp) => {
+                    self.tc_check(tc, n, exp, env)?;
+                    Ok(exp.clone())
+                }
+                None => self.tc_infer(tc, n, env),
+            },
             OpTree::Prefix { op, .. } if op.collect_text().trim() != "-" => Ok(Ty::Undetermined),
             OpTree::Prefix { op, operand, .. } => self.tc_negation(tc, op, operand, env),
             OpTree::BinOp {
@@ -3517,7 +4171,16 @@ impl LowerCtx {
                 rhs,
             } => {
                 let mut lt = self.tc_op_tree(tc, lhs, env)?;
-                let mut rt = self.tc_op_tree(tc, rhs, env)?;
+                let rhs_expected = if op == "::" {
+                    expected.filter(|exp| {
+                        let norm = normalize_ty(&tc.t, &tc.s.apply(exp));
+                        let (head, args) = norm.spine();
+                        matches!(head, Ty::Con(c) if c == "List" || args.is_empty())
+                    })
+                } else {
+                    None
+                };
+                let mut rt = self.tc_op_tree_expected(tc, rhs, rhs_expected, env)?;
                 let at = [operand_place(lhs), operand_place(rhs)];
                 if op == "::" {
                     lt = tc.element(op_node, lhs, lt)?;
@@ -3525,7 +4188,13 @@ impl LowerCtx {
                     lt = tc.forced_at(at[0], lt);
                     rt = tc.forced_at(at[1], rt);
                 }
-                let res = self.op_ty(tc, op_node, op, &lt, &rt, at.map(Some))?;
+                let res = self.op_ty(
+                    tc,
+                    op_node,
+                    op,
+                    [(&lt, Some(at[0])), (&rt, Some(at[1]))],
+                    expected,
+                )?;
                 tc.operands.push((key(op_node), lt, res.clone()));
                 Ok(res)
             }
@@ -3829,6 +4498,39 @@ impl LowerCtx {
                 }
             }
             let mut hty = self.tc_name(tc, nm, &raw, env, named)?;
+            if let Some(Pending::Method {
+                key: pending_key,
+                iface,
+                args: margs,
+                ..
+            }) = tc.pending.last()
+                && *pending_key == key(nm)
+                && let Some(info) = tc.t.ifaces.get(iface).cloned()
+            {
+                let margs = margs.clone();
+                let t = tc.t.clone();
+                for given in args
+                    .iter()
+                    .filter_map(|a| a.child_rule("BraceArgs"))
+                    .filter(|b| !b.collect_text().trim_start().starts_with("@{"))
+                    .flat_map(|b| b.find_all("NamedArg"))
+                {
+                    let (Some(n), Some(te)) = (
+                        given.child_rule("SimpleNamedArg"),
+                        given.child_rule("TypeExpr"),
+                    ) else {
+                        continue;
+                    };
+                    let pname = n.collect_text();
+                    let pname = pname.trim();
+                    if let Some(i) = info.iface.params.iter().position(|p| p == pname)
+                        && let Some(marg) = margs.get(i)
+                    {
+                        let ty = self.read_ty(te, &t);
+                        tc.unify_at(te, marg, &ty)?;
+                    }
+                }
+            }
             // The arguments can decide the type functions that the declared type applies.
             if !env.contains_key(&raw)
                 && let Ok(Resolved::Fn { sym, .. }) = self.resolve(nm, &raw, &BTreeMap::new())
@@ -3953,9 +4655,7 @@ impl LowerCtx {
                 continue;
             }
             let (d, c) = tc.split_arrow(&fty);
-            tc.want(a, &d);
-            let aty = self.tc_infer(tc, a, env)?;
-            tc.check_ty_at(a, &d, &aty)?;
+            self.tc_check(tc, a, &d, env)?;
             fty = c;
         }
         Ok(fty)
@@ -4181,7 +4881,13 @@ impl LowerCtx {
                     operand = tc.forced(e, operand);
                 }
                 let l = tc.fresh();
-                let res = self.op_ty(tc, op, sym, &l, &operand, [None, Some(extent(core(e)))])?;
+                let res = self.op_ty(
+                    tc,
+                    op,
+                    sym,
+                    [(&l, None), (&operand, Some(extent(core(e))))],
+                    None,
+                )?;
                 tc.operands.push((key(op), l.clone(), res.clone()));
                 return Ok(Ty::arrow(l, res));
             }
@@ -4203,8 +4909,13 @@ impl LowerCtx {
                 if self.is_strict_op(tc, op, &sym) {
                     l = tc.forced(item, l);
                 }
-                let at = [Some(extent(core(item))), None];
-                let res = self.op_ty(tc, op, &sym, &l, &r, at)?;
+                let res = self.op_ty(
+                    tc,
+                    op,
+                    &sym,
+                    [(&l, Some(extent(core(item)))), (&r, None)],
+                    None,
+                )?;
                 tc.operands.push((key(op), l, res.clone()));
                 return Ok(Ty::arrow(r, res));
             }
@@ -4459,13 +5170,12 @@ impl LowerCtx {
                 if matches!(ty, Ty::Undetermined) && !UNTYPED.contains(&b.as_str()) {
                     ty = tc.fresh();
                 }
-                if matches!(b.as_str(), "printLn" | "print")
+                if matches!(b.as_str(), "printLn" | "print" | "showArg")
                     && let Some(iface) = self.lookup_iface("Show", &tc.t)
-                    && let Some(index) = tc.t.ifaces[&iface]
-                        .iface
-                        .methods
-                        .iter()
-                        .position(|(n, _)| n == "show")
+                    && let Some(index) =
+                        tc.t.ifaces[&iface].iface.methods.iter().position(|(n, _)| {
+                            n == if b == "showArg" { "showPrec" } else { "show" }
+                        })
                 {
                     let (arg, _) = tc.split_arrow(&ty);
                     tc.pending.push(Pending::Method {
@@ -4479,10 +5189,50 @@ impl LowerCtx {
                         extra_givens: tc.extra_givens(),
                     });
                 }
+                if b == "elemIndex" {
+                    let is_vect = matches!(
+                        nm.collect_text().trim(),
+                        "Data.Vect.elemIndex" | "Vect.elemIndex"
+                    ) || (self.imports.stdlib.contains("Data.Vect")
+                        && !self.imports.stdlib.contains("Data.List"));
+                    let elem = tc.fresh();
+                    let (container, idx_ty) = if is_vect {
+                        let n = tc.fresh();
+                        (
+                            Ty::apps(Ty::con("Vect"), vec![n.clone(), elem.clone()]),
+                            Ty::app(Ty::con("Fin"), n),
+                        )
+                    } else {
+                        (Ty::app(Ty::con("List"), elem.clone()), Ty::con("Nat"))
+                    };
+                    ty = Ty::arrows(
+                        vec![elem.clone(), container],
+                        Ty::app(Ty::con("Maybe"), idx_ty),
+                    );
+                    if let Some(iface) = self.lookup_iface("Eq", &tc.t)
+                        && let Some(index) = tc.t.ifaces[&iface]
+                            .iface
+                            .methods
+                            .iter()
+                            .position(|(n, _)| n == "==")
+                    {
+                        tc.pending.push(Pending::Method {
+                            key: key(nm),
+                            pos: pos(nm),
+                            name: b.clone(),
+                            iface,
+                            index,
+                            args: vec![elem],
+                            named: None,
+                            extra_givens: tc.extra_givens(),
+                        });
+                    }
+                }
                 if matches!(
                     b.as_str(),
                     "cast"
                         | "length"
+                        | "concat"
                         | "reverse"
                         | "toUpper"
                         | "toLower"
@@ -4491,6 +5241,7 @@ impl LowerCtx {
                         | ".|."
                         | "shiftL"
                         | "shiftR"
+                        | "++"
                 ) || ARITHMETIC.contains(&b.as_str())
                 {
                     let (from, to) = tc.split_arrow(&ty);
@@ -4506,15 +5257,61 @@ impl LowerCtx {
         })
     }
 
+    /// When a user-defined `(::)` constructor is in scope, return `true` if the operands or
+    /// expected type fit only the built-in `List`/`Vect` `(::)` constructor.
+    fn prefer_builtin_cons(
+        &self,
+        tc: &Tc,
+        user_ctor: &FnType,
+        l: &Ty,
+        r: &Ty,
+        expected: Option<&Ty>,
+    ) -> bool {
+        let user_fits = {
+            let mut probe = tc.clone_subst_only();
+            let ty = probe.instantiate(user_ctor).0;
+            let (d1, c1) = probe.split_arrow(&ty);
+            let (d2, res) = probe.split_arrow(&c1);
+            let res = probe.skip_implicits(res);
+            unify(&mut probe.s, &d1, l).is_ok()
+                && unify(&mut probe.s, &d2, r).is_ok()
+                && expected.is_none_or(|exp| unify(&mut probe.s, exp, &res).is_ok())
+        };
+        if user_fits {
+            return false;
+        }
+        let mut probe = tc.clone_subst_only();
+        let exp_ok = expected.is_none_or(|exp| {
+            let exp = normalize_ty(&probe.t, &probe.s.apply(exp));
+            match exp.spine().0 {
+                Ty::Con(c) => matches!(c.as_str(), "List" | "Vect"),
+                _ => true,
+            }
+        });
+        let r_norm = normalize_ty(&probe.t, &probe.s.apply(r));
+        let r_ok = match r_norm.spine().0 {
+            Ty::Con(c) => matches!(c.as_str(), "List" | "Vect"),
+            _ => true,
+        };
+        let elem_ok = match r_norm {
+            Ty::App(ref f, ref elem) if matches!(f.spine().0, Ty::Con(c) if c == "List" || c == "Vect") => {
+                unify(&mut probe.s, elem, l).is_ok()
+            }
+            _ => true,
+        };
+        exp_ok && r_ok && elem_ok
+    }
+
     fn op_ty(
         &mut self,
         tc: &mut Tc,
         op_node: &CstNode,
         op: &str,
-        l: &Ty,
-        r: &Ty,
-        at: [Option<Place>; 2],
+        sides: [(&Ty, Option<Place>); 2],
+        expected: Option<&Ty>,
     ) -> Result<Ty, String> {
+        let [(l, l_at), (r, r_at)] = sides;
+        let at = [l_at, r_at];
         let rn = op_node;
         // The operand that a section leaves out has no place.
         let supply = |tc: &mut Tc, i: usize, expected: &Ty, actual: &Ty| match at[i] {
@@ -4527,9 +5324,24 @@ impl LowerCtx {
             match resolved {
                 Resolved::Ctor { sym, .. } => {
                     if let Some(f) = tc.t.ctor_types.get(&sym).cloned() {
+                        if op == "::" && self.prefer_builtin_cons(tc, &f, l, r, expected) {
+                            self.typed_ctors.borrow_mut().insert(
+                                op_node.span.start.offset,
+                                ("Cons".to_owned(), super::TAG_CONS),
+                            );
+                            let (tail, whole) = tc.cons_types(l);
+                            supply(tc, 1, &tail, r)?;
+                            tc.link_conses();
+                            return Ok(whole);
+                        }
                         let ty = self.inst_listy(tc, &sym, &f);
                         let (d1, c1) = tc.split_arrow(&ty);
                         let (d2, res) = tc.split_arrow(&c1);
+                        let res = if op == "::" {
+                            tc.skip_implicits(res)
+                        } else {
+                            res
+                        };
                         supply(tc, 0, &d1, l)?;
                         supply(tc, 1, &d2, r)?;
                         return Ok(res);
@@ -4656,6 +5468,100 @@ impl LowerCtx {
                 let (d, c) = tc.split_arrow(l);
                 supply(tc, 1, &d, r)?;
                 Ok(c)
+            }
+            "<$>" => {
+                if let Some(ms) = tc.t.methods.get("map").cloned()
+                    && let Some((iface, index)) = ms
+                        .iter()
+                        .find(|(i, _)| i == "Functor")
+                        .or_else(|| ms.first())
+                        .cloned()
+                    && let Some(info) = tc.t.ifaces.get(&iface).cloned()
+                {
+                    let (ty, args) = method_type(tc, &info, index);
+                    tc.pending.push(Pending::Method {
+                        key: key(op_node),
+                        pos: pos(op_node),
+                        name: "<$>".to_owned(),
+                        iface,
+                        index,
+                        args,
+                        named: None,
+                        extra_givens: tc.extra_givens(),
+                    });
+                    let (d1, c1) = tc.split_arrow(&ty);
+                    let (d2, res) = tc.split_arrow(&c1);
+                    supply(tc, 0, &d1, l)?;
+                    supply(tc, 1, &d2, r)?;
+                    return Ok(res);
+                }
+                let a = tc.fresh();
+                let b = tc.fresh();
+                let f = tc.fresh();
+                supply(tc, 0, &Ty::arrow(a.clone(), b.clone()), l)?;
+                supply(tc, 1, &Ty::app(f.clone(), a), r)?;
+                Ok(Ty::app(f, b))
+            }
+            "$>" | "<$" => {
+                if let Some(ms) = tc.t.methods.get("map").cloned()
+                    && let Some((iface, index)) = ms
+                        .iter()
+                        .find(|(i, _)| i == "Functor")
+                        .or_else(|| ms.first())
+                        .cloned()
+                    && let Some(info) = tc.t.ifaces.get(&iface).cloned()
+                {
+                    let (ty, args) = method_type(tc, &info, index);
+                    tc.pending.push(Pending::Method {
+                        key: key(op_node),
+                        pos: pos(op_node),
+                        name: op.to_owned(),
+                        iface,
+                        index,
+                        args,
+                        named: None,
+                        extra_givens: tc.extra_givens(),
+                    });
+                    let (d1, c1) = tc.split_arrow(&ty);
+                    let (d2, res) = tc.split_arrow(&c1);
+                    let (_from, to) = tc.split_arrow(&d1);
+                    if op == "$>" {
+                        supply(tc, 0, &d2, l)?;
+                        supply(tc, 1, &to, r)?;
+                    } else {
+                        supply(tc, 0, &to, l)?;
+                        supply(tc, 1, &d2, r)?;
+                    }
+                    return Ok(res);
+                }
+                let a = tc.fresh();
+                let b = tc.fresh();
+                let f = tc.fresh();
+                if op == "$>" {
+                    supply(tc, 0, &Ty::app(f.clone(), a), l)?;
+                    supply(tc, 1, &b, r)?;
+                    Ok(Ty::app(f, b))
+                } else {
+                    supply(tc, 0, &a, l)?;
+                    supply(tc, 1, &Ty::app(f.clone(), b), r)?;
+                    Ok(Ty::app(f, a))
+                }
+            }
+            "<>>" => {
+                let a = tc.fresh();
+                let list = Ty::app(Ty::con("List"), a.clone());
+                let snoc = Ty::app(Ty::con("SnocList"), a);
+                supply(tc, 0, &snoc, l)?;
+                supply(tc, 1, &list, r)?;
+                Ok(list)
+            }
+            "on" => {
+                let (b, c) = tc.split_arrow(l);
+                let (b2, c) = tc.split_arrow(&c);
+                let (a, b3) = tc.split_arrow(r);
+                let _ = unify(&mut tc.s, &b, &b2);
+                let _ = unify(&mut tc.s, &b, &b3);
+                Ok(Ty::arrows(vec![a.clone(), a], c))
             }
             _ => Ok(Ty::Undetermined),
         }
@@ -4795,8 +5701,31 @@ fn builtin_ty(tc: &mut Tc, b: &str) -> Ty {
             let f = tc.fresh();
             Ty::arrow(a.clone(), Ty::app(f, a))
         }
+        "primIO" => {
+            let f = tc.fresh();
+            Ty::arrow(Ty::app(Ty::con("PrimIO"), a.clone()), Ty::app(f, a))
+        }
+        "finToNat" => {
+            let n = tc.fresh();
+            Ty::arrow(Ty::app(Ty::con("Fin"), n), Ty::con("Nat"))
+        }
+        "finToInteger" => {
+            let n = tc.fresh();
+            Ty::arrow(Ty::app(Ty::con("Fin"), n), Ty::con("Integer"))
+        }
+        "integerToNat" => Ty::arrow(Ty::con("Integer"), Ty::con("Nat")),
+        "strUncons" => Ty::arrow(
+            string(),
+            Ty::app(
+                Ty::con("Maybe"),
+                Ty::apps(Ty::con("Pair"), vec![Ty::con("Char"), string()]),
+            ),
+        ),
         "not" => Ty::arrow(bool_ty(), bool_ty()),
         "showParens" => Ty::arrows(vec![bool_ty(), string()], string()),
+        "showCon" => Ty::arrows(vec![Ty::con("Prec"), string(), string()], string()),
+        "showArg" => Ty::arrow(a, string()),
+        "concat" => Ty::arrow(Ty::app(Ty::con("List"), a.clone()), a),
         "+" | "-" | "*" | "/" | "div" | "mod" => Ty::arrows(vec![a.clone(), a.clone()], a),
         "abs" | "negate" | "id" => Ty::arrow(a.clone(), a),
         "delay" => Ty::arrow(a.clone(), lazy(a)),
@@ -4817,6 +5746,7 @@ fn builtin_ty(tc: &mut Tc, b: &str) -> Ty {
         "substr" => Ty::arrows(vec![Ty::con("Nat"), Ty::con("Nat"), string()], string()),
         "unpack" | "fastUnpack" => Ty::arrow(string(), Ty::app(Ty::con("List"), Ty::con("Char"))),
         "pack" | "fastPack" => Ty::arrow(Ty::app(Ty::con("List"), Ty::con("Char")), string()),
+        "fastConcat" => Ty::arrow(Ty::app(Ty::con("List"), string()), string()),
         "singleton" => Ty::arrow(Ty::con("Char"), string()),
         "chr" => Ty::arrow(int(), Ty::con("Char")),
         // The lowering tells the functions for the types apart by the operand.
@@ -4882,6 +5812,37 @@ fn builtin_ty(tc: &mut Tc, b: &str) -> Ty {
         ),
         "getBits8" => Ty::arrows(vec![Ty::Undetermined, int()], io(Ty::con("Bits8"))),
         "sqrt" => Ty::arrow(Ty::con("Double"), Ty::con("Double")),
+        "pi" => Ty::con("Double"),
+        "++" => Ty::arrows(vec![a.clone(), a.clone()], a),
+        "padLeft" => Ty::arrows(vec![Ty::con("Nat"), Ty::con("Char"), string()], string()),
+        "intersperse" => {
+            let list = Ty::app(Ty::con("List"), a.clone());
+            Ty::arrows(vec![a, list.clone()], list)
+        }
+        "fromList" => {
+            let n = tc.fresh();
+            Ty::arrow(
+                Ty::app(Ty::con("List"), a.clone()),
+                Ty::apps(Ty::con("Vect"), vec![n, a]),
+            )
+        }
+        "<>>" => {
+            let list = Ty::app(Ty::con("List"), a.clone());
+            let snoc = Ty::app(Ty::con("SnocList"), a);
+            Ty::arrows(vec![snoc, list.clone()], list)
+        }
+        "on" => {
+            let (b2, c) = (tc.fresh(), tc.fresh());
+            Ty::arrows(
+                vec![
+                    Ty::arrows(vec![b2.clone(), b2.clone()], c.clone()),
+                    Ty::arrow(a.clone(), b2),
+                    a.clone(),
+                    a,
+                ],
+                c,
+            )
+        }
         "cast" => {
             let to = tc.fresh();
             Ty::arrow(a, to)
@@ -5013,21 +5974,163 @@ fn choose_record(tc: &Tc, arg: &Ty, fields: &[String], has_postfix: bool) -> Opt
     }
 }
 
-fn normalize_ty(t: &Tables, ty: &Ty) -> Ty {
-    normalize_ty_depth(t, ty, 0)
+const MAX_NORMALIZE_STEPS: usize = 64;
+
+struct NormState {
+    budget: usize,
+    active: BTreeSet<String>,
 }
 
-fn normalize_ty_depth(t: &Tables, ty: &Ty, depth: usize) -> Ty {
-    if depth > 8 {
+impl NormState {
+    fn new() -> Self {
+        Self {
+            budget: MAX_NORMALIZE_STEPS,
+            active: BTreeSet::new(),
+        }
+    }
+}
+
+fn fresh_binder_name(base: &str, avoid: &BTreeSet<String>) -> String {
+    (0usize..)
+        .map(|i| format!("{base}${i}"))
+        .find(|cand| !avoid.contains(cand))
+        .unwrap_or_else(|| format!("{base}$fresh"))
+}
+
+fn collect_binders(ty: &Ty, out: &mut BTreeSet<String>) {
+    match ty {
+        Ty::App(f, a) => {
+            collect_binders(f, out);
+            collect_binders(a, out);
+        }
+        Ty::Pi { name, dom, cod, .. } => {
+            if let Some(n) = name {
+                out.insert(n.clone());
+            }
+            collect_binders(dom, out);
+            collect_binders(cod, out);
+        }
+        _ => {}
+    }
+}
+
+/// Capture-avoiding parallel variable substitution for alias expansion (ADR 0457 I1).
+fn subst_vars_avoiding_capture(ty: &Ty, map: &BTreeMap<String, Ty>) -> Ty {
+    if map.is_empty() {
+        return ty.clone();
+    }
+    match ty {
+        Ty::Var(v) => map.get(v).cloned().unwrap_or_else(|| ty.clone()),
+        Ty::App(f, a) => Ty::app(
+            subst_vars_avoiding_capture(f, map),
+            subst_vars_avoiding_capture(a, map),
+        ),
+        Ty::Pi {
+            name,
+            implicit,
+            quantity,
+            dom,
+            cod,
+        } => {
+            let dom = subst_vars_avoiding_capture(dom, map);
+            let (new_name, new_cod) = match name {
+                None => (None, subst_vars_avoiding_capture(cod, map)),
+                Some(n) => {
+                    let mut inner = map.clone();
+                    inner.remove(n);
+                    let mut rhs_free = Vec::new();
+                    for rhs in inner.values() {
+                        rhs.free_vars(&mut rhs_free);
+                    }
+                    if rhs_free.contains(n) {
+                        let mut avoid: BTreeSet<String> = rhs_free.into_iter().collect();
+                        let mut cod_free = Vec::new();
+                        cod.free_vars(&mut cod_free);
+                        avoid.extend(cod_free);
+                        avoid.extend(inner.keys().cloned());
+                        collect_binders(cod, &mut avoid);
+                        let fresh = fresh_binder_name(n, &avoid);
+                        inner.insert(n.clone(), Ty::Var(fresh.clone()));
+                        (Some(fresh), subst_vars_avoiding_capture(cod, &inner))
+                    } else {
+                        (Some(n.clone()), subst_vars_avoiding_capture(cod, &inner))
+                    }
+                }
+            };
+            Ty::Pi {
+                name: new_name,
+                implicit: *implicit,
+                quantity: *quantity,
+                dom: Box::new(dom),
+                cod: Box::new(new_cod),
+            }
+        }
+        other => other.clone(),
+    }
+}
+
+pub(super) fn normalize_ty(t: &Tables, ty: &Ty) -> Ty {
+    let mut state = NormState::new();
+    normalize_ty_with(t, ty, &mut state)
+}
+
+fn normalize_ty_with(t: &Tables, ty: &Ty, state: &mut NormState) -> Ty {
+    if state.budget == 0 {
         return ty.clone();
     }
     let (head, args) = ty.spine();
     let norm_args: Vec<Ty> = args
         .iter()
-        .map(|a| normalize_ty_depth(t, a, depth + 1))
+        .map(|a| normalize_ty_with(t, a, state))
         .collect();
-    if let Ty::Con(name) = &head {
+    if let Ty::Con(name) = head {
         let short = name.rsplit('.').next().unwrap_or(name.as_str());
+        if let Some(def) = t.lookup_type_def_by_canonical(name)
+            && let Some(body) = &def.body_ty
+        {
+            if norm_args.len() >= def.params.len() {
+                if state.active.contains(name) || state.budget == 0 {
+                    return Ty::apps(Ty::Con(name.clone()), norm_args);
+                }
+                state.budget -= 1;
+                state.active.insert(name.clone());
+                let (bound_args, residual) = norm_args.split_at(def.params.len());
+                let map: BTreeMap<String, Ty> = def
+                    .params
+                    .iter()
+                    .cloned()
+                    .zip(bound_args.iter().cloned())
+                    .collect();
+                let substituted = subst_vars_avoiding_capture(body, &map);
+                let applied = Ty::apps(substituted, residual.to_vec());
+                let result = normalize_ty_with(t, &applied, state);
+                state.active.remove(name);
+                return result;
+            }
+            return Ty::apps(Ty::Con(name.clone()), norm_args);
+        }
+        if norm_args.is_empty()
+            && let Some(def) = t.lookup_type_list_def_by_canonical(name)
+            && let Some(body) = &def.body_ty
+        {
+            if state.active.contains(name) || state.budget == 0 {
+                return Ty::Con(name.clone());
+            }
+            state.budget -= 1;
+            state.active.insert(name.clone());
+            let result = normalize_ty_with(t, body, state);
+            state.active.remove(name);
+            return result;
+        }
+        if name == super::tables::PRELUDE_ID && !norm_args.is_empty() {
+            let arg0 = &norm_args[0];
+            if state.budget > 0 && !arg0.has_metas() && !arg0.has_undetermined() {
+                state.budget -= 1;
+                let applied = Ty::apps(arg0.clone(), norm_args[1..].to_vec());
+                return normalize_ty_with(t, &applied, state);
+            }
+            return Ty::apps(Ty::Con(name.clone()), norm_args);
+        }
         if short == "Not" && norm_args.len() == 1 {
             return Ty::arrow(norm_args[0].clone(), Ty::con("Void"));
         }
@@ -5040,25 +6143,9 @@ fn normalize_ty_depth(t: &Tables, ty: &Ty, depth: usize) -> Ty {
                 Ty::app(Ty::con("IORes"), norm_args[0].clone()),
             );
         }
-        let def_opt = t
-            .type_defs
-            .iter()
-            .find(|((_, n), d)| {
-                (n == short || n == name.as_str())
-                    && d.body_ty.is_some()
-                    && d.params.len() == norm_args.len()
-            })
-            .map(|(_, d)| d);
-        if let Some(def) = def_opt
-            && let Some(body) = &def.body_ty
-        {
-            let map: BTreeMap<String, Ty> = def.params.iter().cloned().zip(norm_args).collect();
-            let expanded = body.subst_vars(&map);
-            return normalize_ty_depth(t, &expanded, depth + 1);
-        }
     }
     match ty {
-        Ty::App(_, _) => Ty::apps(normalize_ty_depth(t, head, depth + 1), norm_args),
+        Ty::App(_, _) => Ty::apps(normalize_ty_with(t, head, state), norm_args),
         Ty::Pi {
             implicit,
             quantity,
@@ -5069,22 +6156,31 @@ fn normalize_ty_depth(t: &Tables, ty: &Ty, depth: usize) -> Ty {
             implicit: *implicit,
             quantity: *quantity,
             name: name.clone(),
-            dom: Box::new(normalize_ty_depth(t, dom, depth + 1)),
-            cod: Box::new(normalize_ty_depth(t, cod, depth + 1)),
+            dom: Box::new(normalize_ty_with(t, dom, state)),
+            cod: Box::new(normalize_ty_with(t, cod, state)),
         },
         _ => ty.clone(),
     }
 }
 
-fn same_shape_ignoring_qual(a: &Ty, b: &Ty) -> bool {
+fn is_canonical_sensitive(t: &Tables, name: &str) -> bool {
+    name == super::tables::PRELUDE_ID
+        || t.lookup_type_def_by_canonical(name).is_some()
+        || t.lookup_type_list_def_by_canonical(name).is_some()
+}
+
+fn same_shape_ignoring_qual(t: &Tables, a: &Ty, b: &Ty) -> bool {
     match (a, b) {
         (Ty::Con(x), Ty::Con(y)) => {
+            if is_canonical_sensitive(t, x) || is_canonical_sensitive(t, y) {
+                return x == y;
+            }
             let sx = x.rsplit('.').next().unwrap_or(x);
             let sy = y.rsplit('.').next().unwrap_or(y);
             sx == sy
         }
         (Ty::App(f1, a1), Ty::App(f2, a2)) => {
-            same_shape_ignoring_qual(f1, f2) && same_shape_ignoring_qual(a1, a2)
+            same_shape_ignoring_qual(t, f1, f2) && same_shape_ignoring_qual(t, a1, a2)
         }
         (
             Ty::Pi {
@@ -5099,7 +6195,7 @@ fn same_shape_ignoring_qual(a: &Ty, b: &Ty) -> bool {
                 cod: c2,
                 ..
             },
-        ) => i1 == i2 && same_shape_ignoring_qual(d1, d2) && same_shape_ignoring_qual(c1, c2),
+        ) => i1 == i2 && same_shape_ignoring_qual(t, d1, d2) && same_shape_ignoring_qual(t, c1, c2),
         (Ty::Var(x), Ty::Var(y)) => x == y,
         (Ty::Meta(x), Ty::Meta(y)) => x == y,
         (Ty::Undetermined, _) | (_, Ty::Undetermined) => true,
@@ -5219,7 +6315,7 @@ fn is_stdlib_overloaded_pair(e: &Ty, a: &Ty) -> bool {
 }
 
 fn is_type_op(name: &str) -> bool {
-    !matches!(name, "=" | "===" | "~=~")
+    !matches!(name, "=" | "===" | "~=~" | "::")
         && name
             .chars()
             .any(|c| !c.is_ascii_alphanumeric() && c != '.' && c != '_' && c != '-')
@@ -5236,11 +6332,232 @@ fn has_unevaluated_type(ty: &Ty) -> bool {
     }
 }
 
+/// Extract `(arg_ty, ret_ty)` iff `ty` has exactly one explicit runtime (non-zero, non-implicit)
+/// parameter (ADR 0449).
+fn single_runtime_arg_fn(ty: &Ty) -> Option<(Ty, Ty)> {
+    let mut cur = ty;
+    let mut runtime_arg = None;
+    while let Ty::Pi {
+        implicit,
+        quantity,
+        dom,
+        cod,
+        ..
+    } = cur
+    {
+        if !implicit && *quantity != Quantity::Zero {
+            if runtime_arg.is_some() {
+                return None;
+            }
+            runtime_arg = Some((**dom).clone());
+        }
+        cur = cod;
+    }
+    runtime_arg.map(|a| (a, cur.clone()))
+}
+
+fn match_type_pattern(pat: &Ty, ty: &Ty, binds: &mut BTreeMap<String, Ty>) -> bool {
+    match (pat, ty) {
+        (Ty::Var(v), _) => match binds.get(v) {
+            Some(prev) => prev == ty,
+            None => {
+                binds.insert(v.clone(), ty.clone());
+                true
+            }
+        },
+        (Ty::Con(a), Ty::Con(b)) => a == b,
+        (Ty::Lit(a), Ty::Lit(b)) => a == b,
+        (Ty::App(pf, pa), Ty::App(tf, ta)) => {
+            match_type_pattern(pf, tf, binds) && match_type_pattern(pa, ta, binds)
+        }
+        _ => false,
+    }
+}
+
+struct NullaryListCtors {
+    nil: (String, u32),
+    cons: (String, u32),
+    elem_ty: Ty,
+}
+
+fn has_cons_con(ty: &Ty) -> bool {
+    match ty {
+        Ty::Con(c) => c == "::",
+        Ty::App(f, a) => has_cons_con(f) || has_cons_con(a),
+        Ty::Pi { dom, cod, .. } => has_cons_con(dom) || has_cons_con(cod),
+        _ => false,
+    }
+}
+
 fn has_var(ty: &Ty) -> bool {
     match ty {
         Ty::Var(_) => true,
         Ty::App(f, a) => has_var(f) || has_var(a),
         Ty::Pi { dom, cod, .. } => has_var(dom) || has_var(cod),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod adr0457_unit_tests {
+    use super::*;
+    use crate::lower::tables::{PRELUDE_ID, TypeDef};
+
+    #[test]
+    fn capture_avoiding_subst_renames_shadowing_binder() {
+        // `(x : Type) -> a -> x` with `a := Var("x")` must rename binder `x` so argument `x` stays free.
+        let body = Ty::Pi {
+            name: Some("x".to_owned()),
+            implicit: false,
+            quantity: Quantity::Many,
+            dom: Box::new(Ty::con("Type")),
+            cod: Box::new(Ty::arrow(Ty::var("a"), Ty::var("x"))),
+        };
+        let map = BTreeMap::from([("a".to_owned(), Ty::var("x"))]);
+        let res = subst_vars_avoiding_capture(&body, &map);
+        match res {
+            Ty::Pi {
+                name: Some(binder),
+                cod,
+                ..
+            } => {
+                assert_ne!(binder, "x", "binder must be alpha-renamed to avoid capture");
+                match *cod {
+                    Ty::Pi { dom, cod, .. } => {
+                        assert_eq!(*dom, Ty::var("x"), "free arg variable must stay `x`");
+                        assert_eq!(
+                            *cod,
+                            Ty::var(&binder),
+                            "bound occurrence must follow rename"
+                        );
+                    }
+                    other => panic!("unexpected inner codomain: {other}"),
+                }
+            }
+            other => panic!("unexpected result: {other}"),
+        }
+    }
+
+    #[test]
+    fn normalize_keeps_under_applied_and_applies_residual_args_in_order() {
+        let mut t = Tables::default();
+        t.type_defs.insert(
+            (ModulePath::from_dotted("Main"), "PairAlias".to_owned()),
+            TypeDef {
+                params: vec!["a".to_owned(), "b".to_owned()],
+                body: None,
+                body_ty: Some(Ty::apps(Ty::con("Pair"), vec![Ty::var("b"), Ty::var("a")])),
+                ns: ModulePath::from_dotted("Main"),
+            },
+        );
+        t.type_defs.insert(
+            (ModulePath::from_dotted("Main"), "PointFree".to_owned()),
+            TypeDef {
+                params: vec![],
+                body: None,
+                body_ty: Some(Ty::con("Either")),
+                ns: ModulePath::from_dotted("Main"),
+            },
+        );
+        // Under-applied alias is preserved unexpanded.
+        let under = Ty::app(Ty::con("Main.PairAlias"), Ty::con("Bool"));
+        assert_eq!(normalize_ty(&t, &under), under);
+        // Point-free alias preserves residual argument order.
+        let over = Ty::apps(
+            Ty::con("Main.PointFree"),
+            vec![Ty::con("Bool"), Ty::con("Nat")],
+        );
+        assert_eq!(
+            normalize_ty(&t, &over),
+            Ty::apps(Ty::con("Either"), vec![Ty::con("Bool"), Ty::con("Nat")])
+        );
+        // Bound args + residual args in order.
+        let mixed = Ty::apps(
+            Ty::con("Main.PairAlias"),
+            vec![Ty::con("Bool"), Ty::con("Nat"), Ty::con("String")],
+        );
+        assert_eq!(
+            normalize_ty(&t, &mixed),
+            Ty::apps(
+                Ty::con("Pair"),
+                vec![Ty::con("Nat"), Ty::con("Bool"), Ty::con("String")]
+            )
+        );
+    }
+
+    #[test]
+    fn normalize_stops_on_cycle_and_budget_exhaustion() {
+        let mut t = Tables::default();
+        t.type_defs.insert(
+            (ModulePath::from_dotted("Main"), "A".to_owned()),
+            TypeDef {
+                params: vec![],
+                body: None,
+                body_ty: Some(Ty::con("Main.B")),
+                ns: ModulePath::from_dotted("Main"),
+            },
+        );
+        t.type_defs.insert(
+            (ModulePath::from_dotted("Main"), "B".to_owned()),
+            TypeDef {
+                params: vec![],
+                body: None,
+                body_ty: Some(Ty::con("Main.A")),
+                ns: ModulePath::from_dotted("Main"),
+            },
+        );
+        assert_eq!(normalize_ty(&t, &Ty::con("Main.A")), Ty::con("Main.A"));
+
+        let mut chain = Tables::default();
+        let depth = MAX_NORMALIZE_STEPS + 5;
+        for i in 0..depth {
+            let next = if i + 1 == depth {
+                "Bool".to_owned()
+            } else {
+                format!("Main.C{}", i + 1)
+            };
+            chain.type_defs.insert(
+                (ModulePath::from_dotted("Main"), format!("C{i}")),
+                TypeDef {
+                    params: vec![],
+                    body: None,
+                    body_ty: Some(Ty::con(&next)),
+                    ns: ModulePath::from_dotted("Main"),
+                },
+            );
+        }
+        let res = normalize_ty(&chain, &Ty::con("Main.C0"));
+        assert_eq!(res, Ty::con(&format!("Main.C{MAX_NORMALIZE_STEPS}")));
+    }
+
+    #[test]
+    fn normalize_reduces_only_determined_prelude_id_and_allows_nested_user_id() {
+        let mut t = Tables::default();
+        t.type_defs.insert(
+            (ModulePath::from_dotted("Main"), "Id".to_owned()),
+            TypeDef {
+                params: vec!["x".to_owned()],
+                body: None,
+                body_ty: Some(Ty::var("x")),
+                ns: ModulePath::from_dotted("Main"),
+            },
+        );
+        // Nested alias application `Id (Id Bool)` reduces to `Bool`.
+        let nested = Ty::app(
+            Ty::con("Main.Id"),
+            Ty::app(Ty::con("Main.Id"), Ty::con("Bool")),
+        );
+        assert_eq!(normalize_ty(&t, &nested), Ty::con("Bool"));
+        // Determined `Prelude.id Bool` reduces to `Bool`.
+        assert_eq!(
+            normalize_ty(&t, &Ty::app(Ty::con(PRELUDE_ID), Ty::con("Bool"))),
+            Ty::con("Bool")
+        );
+        // Undetermined meta `Prelude.id ?0` stays unreduced.
+        let meta_id = Ty::app(Ty::con(PRELUDE_ID), Ty::Meta(0));
+        assert_eq!(normalize_ty(&t, &meta_id), meta_id);
+        // Unresolved `Unknown.id Bool` stays unreduced.
+        let unknown_id = Ty::app(Ty::con("Unknown.id"), Ty::con("Bool"));
+        assert_eq!(normalize_ty(&t, &unknown_id), unknown_id);
     }
 }

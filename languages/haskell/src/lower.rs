@@ -583,7 +583,7 @@ pub(crate) fn lower_used_program(
             }
         }
     }
-    if core.host_effects.iter().any(|h| h.op == "rt_thread_fork") {
+    if needs_safepoints(&core.host_effects) {
         core.funcs.push(thread_entry());
         out.user_funcs.insert(THREAD_ENTRY.to_owned());
     }
@@ -1068,6 +1068,24 @@ struct CafCandidate {
     source_name: String,
 }
 
+fn collect_effect_arg_refs(
+    arg: &mimoid::frontend_ir::EffectKeyArgExpr<E>,
+    out: &mut BTreeSet<String>,
+) {
+    use mimoid::frontend_ir::EffectKeyArgExpr;
+    match arg {
+        EffectKeyArgExpr::Type { args, .. } | EffectKeyArgExpr::Tuple(args) => {
+            for child in args {
+                collect_effect_arg_refs(child, out);
+            }
+        }
+        EffectKeyArgExpr::FromValue { value, .. } | EffectKeyArgExpr::RuntimeWitness(value) => {
+            collect_expr_refs(value, out);
+        }
+        EffectKeyArgExpr::Literal(_) | EffectKeyArgExpr::EvidenceParam(_) => {}
+    }
+}
+
 fn collect_expr_refs(expr: &E, out: &mut BTreeSet<String>) {
     match expr {
         E::App { func, args, .. } => {
@@ -1137,9 +1155,21 @@ fn collect_expr_refs(expr: &E, out: &mut BTreeSet<String>) {
                 collect_expr_refs(a, out);
             }
         }
-        E::HostCall { args, .. } | E::Perform { args, .. } => {
+        E::HostCall { args, .. } => {
             for a in args {
                 collect_expr_refs(a, out);
+            }
+        }
+        E::Perform {
+            args, effect_key, ..
+        } => {
+            for a in args {
+                collect_expr_refs(a, out);
+            }
+            if let Some(key) = effect_key {
+                for arg in &key.args {
+                    collect_effect_arg_refs(arg, out);
+                }
             }
         }
         E::Handle {
@@ -1149,6 +1179,11 @@ fn collect_expr_refs(expr: &E, out: &mut BTreeSet<String>) {
         } => {
             collect_expr_refs(body, out);
             for h in handlers {
+                if let Some(mimoid::frontend_ir::EffectKeyMatchExpr::Exact(key)) = &h.effect_match {
+                    for arg in &key.args {
+                        collect_effect_arg_refs(arg, out);
+                    }
+                }
                 collect_expr_refs(&h.body, out);
             }
             if let Some((_, r)) = ret {
@@ -1184,6 +1219,7 @@ fn collect_expr_refs(expr: &E, out: &mut BTreeSet<String>) {
         | E::FloatLit(_)
         | E::UnitLit
         | E::Erased => {}
+        E::MakeEffectWitness { arg } => collect_effect_arg_refs(arg, out),
     }
 }
 
@@ -2175,15 +2211,15 @@ struct Clause<'c> {
 fn prim_arity(name: &str) -> Option<usize> {
     Some(match name {
         "addInt" | "subInt" | "mulInt" | "eqInt" | "neInt" | "ltInt" | "leInt" | "gtInt"
-        | "geInt" | "sameIORef" | "addDouble" | "subDouble" | "mulDouble" | "divDouble"
-        | "eqDouble" | "neDouble" | "ltDouble" | "leDouble" | "gtDouble" | "geDouble"
-        | "eqChar" | "neChar" | "ltChar" | "leChar" | "gtChar" | "geChar" | "ioBind" | "ioThen"
-        | "seq" | "writeIORef" | "catch" | "andInt" | "orInt" | "xorInt" | "shiftLInt"
-        | "shiftRInt" | "lshrWord" | "ultWord" | "rawQuotInt" | "rawRemInt" | "rawQuotWord"
-        | "rawRemWord" | "addInteger" | "subInteger" | "mulInteger" | "eqInteger" | "ltInteger"
-        | "leInteger" | "quotInteger" | "remInteger" | "shiftLInteger" | "shiftRInteger"
-        | "packedByte" | "bytesGet" | "bytesGetU32" | "arrayGet" | "arrayNew" | "typeEq"
-        | "strAppend" | "typeRep" => 2,
+        | "geInt" | "sameIORef" | "sameObject" | "addDouble" | "subDouble" | "mulDouble"
+        | "divDouble" | "eqDouble" | "neDouble" | "ltDouble" | "leDouble" | "gtDouble"
+        | "geDouble" | "eqChar" | "neChar" | "ltChar" | "leChar" | "gtChar" | "geChar"
+        | "ioBind" | "ioThen" | "seq" | "writeIORef" | "catch" | "andInt" | "orInt" | "xorInt"
+        | "shiftLInt" | "shiftRInt" | "lshrWord" | "ultWord" | "rawQuotInt" | "rawRemInt"
+        | "rawQuotWord" | "rawRemWord" | "addInteger" | "subInteger" | "mulInteger"
+        | "eqInteger" | "ltInteger" | "leInteger" | "quotInteger" | "remInteger"
+        | "shiftLInteger" | "shiftRInteger" | "packedByte" | "bytesGet" | "bytesGetU32"
+        | "arrayGet" | "arrayNew" | "typeEq" | "strAppend" | "typeRep" => 2,
         "bytesSet" | "bytesSetU32" | "arraySet" => 3,
         "raiseDivideByZero" | "raiseOverflow" | "raiseUnderflow" | "raiseRatioZeroDenominator" => 0,
         "bytesFill" | "arrayCopyOne" | "bytesPutChar" => 4,
@@ -2403,6 +2439,48 @@ const HOST_IO: &[HostIo] = {
             "rt_thread_delay",
             &[I],
         ),
+        host_io(
+            "threadThrowTo",
+            "_hs_io_thread_throw_to",
+            "rt_thread_throw_to",
+            &[I, P],
+        ),
+        host_io(
+            "threadGetMask",
+            "_hs_io_thread_get_mask",
+            "rt_thread_get_mask",
+            &[],
+        ),
+        host_io(
+            "threadSetMask",
+            "_hs_io_thread_set_mask",
+            "rt_thread_set_mask",
+            &[I],
+        ),
+        host_io(
+            "threadRaisePending",
+            "_hs_io_thread_raise_pending",
+            "rt_thread_raise_pending",
+            &[I],
+        ),
+        host_io(
+            "threadHoldDelta",
+            "_hs_io_thread_hold_delta",
+            "rt_thread_hold_delta",
+            &[I],
+        ),
+        host_io(
+            "threadGetExcAsync",
+            "_hs_io_thread_get_exc_async",
+            "rt_thread_get_exc_async",
+            &[],
+        ),
+        host_io(
+            "threadSetExcAsync",
+            "_hs_io_thread_set_exc_async",
+            "rt_thread_set_exc_async",
+            &[I],
+        ),
         host_io("procSpawn", "_hs_io_proc_spawn", "rt_proc_spawn", &[P, P]),
         host_io("procWait", "_hs_io_proc_wait", "rt_proc_wait", &[I, I]),
         host_io(
@@ -2458,6 +2536,14 @@ const HOST_IO: &[HostIo] = {
 
 /// The helper that starts a thread (ADR 0216).
 const THREAD_FORK: &str = "_hs_io_thread_fork";
+
+/// Returns whether a lowered Haskell program requires opt-in safepoints (root ADR 0250).
+#[must_use]
+pub fn needs_safepoints(host_effects: &[mimoid::FrontendHostEffect]) -> bool {
+    host_effects
+        .iter()
+        .any(|h| matches!(h.op.as_str(), "rt_thread_fork" | "rt_thread_throw_to"))
+}
 
 /// The function that `threads.c` calls to run the action of a thread. The action handles every
 /// exception itself (ADR 0216).
@@ -3628,6 +3714,11 @@ impl Lw<'_> {
     fn prim_body(&mut self, name: &str, args: Vec<E>) -> R<E> {
         let mut it = args.into_iter();
         let mut next = || it.next().unwrap_or(E::UnitLit);
+        if name == "sameObject" {
+            let a = next();
+            let b = next();
+            return Ok(prim(PrimOp::Eq, vec![a, b]));
+        }
         if let Some(op) = binop(name) {
             let a = force(next());
             let b = force(next());

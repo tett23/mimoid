@@ -258,6 +258,7 @@ fn mixed_effect_module() -> FrontendCoreModule {
                         FrontendExpr::Perform {
                             eff: None,
                             op: "Ask".to_owned(),
+                            effect_key: None,
                             args: Vec::new(),
                         },
                     ],
@@ -282,6 +283,7 @@ fn mixed_effect_module() -> FrontendCoreModule {
                     }),
                     handlers: vec![FrontendHandler {
                         op: "Ask".to_owned(),
+                        effect_match: None,
                         params: Vec::new(),
                         kind: HandlerKind::TailResumptive,
                         body: FrontendExpr::Resume(Box::new(FrontendExpr::IntLit(40))),
@@ -306,6 +308,7 @@ fn mixed_effect_module() -> FrontendCoreModule {
                         FrontendExpr::Perform {
                             eff: None,
                             op: "Flip".to_owned(),
+                            effect_key: None,
                             args: Vec::new(),
                         },
                         FrontendExpr::IntLit(1),
@@ -331,6 +334,7 @@ fn mixed_effect_module() -> FrontendCoreModule {
                     }),
                     handlers: vec![FrontendHandler {
                         op: "Flip".to_owned(),
+                        effect_match: None,
                         params: Vec::new(),
                         kind: HandlerKind::GeneralCont,
                         body: FrontendExpr::Prim {
@@ -581,6 +585,7 @@ fn adr0044_i2_i3_modes_and_abi() {
                 .map(|op| FrontendExpr::Perform {
                     eff: None,
                     op: op.to_owned(),
+                    effect_key: None,
                     args: vec![FrontendExpr::IntLit(42)],
                 })
                 .collect(),

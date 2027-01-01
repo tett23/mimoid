@@ -6,6 +6,7 @@
 F_UNSUPPORTED(f_stat)
 F_UNSUPPORTED(f_access)
 F_UNSUPPORTED(f_mkdir)
+F_UNSUPPORTED(f_koka_ensure_dir)
 F_UNSUPPORTED(f_unlink)
 F_UNSUPPORTED(f_rmdir)
 F_UNSUPPORTED(f_rename)
@@ -68,6 +69,324 @@ static int64_t f_stat(const int64_t *argv) {
     }
 F_CALL(f_access, access(path, (argv[1] & 4 ? R_OK : 0) | (argv[1] & 2 ? W_OK : 0) | (argv[1] & 1 ? X_OK : 0)))
 F_CALL(f_mkdir, mkdir(path, (mode_t)argv[1]))
+
+/* Koka `std/os/dir/ensure-dir-err` (ADR 0394): recursively creates directories within the
+   approved writable root without modifying `f_mkdir` or existing directories. */
+static int koka_path_within(const char *path, const char *root) {
+    size_t rlen = strlen(root);
+    if (rlen == 1 && root[0] == '/') return path[0] == '/';
+    return strncmp(path, root, rlen) == 0 && (path[rlen] == '\0' || path[rlen] == '/');
+}
+
+struct koka_parts {
+    char **items;
+    size_t len;
+    size_t cap;
+};
+
+static void koka_parts_free(struct koka_parts *p) {
+    for (size_t i = 0; i < p->len; i++) free(p->items[i]);
+    free(p->items);
+    p->items = NULL;
+    p->len = 0;
+    p->cap = 0;
+}
+
+static int koka_parts_push_n(struct koka_parts *p, const char *s, size_t n) {
+    if (p->len == p->cap) {
+        size_t ncap = p->cap ? p->cap * 2 : 16;
+        char **more = (char **)realloc(p->items, ncap * sizeof(char *));
+        if (more == NULL) return -1;
+        p->items = more;
+        p->cap = ncap;
+    }
+    char *copy = (char *)malloc(n + 1);
+    if (copy == NULL) return -1;
+    memcpy(copy, s, n);
+    copy[n] = '\0';
+    p->items[p->len++] = copy;
+    return 0;
+}
+
+static int koka_parts_split(const char *path, struct koka_parts *out) {
+    const char *s = path;
+    while (*s != '\0') {
+        while (*s == '/') s++;
+        if (*s == '\0') break;
+        const char *start = s;
+        while (*s != '\0' && *s != '/') s++;
+        size_t n = (size_t)(s - start);
+        if (n == 1 && start[0] == '.') continue;
+        if (koka_parts_push_n(out, start, n) != 0) return -1;
+    }
+    return 0;
+}
+
+static int koka_parts_prepend(struct koka_parts *dst, const struct koka_parts *prefix) {
+    if (prefix->len == 0) return 0;
+    size_t need = dst->len + prefix->len;
+    if (need > dst->cap) {
+        size_t ncap = dst->cap ? dst->cap : 16;
+        while (ncap < need) ncap *= 2;
+        char **more = (char **)realloc(dst->items, ncap * sizeof(char *));
+        if (more == NULL) return -1;
+        dst->items = more;
+        dst->cap = ncap;
+    }
+    memmove(dst->items + prefix->len, dst->items, dst->len * sizeof(char *));
+    for (size_t i = 0; i < prefix->len; i++) {
+        dst->items[i] = prefix->items[i];
+    }
+    dst->len = need;
+    return 0;
+}
+
+static char *koka_parts_join(const struct koka_parts *p) {
+    if (p->len == 0) return strdup("/");
+    size_t total = 1;
+    for (size_t i = 0; i < p->len; i++) total += 1 + strlen(p->items[i]);
+    char *out = (char *)malloc(total);
+    if (out == NULL) return NULL;
+    char *w = out;
+    for (size_t i = 0; i < p->len; i++) {
+        *w++ = '/';
+        size_t n = strlen(p->items[i]);
+        memcpy(w, p->items[i], n);
+        w += n;
+    }
+    *w = '\0';
+    return out;
+}
+
+static char *koka_readlink_alloc(const char *path, int64_t *err) {
+    size_t size = 4096;
+    char *buf = NULL;
+    for (;; size *= 2) {
+        char *more = (char *)realloc(buf, size);
+        if (more == NULL) {
+            free(buf);
+            *err = RC_UNSUPPORTED;
+            return NULL;
+        }
+        buf = more;
+        ssize_t n = readlink(path, buf, size - 1);
+        if (n < 0) {
+            *err = f_failure(errno);
+            free(buf);
+            return NULL;
+        }
+        if ((size_t)n < size - 1) {
+            buf[n] = '\0';
+            return buf;
+        }
+    }
+}
+
+static int64_t koka_resolve_dir_target(const char *abs_path, char **out_resolved) {
+    struct koka_parts cur = {0};
+    struct koka_parts pending = {0};
+    int64_t rc = 0;
+    int hops = 0;
+    if (koka_parts_split(abs_path, &pending) != 0) {
+        rc = RC_UNSUPPORTED;
+        goto done;
+    }
+    size_t head = 0;
+    while (head < pending.len) {
+        char *comp = pending.items[head];
+        pending.items[head++] = NULL;
+        if (strcmp(comp, ".") == 0) {
+            free(comp);
+            continue;
+        }
+        if (strcmp(comp, "..") == 0) {
+            free(comp);
+            if (cur.len > 0) {
+                free(cur.items[--cur.len]);
+            }
+            continue;
+        }
+        if (koka_parts_push_n(&cur, comp, strlen(comp)) != 0) {
+            free(comp);
+            rc = RC_UNSUPPORTED;
+            goto done;
+        }
+        free(comp);
+        char *cand = koka_parts_join(&cur);
+        if (cand == NULL) {
+            rc = RC_UNSUPPORTED;
+            goto done;
+        }
+        struct stat st;
+        if (lstat(cand, &st) == 0) {
+            if (S_ISLNK(st.st_mode)) {
+                if (++hops > 40) {
+                    free(cand);
+                    rc = RC_INVALID;
+                    goto done;
+                }
+                int64_t lerr = 0;
+                char *target = koka_readlink_alloc(cand, &lerr);
+                free(cand);
+                if (target == NULL) {
+                    rc = lerr;
+                    goto done;
+                }
+                /* Pop the symlink name itself; if target is absolute reset `cur`. */
+                free(cur.items[--cur.len]);
+                if (target[0] == '/') {
+                    koka_parts_free(&cur);
+                }
+                /* Compact remaining pending entries so prepend keeps exact order. */
+                size_t rem = pending.len - head;
+                memmove(pending.items, pending.items + head, rem * sizeof(char *));
+                pending.len = rem;
+                head = 0;
+                struct koka_parts tparts = {0};
+                int sret = koka_parts_split(target, &tparts);
+                free(target);
+                if (sret != 0 || koka_parts_prepend(&pending, &tparts) != 0) {
+                    koka_parts_free(&tparts);
+                    rc = RC_UNSUPPORTED;
+                    goto done;
+                }
+                /* Ownership of strings transferred into `pending`. */
+                free(tparts.items);
+                continue;
+            }
+            if (!S_ISDIR(st.st_mode)) {
+                free(cand);
+                rc = RC_NOT_DIRECTORY;
+                goto done;
+            }
+            free(cand);
+        } else {
+            int e = errno;
+            free(cand);
+            if (e != ENOENT) {
+                rc = f_failure(e);
+                goto done;
+            }
+        }
+    }
+    *out_resolved = koka_parts_join(&cur);
+    if (*out_resolved == NULL) rc = RC_UNSUPPORTED;
+done:
+    for (size_t i = head; i < pending.len; i++) free(pending.items[i]);
+    free(pending.items);
+    koka_parts_free(&cur);
+    return rc;
+}
+
+static int64_t f_koka_ensure_dir(const int64_t *argv) {
+    char *raw = h_c_string(argv[0]);
+    if (raw == NULL || raw[0] == '\0') {
+        free(raw);
+        return RC_INVALID;
+    }
+    mode_t req_mode = argv[1] < 0 ? 0755 : (mode_t)(argv[1] & 07777);
+    const char *env_root = getenv("MIMOID_KOKA_APPROVED_OUT");
+    char *approved = NULL;
+    char *cwd = NULL;
+    char *abs_path = NULL;
+    char *resolved = NULL;
+    int64_t rc = 0;
+
+    if (env_root != NULL && env_root[0] != '\0') {
+        approved = realpath(env_root, NULL);
+        if (approved == NULL) {
+            rc = RC_PERMISSION;
+            goto done;
+        }
+    }
+    cwd = getcwd(NULL, 0);
+    if (cwd == NULL) {
+        rc = f_failure(errno);
+        goto done;
+    }
+    if (approved == NULL) {
+        approved = realpath(cwd, NULL);
+        if (approved == NULL) {
+            rc = f_failure(errno);
+            goto done;
+        }
+    }
+    if (raw[0] == '/') {
+        abs_path = strdup(raw);
+    } else {
+        size_t len = strlen(cwd) + 1 + strlen(raw) + 1;
+        abs_path = (char *)malloc(len);
+        if (abs_path != NULL) {
+            strcpy(abs_path, cwd);
+            strcat(abs_path, "/");
+            strcat(abs_path, raw);
+        }
+    }
+    if (abs_path == NULL) {
+        rc = RC_UNSUPPORTED;
+        goto done;
+    }
+    rc = koka_resolve_dir_target(abs_path, &resolved);
+    if (rc != 0) goto done;
+    if (!koka_path_within(resolved, approved)) {
+        rc = RC_PERMISSION;
+        goto done;
+    }
+    size_t rlen = strlen(approved);
+    if (strlen(resolved) <= rlen) {
+        /* Target is the approved root itself, which already exists. */
+        rc = 0;
+        goto done;
+    }
+    size_t start = (rlen == 1 && approved[0] == '/') ? 1 : rlen + 1;
+    char *prefix = strdup(resolved);
+    if (prefix == NULL) {
+        rc = RC_UNSUPPORTED;
+        goto done;
+    }
+    size_t total_len = strlen(prefix);
+    for (size_t i = start; i <= total_len; i++) {
+        if (prefix[i] == '/' || prefix[i] == '\0') {
+            char saved = prefix[i];
+            prefix[i] = '\0';
+            struct stat st;
+            if (lstat(prefix, &st) == 0) {
+                if (!S_ISDIR(st.st_mode)) {
+                    rc = RC_NOT_DIRECTORY;
+                    free(prefix);
+                    goto done;
+                }
+            } else if (errno == ENOENT) {
+                if (mkdir(prefix, req_mode) != 0) {
+                    if (errno == EEXIST) {
+                        if (lstat(prefix, &st) != 0 || !S_ISDIR(st.st_mode)) {
+                            rc = RC_NOT_DIRECTORY;
+                            free(prefix);
+                            goto done;
+                        }
+                    } else {
+                        rc = f_failure(errno);
+                        free(prefix);
+                        goto done;
+                    }
+                }
+            } else {
+                rc = f_failure(errno);
+                free(prefix);
+                goto done;
+            }
+            prefix[i] = saved;
+        }
+    }
+    free(prefix);
+done:
+    free(raw);
+    free(approved);
+    free(cwd);
+    free(abs_path);
+    free(resolved);
+    return rc;
+}
 F_CALL(f_unlink, unlink(path))
 F_CALL(f_rmdir, rmdir(path))
 F_CALL(f_chmod, chmod(path, (mode_t)argv[1]))

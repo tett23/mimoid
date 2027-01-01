@@ -236,27 +236,32 @@ fn all_23_exprs_roundtrip_module() -> FrontendCoreModule {
         body: Box::new(FrontendExpr::Perform {
             eff: None,
             op: "Ask".to_owned(),
+            effect_key: None,
             args: vec![FrontendExpr::Perform {
                 eff: Some("Eff".to_owned()),
                 op: "Yield".to_owned(),
+                effect_key: None,
                 args: vec![FrontendExpr::IntLit(7)],
             }],
         }),
         handlers: vec![
             FrontendHandler {
                 op: "Ask".to_owned(),
+                effect_match: None,
                 params: vec![],
                 kind: HandlerKind::TailResumptive,
                 body: FrontendExpr::Resume(Box::new(FrontendExpr::IntLit(1))),
             },
             FrontendHandler {
                 op: "Yield".to_owned(),
+                effect_match: None,
                 params: vec!["v".to_owned()],
                 kind: HandlerKind::GeneralCont,
                 body: FrontendExpr::Resume(Box::new(FrontendExpr::Var("v".to_owned()))),
             },
             FrontendHandler {
                 op: "Abort".to_owned(),
+                effect_match: None,
                 params: vec![],
                 kind: HandlerKind::Abortive,
                 body: FrontendExpr::IntLit(-99),
@@ -459,6 +464,7 @@ fn compilable_23_exprs_module() -> FrontendCoreModule {
                                             body: Box::new(FrontendExpr::Perform {
                                                 eff: Some("Ask".to_owned()),
                                                 op: "get".to_owned(),
+                                                effect_key: None,
                                                 args: vec![FrontendExpr::CallClosure {
                                                     closure: Box::new(FrontendExpr::Closure {
                                                         func: "inc_clo".to_owned(),
@@ -489,6 +495,7 @@ fn compilable_23_exprs_module() -> FrontendCoreModule {
                             }),
                             handlers: vec![FrontendHandler {
                                 op: "get".to_owned(),
+                                effect_match: None,
                                 params: vec!["v".to_owned()],
                                 kind: HandlerKind::TailResumptive,
                                 body: FrontendExpr::Resume(Box::new(FrontendExpr::Var(
@@ -643,6 +650,7 @@ fn adr0016_i2_crate_api_no_deps_and_no_emet_boundary() {
                                     FrontendExpr::Perform {
                                         eff: Some("Ask".to_owned()),
                                         op: "get".to_owned(),
+                                        effect_key: None,
                                         args: vec![],
                                     },
                                 ],
@@ -652,6 +660,7 @@ fn adr0016_i2_crate_api_no_deps_and_no_emet_boundary() {
                     }),
                     handlers: vec![FrontendHandler {
                         op: "get".to_owned(),
+                        effect_match: None,
                         params: vec![],
                         kind: HandlerKind::TailResumptive,
                         body: FrontendExpr::Resume(Box::new(FrontendExpr::IntLit(2))),

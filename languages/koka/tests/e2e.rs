@@ -933,7 +933,7 @@ fn adr0052_i6_ambiguous_name_used_qualified_is_accepted() {
 
 #[test]
 fn adr0052_i7_non_pub_names_are_not_visible_to_other_modules() {
-    let util = "type tc\n  T(x : int)\n\nfun g(x : int) : int\n  x\n";
+    let util = "module util\n\ntype tc\n  T(x : int)\n\nfun g(x : int) : int\n  x\n";
     adr0052_assert_error(
         &[
             ("main.kk", "import util\n\nfun main()\n  println(g(1))\n"),
@@ -1453,11 +1453,10 @@ fun main()
     );
 }
 
-/// Skipping the innermost handler of an effect is not supported.
+/// Multi-effect masks that include a handled effect and `mask behind` are not supported.
 #[test]
 fn a_mask_of_a_handled_effect_is_an_error() {
     for (body, at) in [
-        ("mask<ask>{ ask() }", "7:5"),
         ("mask<div,ask>(fn() ask())", "7:5"),
         ("mask behind<exn>{ ask() }", "7:5"),
     ] {
@@ -1468,6 +1467,74 @@ fn a_mask_of_a_handled_effect_is_an_error() {
         let expected = format!("{at}: unsupported expression `InjectExpr`");
         assert!(error.contains(&expected), "{src}\n{error}");
     }
+}
+
+/// Overloaded constructors imported from different modules pick the matching arity and tag.
+#[test]
+fn overloaded_imported_constructors_resolve_by_arity_and_type() {
+    assert_program_prints(
+        &[
+            (
+                "main.kk",
+                r#"import wrap
+fun main()
+  val e = std/core/exn/Exception("oops", ExnError)
+  val r = Exception(e)
+  match r
+    Exception(inner) -> println(inner.message)
+"#,
+            ),
+            (
+                "wrap.kk",
+                r#"pub type wrap-result
+  Exception(error : exception)
+"#,
+            ),
+        ],
+        "oops\n",
+    );
+}
+
+/// Module-qualified + locally-qualified names (`pkg/mod/ns/name`) resolve properly.
+#[test]
+fn module_and_locally_qualified_name_resolves() {
+    assert_program_prints(
+        &[
+            (
+                "main.kk",
+                r#"import pkg/inner
+fun main()
+  println(pkg/inner/ns/greet(21))
+"#,
+            ),
+            (
+                "pkg/inner.kk",
+                r#"pub fun ns/greet(n : int) : int
+  n * 2
+"#,
+            ),
+        ],
+        "42\n",
+    );
+}
+
+/// Multi-constructor types expose accessors for fields shared by all constructors.
+#[test]
+fn shared_field_accessor_across_constructors() {
+    assert_program_prints(
+        &[(
+            "main.kk",
+            r#"type cmd
+  Start(revision : int, label : string)
+  Stop(revision : int)
+fun main()
+  val a = Start(7, "go")
+  val b = Stop(11)
+  println(a.revision + b.revision)
+"#,
+        )],
+        "18\n",
+    );
 }
 
 /// A function that reaches its call through another function, a list, a field or a reference
@@ -1560,5 +1627,238 @@ fun main()
 "#,
         )],
         "[2,3]\n[3,12]\n12\n12\n4\n5\n[4,10,18]\n[1,2]\n[3,8]\na-b\n3\n[27,9]\n",
+    );
+}
+
+#[test]
+fn list_argument_disambiguates_overloaded_calls_from_parameter_type() {
+    assert_program_prints(
+        &[(
+            "list_arg_overload.kk",
+            r#"type attr
+  Attr(name : string, value : string)
+
+fun id(value : string) : attr
+  Attr("id", value)
+
+fun render(label : string, attrs : list<attr> = []) : string
+  val body = attrs.map(fn(Attr(k, v)) k ++ "=" ++ v).join(",")
+  label ++ ":" ++ body
+
+fun main()
+  println(render("loading", attrs=[id("state")]))
+  println(render("ready", [id("ok")]))
+"#,
+        )],
+        "loading:id=state\nready:id=ok\n",
+    );
+}
+
+#[test]
+fn unsafe_ptr_eq_compares_ref_identity() {
+    assert_program_prints(
+        &[(
+            "ptr_eq.kk",
+            r#"import std/core/unsafe
+
+fun main()
+  val a = ref(1)
+  val b = ref(1)
+  println(unsafe-ptr-eq(a, a))
+  println(unsafe-ptr-eq(a, b))
+"#,
+        )],
+        "True\nFalse\n",
+    );
+}
+
+#[test]
+fn identity_inline_extern_returns_argument() {
+    assert_program_prints(
+        &[(
+            "id_extern.kk",
+            r##"extern box-val(x : a) : any
+  inline "#1"
+
+extern unbox-val(x : any) : a
+  inline "#1"
+
+fun main()
+  val v : int = unbox-val(box-val(42))
+  println(v)
+"##,
+        )],
+        "42\n",
+    );
+}
+
+#[test]
+fn dot_call_distinguishes_same_named_types_across_modules() {
+    assert_program_prints(
+        &[
+            (
+                "main.kk",
+                r#"import inner
+
+abstract type wrap
+  Public-wrap(v : inner/wrap)
+
+fun unwrap(w : wrap) : inner/wrap
+  match w
+    Public-wrap(x) -> x
+
+pub fun wrap/value(w : wrap) : int
+  w.unwrap.value + 1
+
+fun main()
+  val w = Public-wrap(inner/make(41))
+  println(w.value)
+"#,
+            ),
+            (
+                "inner.kk",
+                r#"module inner
+
+abstract type wrap
+  Inner-wrap(n : int)
+
+pub fun make(n : int) : wrap
+  Inner-wrap(n)
+
+pub fun wrap/value(w : wrap) : int
+  match w
+    Inner-wrap(n) -> n
+"#,
+            ),
+        ],
+        "42\n",
+    );
+}
+
+#[test]
+fn fun_effect_op_exception_runs_inner_finally() {
+    assert_program_prints(
+        &[(
+            "fun_op_finally.kk",
+            r#"effect ask
+  fun boom() : int
+
+fun main()
+  val r = mask<exn>
+    error/try fn()
+      with fun boom()
+        throw("kaboom")
+      finally(fn() println("fin"), fn()
+        boom()
+      )
+  match r
+    Ok(v) -> println("Ok=" ++ v.show)
+    Error(e) -> println("Err=" ++ e.message)
+"#,
+        )],
+        "fin\nErr=kaboom\n",
+    );
+}
+
+#[test]
+fn effect_op_overloads_with_same_named_helper_function() {
+    assert_program_prints(
+        &[(
+            "eff_overload.kk",
+            r#"effect cancel-eff
+  ctl cancel(code : int) : int
+
+pub fun noscope/cancel() : cancel-eff int
+  cancel(42)
+
+fun main()
+  with ctl cancel(code)
+    resume(code + 1)
+  println(cancel())
+  println(cancel(10))
+"#,
+        )],
+        "43\n11\n",
+    );
+}
+
+#[test]
+fn extend_type_shares_identity_with_imported_open_type() {
+    assert_program_prints(
+        &[(
+            "ext_type.kk",
+            r#"pub extend type exception-info
+  CustomInfo
+
+fun info-of(e : exception) : exception-info
+  e.info
+
+fun main()
+  val r = error/try fn()
+    throw("boom", CustomInfo)
+  match r
+    Ok(_) -> println("ok")
+    Error(e) -> match info-of(e)
+      CustomInfo -> println("custom:" ++ e.message)
+      _ -> println("other")
+"#,
+        )],
+        "custom:boom\n",
+    );
+}
+
+#[test]
+fn returned_lambda_inherits_expanded_return_alias_params() {
+    assert_program_prints(
+        &[(
+            "ret_alias_lam.kk",
+            r#"pub type box<a>
+  con Box(value : a)
+
+pub alias transform<a,b> = box<a> -> box<b>
+pub alias str-transform<b> = transform<string, b>
+
+pub fun map(b : box<a>, f : a -> b) : box<b>
+  match b
+    Box(x) -> Box(f(x))
+
+fun shout() : str-transform<string>
+  fn(src)
+    src.map(fn(s) s ++ "!")
+
+fun main()
+  val f = shout()
+  match f(Box("hi"))
+    Box(s) -> println(s)
+"#,
+        )],
+        "hi!\n",
+    );
+}
+
+#[test]
+fn overloaded_zero_arg_call_disambiguated_by_dot_receiver() {
+    assert_program_prints(
+        &[(
+            "dot_recv_overload.kk",
+            r#"pub type bag<a>
+  con Bag(items : list<a>)
+
+pub fun empty() : bag<a>
+  Bag([])
+
+pub fun count-bag(b : bag<a>) : int
+  match b
+    Bag(xs) -> xs.length
+
+fun main()
+  // `empty()` collides with `std/core/vector/empty` and `std/core/types/cctx/empty`.
+  println(empty().count-bag())
+  println(count-bag(empty()))
+  val b = (empty() : bag<int>)
+  println(b.count-bag())
+"#,
+        )],
+        "0\n0\n0\n",
     );
 }

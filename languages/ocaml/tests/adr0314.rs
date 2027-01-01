@@ -43,6 +43,48 @@ fn assert_errors(cases: &[(&str, &str)]) {
 }
 
 #[test]
+fn adr0314_i1_complete_record_uses_the_selected_field_shape() {
+    let source = r#"
+type writer = { data : int -> output; port : int }
+and output = named:int -> int -> int
+type other = { data : int; count : int }
+let chosen = { data = (fun v ~named n -> v + named + n); port = 42 }
+let () = print_int chosen.port
+"#;
+    assert_files_print(&[("main.ml", source)], "42");
+}
+
+#[test]
+fn adr0314_i1_paired_interface_contributes_labels_without_defining_externals() {
+    let files = [
+        (
+            "main.ml",
+            "let () = print_int (Api.id (Api.diff ~b:2 ~a:44))",
+        ),
+        (
+            "api.ml",
+            r#"external id : int -> int = "%identity"
+let diff ~a ~b = a - b"#,
+        ),
+        (
+            "api.mli",
+            r#"external id : int -> int = "%identity"
+val diff : a:int -> b:int -> int"#,
+        ),
+    ];
+    let modules = try_compile(&files).unwrap();
+    assert_eq!(
+        modules
+            .iter()
+            .flat_map(|module| &module.funcs)
+            .filter(|func| func.name == "Api__id")
+            .count(),
+        1,
+    );
+    assert_e2e_without_and_with_optimization(&modules, "42");
+}
+
+#[test]
 fn adr0314_a1_calls_with_labels() {
     assert_prints(
         r#"
@@ -356,4 +398,48 @@ fn adr0314_i1_nested_interface_gives_labels() {
         ),
     ];
     assert_files_print(&files, "4");
+}
+
+#[test]
+fn adr0314_i1_record_fields_agree_on_call_shape_across_result_types() {
+    let source = r#"
+module Parser = struct
+  type 'a t = Done of 'a
+  type 'a partial = { committed : int; continue : int -> off:int -> 'a t }
+end
+module Exported = struct
+  type 'a state = Done of 'a
+  type 'a partial = { committed : int; continue : int -> off:int -> 'a state }
+end
+include Parser
+include Exported
+let run p = p.continue ~off:2 p.committed
+let () =
+  let p : int Exported.partial = { committed = 40; continue = (fun x ~off -> Exported.Done (x + off)) } in
+  match run p with Exported.Done n -> print_int n
+"#;
+    let modules = mimoid_lang_common::cli::compile_program(
+        &mimoid_ocaml::lower::FRONTEND,
+        &[mimoid_lang_common::cli::SourceText::utf8("main.ml", source)],
+    )
+    .unwrap();
+    mimoid_lang_common::harness::assert_e2e_wasm_and_native(&modules, "42");
+}
+
+#[test]
+fn adr0314_i4_record_fields_with_different_parameter_labels_remain_ambiguous() {
+    let source = r#"
+type first = { continue : off:int -> int }
+type second = { continue : len:int -> int }
+let f p = p.continue ~off:3
+"#;
+    let error = mimoid_lang_common::cli::compile_program(
+        &mimoid_ocaml::lower::FRONTEND,
+        &[mimoid_lang_common::cli::SourceText::utf8("main.ml", source)],
+    )
+    .unwrap_err();
+    assert!(
+        error.contains("the labels of `p.continue` are not known"),
+        "{error}"
+    );
 }

@@ -47,14 +47,10 @@ fn section_lambda(expr: &CstNode) -> Option<CstNode> {
     let (operator, holes) = section_parts(op)?;
     let names = ["section-left", "section-right"];
     let [left, right] = std::array::from_fn(|index| {
-        let span = holes[index].clone();
-        let id = rule(
-            "IdCon",
-            span.clone(),
-            vec![identifier(names[index], span.clone())],
-        );
-        let atom = rule("Atom", span.clone(), vec![id]);
-        let app = rule("AppExpr", span.clone(), vec![atom]);
+        let span = holes[index];
+        let id = rule("IdCon", span, vec![identifier(names[index], span)]);
+        let atom = rule("Atom", span, vec![id]);
+        let app = rule("AppExpr", span, vec![atom]);
         rule("PrefixExpr", span, vec![app])
     });
     let mut body = expr.clone();
@@ -91,22 +87,18 @@ fn selector_body(expr: &CstNode, op: &CstNode) -> Option<(CstNode, Span)> {
         return None;
     }
 
-    let hole = wildcard.span.clone();
-    let receiver = rule(
-        "IdCon",
-        hole.clone(),
-        vec![identifier(SELECTOR_RECEIVER, hole.clone())],
-    );
-    let atom = rule("Atom", atom.span.clone(), vec![receiver]);
-    let app = rule("AppExpr", app.span.clone(), vec![atom, suffix.clone()]);
-    let prefix = rule("PrefixExpr", prefix.span.clone(), vec![app]);
+    let hole = wildcard.span;
+    let receiver = rule("IdCon", hole, vec![identifier(SELECTOR_RECEIVER, hole)]);
+    let atom = rule("Atom", atom.span, vec![receiver]);
+    let app = rule("AppExpr", app.span, vec![atom, suffix.clone()]);
+    let prefix = rule("PrefixExpr", prefix.span, vec![app]);
     let mut body = expr.clone();
     body.children[0].children[0].children = vec![prefix];
     Some((body, hole))
 }
 
 fn lambda<const N: usize>(body: CstNode, names: [&str; N], holes: [Span; N]) -> CstNode {
-    let span = body.span.clone();
+    let span = body.span;
     let params = names
         .into_iter()
         .zip(holes)
@@ -115,15 +107,11 @@ fn lambda<const N: usize>(body: CstNode, names: [&str; N], holes: [Span; N]) -> 
             rule("Parameter", span, vec![rule("ParNormal", span, vec![pat])])
         })
         .collect();
-    let def = rule(
-        "FunDef",
-        span.clone(),
-        vec![rule("Parameters", span.clone(), params)],
-    );
-    let body = rule("BlockExpr", span.clone(), vec![body]);
+    let def = rule("FunDef", span, vec![rule("Parameters", span, params)]);
+    let body = rule("BlockExpr", span, vec![body]);
     rule(
         "Lambda",
-        span.clone(),
+        span,
         vec![def, rule("BodyExpr", span, vec![body])],
     )
 }
@@ -141,26 +129,26 @@ fn section_parts(op: &CstNode) -> Option<(CstNode, [Span; 2])> {
                 return None;
             }
             let span = &wildcard.span;
-            let mut first = span.start.clone();
+            let mut first = span.start;
             first.column += 1;
             first.offset += 1;
-            let mut second = first.clone();
+            let mut second = first;
             second.column += 1;
             second.offset += 1;
             let left = Span {
-                start: span.start.clone(),
-                end: first.clone(),
+                start: span.start,
+                end: first,
             };
             let middle = Span {
                 start: first,
-                end: second.clone(),
+                end: second,
             };
             let right = Span {
                 start: second,
-                end: span.end.clone(),
+                end: span.end,
             };
-            let op = token("OpTok", "-", middle.clone());
-            let bin = rule("BinOp", middle.clone(), vec![op]);
+            let op = token("OpTok", "-", middle);
+            let bin = rule("BinOp", middle, vec![op]);
             Some((rule("OperatorVar", middle, vec![bin]), [left, right]))
         }
         _ => None,
@@ -169,7 +157,7 @@ fn section_parts(op: &CstNode) -> Option<(CstNode, [Span; 2])> {
 
 fn hole_span(prefix: &CstNode) -> Option<Span> {
     let token = wildcard(prefix)?;
-    (token.text == "_").then(|| token.span.clone())
+    (token.text == "_").then_some(token.span)
 }
 
 fn wildcard(prefix: &CstNode) -> Option<&CstNode> {
@@ -191,11 +179,7 @@ fn wildcard(prefix: &CstNode) -> Option<&CstNode> {
 }
 
 fn identifier(name: &str, span: Span) -> CstNode {
-    rule(
-        "QIdentifier",
-        span.clone(),
-        vec![token("VarIdTok", name, span)],
-    )
+    rule("QIdentifier", span, vec![token("VarIdTok", name, span)])
 }
 
 fn token(kind: &str, text: &str, span: Span) -> CstNode {

@@ -4,15 +4,17 @@
 
 use super::exceptions::{INVALID_CAST, NULL_REFERENCE, raise};
 use super::{
-    Binding, LowerCtx, TAG_DECLARED, TAG_EXCEPTION, TAG_NONE, TAG_OBJECT, TypeMemberInfo,
-    TypedExpr, atomic_base_ident, case_expr, contains_ident, error_at, unsupported_type_test,
+    Binding, LowerCtx, TAG_DECLARED, TAG_EXCEPTION, TAG_NONE, TAG_OBJECT, TAG_TUPLE2,
+    TAG_VALUE_NONE, TypeMemberInfo, TypedExpr, atomic_base_ident, case_expr, contains_ident,
+    error_at, unsupported_type_test,
 };
 use crate::typeck::{
-    ARRAY, BIGINT, BOOL, CHAR, EXN, FLOAT, FLOAT32, INT, LAZY, LIST, OBJ, OPTION, REF, RESULT, SEQ,
-    STRING, TESTED, UNIT, VALUE_OPTION, argument_of, is_integer, tuple_items,
+    ARRAY, BIGINT, BOOL, CHAR, EXN, FLOAT, FLOAT32, HASH_SET, INT, LAZY, LIST, OBJ, OPTION, REF,
+    RESULT, SEQ, STRING, TESTED, UNIT, VALUE_OPTION, argument_of, is_integer, tuple_items,
 };
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, PrimOp as P};
 use mimoid_lang_common::ast_kit::Pat;
+use mimoid_lang_common::exact;
 use mimoid_lang_common::infer::{RuntimeKind, is_determined, place_of};
 use mimoid_lang_common::ir::{
     app, bool_lit, if_else, int, let_in, make_con, p1, p2, rt_putstr, str_lit, unit,
@@ -202,6 +204,7 @@ impl LowerCtx {
             RESULT => "Microsoft.FSharp.Core.FSharpResult`2",
             REF => "Microsoft.FSharp.Core.FSharpRef`1",
             LAZY => "System.Lazy`1",
+            HASH_SET => "System.Collections.Generic.HashSet`1",
             SEQ => "System.Collections.Generic.IEnumerable`1",
             _ => {
                 let ty = self.env.inference.runtime_types.get(con)?;
@@ -569,9 +572,295 @@ impl LowerCtx {
         }
     }
 
+    /// `Unchecked.defaultof<'T>` for the inferred type `ty`.
+    pub(super) fn default_value(&self, ty: Option<&Ty>) -> TypedExpr {
+        let Some(ty) = ty else {
+            return TypedExpr::scalar(int(0)); // default: zero or `null` for an unknown type
+        };
+        if is_object(ty) {
+            return TypedExpr::scalar(null()).of_type(ty);
+        }
+        if *ty == Ty::con(FLOAT) || *ty == Ty::con(FLOAT32) {
+            return TypedExpr::float(FrontendExpr::FloatLit(0.0)).of_type(ty);
+        }
+        if *ty == Ty::con(BIGINT) {
+            return TypedExpr::scalar(exact::lit(0)).of_type(ty);
+        }
+        if *ty == Ty::con(BOOL) {
+            return TypedExpr::scalar(bool_lit(false)).of_type(ty);
+        }
+        if *ty == Ty::con(UNIT) {
+            return TypedExpr::scalar(unit()).of_type(ty);
+        }
+        if *ty == Ty::con(STRING) {
+            return TypedExpr::string(int(0)).of_type(ty); // default: `null`
+        }
+        if argument_of(ty, OPTION).is_some() {
+            return TypedExpr::scalar(make_con(TAG_NONE, "None", Vec::new())).of_type(ty);
+        }
+        if argument_of(ty, VALUE_OPTION).is_some() {
+            return TypedExpr::scalar(make_con(TAG_VALUE_NONE, "ValueNone", Vec::new()))
+                .of_type(ty);
+        }
+        TypedExpr::scalar(int(0)).of_type(ty) // default: zero or `null`
+    }
+
+    /// `isNull x` (`Microsoft.FSharp.Core.Operators.isNull`).
+    pub(super) fn test_is_null(&mut self, x: TypedExpr) -> TypedExpr {
+        if x.ty.as_ref().is_some_and(is_object) {
+            let test = app(self.null_test(true, str_lit("")), vec![x.expr]);
+            return TypedExpr::scalar(test).of_type(&Ty::con(BOOL));
+        }
+        if x.ty
+            .as_ref()
+            .is_some_and(|t| argument_of(t, OPTION).is_some())
+        {
+            let none = FrontendAlt {
+                tag: TAG_NONE,
+                ctor_name: "None".to_owned(),
+                bindings: Vec::new(),
+                body: bool_lit(true),
+            };
+            return TypedExpr::scalar(case_expr(x.expr, vec![none], Some(bool_lit(false))))
+                .of_type(&Ty::con(BOOL));
+        }
+        let test = if self.may_have_objects() {
+            self.null_test(false, str_lit(""))
+        } else {
+            self.runtime("is_null", |ctx, name| {
+                let body = if_else(is_small("x"), p2(P::Eq, var("x"), int(0)), bool_lit(false));
+                ctx.define(name, &["x"], body);
+            })
+        };
+        TypedExpr::scalar(app(test, vec![x.expr])).of_type(&Ty::con(BOOL))
+    }
+
+    fn is_value_type(ty: &Ty) -> bool {
+        matches!(
+            ty.head_con(),
+            Some(
+                INT | "int64"
+                    | "int16"
+                    | "sbyte"
+                    | "byte"
+                    | "uint16"
+                    | "uint32"
+                    | "uint64"
+                    | "nativeint"
+                    | "unativeint"
+                    | FLOAT
+                    | FLOAT32
+                    | BOOL
+                    | CHAR
+                    | BIGINT
+                    | UNIT
+                    | VALUE_OPTION
+            )
+        )
+    }
+
+    fn is_boxed_value_type(ty_name: &str) -> FrontendExpr {
+        const EXACT: [&str; 16] = [
+            "System.Boolean",
+            "System.Char",
+            "System.SByte",
+            "System.Byte",
+            "System.Int16",
+            "System.UInt16",
+            "System.Int32",
+            "System.UInt32",
+            "System.Int64",
+            "System.UInt64",
+            "System.IntPtr",
+            "System.UIntPtr",
+            "System.Single",
+            "System.Double",
+            "System.Numerics.BigInteger",
+            "Microsoft.FSharp.Core.Unit",
+        ];
+        let names: Vec<String> = EXACT.iter().map(|s| (*s).to_owned()).collect();
+        let exact_match = one_of(ty_name, &names);
+        // `Microsoft.FSharp.Core.FSharpValueOption`1[...]` starts with length 42.
+        let vopt_prefix = "Microsoft.FSharp.Core.FSharpValueOption`1[";
+        let vopt_len = vopt_prefix.len() as i64;
+        let is_vopt = if_else(
+            p2(P::Ge, p1(P::StrLen, var(ty_name)), int(vopt_len)),
+            p2(
+                P::StrEq,
+                mimoid_lang_common::ir::prim(
+                    P::StrSlice,
+                    vec![var(ty_name), int(0), int(vopt_len)],
+                ),
+                str_lit(vopt_prefix),
+            ),
+            bool_lit(false),
+        );
+        if_else(exact_match, bool_lit(true), is_vopt)
+    }
+
+    fn ref_eq_runtime(&mut self) -> String {
+        self.runtime("object_reference_equals", |ctx, name| {
+            // Unpack a value into `(tag, payload)` where tag is:
+            //   0 = null, 1 = boxed value type (never ReferenceEquals anything), 2 = reference identity
+            let classify = |v: &str, tag_out: &str, pay_out: &str, cont: FrontendExpr| {
+                let bind_pair = |tag: i64, pay: FrontendExpr| {
+                    make_con(TAG_TUPLE2, "_Tuple2", vec![int(tag), pay])
+                };
+                let is_val = Self::is_boxed_value_type("_type");
+                let from_obj = if_else(
+                    is_kind(NULL),
+                    bind_pair(0, int(0)),
+                    if_else(
+                        if_else(is_kind(NAMED), is_val, bool_lit(false)),
+                        bind_pair(1, int(0)),
+                        bind_pair(2, var("_value")),
+                    ),
+                );
+                let non_small = case_expr(
+                    var(v),
+                    vec![object_alt(from_obj)],
+                    Some(bind_pair(2, var(v))),
+                );
+                let classified = if_else(
+                    is_small(v),
+                    if_else(
+                        p2(P::Eq, var(v), int(0)),
+                        bind_pair(0, int(0)),
+                        bind_pair(2, var(v)),
+                    ),
+                    non_small,
+                );
+                case_expr(
+                    classified,
+                    vec![FrontendAlt {
+                        tag: TAG_TUPLE2,
+                        ctor_name: "_Tuple2".to_owned(),
+                        bindings: vec![tag_out.to_owned(), pay_out.to_owned()],
+                        body: cont,
+                    }],
+                    None,
+                )
+            };
+            let compare = if_else(
+                p2(P::Eq, var("ta"), int(0)),
+                p2(P::Eq, var("tb"), int(0)),
+                if_else(
+                    p2(P::Eq, var("tb"), int(0)),
+                    bool_lit(false),
+                    if_else(
+                        p2(P::Eq, var("ta"), int(1)),
+                        bool_lit(false),
+                        if_else(
+                            p2(P::Eq, var("tb"), int(1)),
+                            bool_lit(false),
+                            p2(P::Eq, var("pa"), var("pb")),
+                        ),
+                    ),
+                ),
+            );
+            let body = classify("a", "ta", "pa", classify("b", "tb", "pb", compare));
+            ctx.define(name, &["a", "b"], body);
+        })
+    }
+
+    pub(super) fn object_reference_equals_pair(
+        &mut self,
+        a: FrontendExpr,
+        a_ty: Option<&Ty>,
+        b: FrontendExpr,
+        b_ty: Option<&Ty>,
+    ) -> TypedExpr {
+        if a_ty.is_some_and(Self::is_value_type) || b_ty.is_some_and(Self::is_value_type) {
+            // In .NET, `Object.ReferenceEquals` boxes value-type operands separately.
+            return TypedExpr::scalar(let_in("_rea", a, let_in("_reb", b, bool_lit(false))))
+                .of_type(&Ty::con(BOOL));
+        }
+        let is_lit_null = |e: &FrontendExpr, ty: Option<&Ty>| {
+            is_null_literal(e)
+                || (matches!(e, FrontendExpr::IntLit(0))
+                    && !ty.is_some_and(Self::is_value_type)
+                    && !ty.is_some_and(is_object))
+        };
+        let (a_null, b_null) = (is_lit_null(&a, a_ty), is_lit_null(&b, b_ty));
+        if a_null && b_null {
+            return TypedExpr::scalar(bool_lit(true)).of_type(&Ty::con(BOOL));
+        }
+        if b_null {
+            let x = match a_ty {
+                Some(ty) => TypedExpr::scalar(a).of_type(ty),
+                None => TypedExpr::scalar(a),
+            };
+            return self.test_is_null(x);
+        }
+        if a_null {
+            let x = match b_ty {
+                Some(ty) => TypedExpr::scalar(b).of_type(ty),
+                None => TypedExpr::scalar(b),
+            };
+            return self.test_is_null(x);
+        }
+        if a_ty.is_some_and(is_object) || b_ty.is_some_and(is_object) || self.may_have_objects() {
+            let helper = self.ref_eq_runtime();
+            return TypedExpr::scalar(app(helper, vec![a, b])).of_type(&Ty::con(BOOL));
+        }
+        TypedExpr::scalar(p2(P::Eq, a, b)).of_type(&Ty::con(BOOL))
+    }
+
+    /// `System.Object.ReferenceEquals(a, b)` with .NET reference-identity semantics.
+    pub(super) fn object_reference_equals(
+        &mut self,
+        node: &CstNode,
+        args: Vec<TypedExpr>,
+    ) -> Result<TypedExpr, String> {
+        let [arg] = args.as_slice() else {
+            return Err(error_at(
+                node,
+                "unsupported call of `System.Object.ReferenceEquals`",
+            ));
+        };
+        let parts = arg.ty.as_ref().and_then(tuple_items).unwrap_or_default();
+        let (a_ty, b_ty) = match parts.as_slice() {
+            [a, b] => (Some(*a), Some(*b)),
+            _ => (None, None),
+        };
+        match &arg.expr {
+            FrontendExpr::MakeCon {
+                tag: TAG_TUPLE2,
+                fields,
+                ..
+            } if fields.len() == 2 => Ok(self.object_reference_equals_pair(
+                fields[0].clone(),
+                a_ty,
+                fields[1].clone(),
+                b_ty,
+            )),
+            _ if parts.len() == 2 => {
+                let [av, bv] = ["_rea", "_reb"].map(|n| self.fresh.fresh(n));
+                let body = self
+                    .object_reference_equals_pair(var(&av), a_ty, var(&bv), b_ty)
+                    .expr;
+                Ok(TypedExpr::scalar(case_expr(
+                    arg.expr.clone(),
+                    vec![FrontendAlt {
+                        tag: TAG_TUPLE2,
+                        ctor_name: "_Tuple2".to_owned(),
+                        bindings: vec![av, bv],
+                        body,
+                    }],
+                    None,
+                ))
+                .of_type(&Ty::con(BOOL)))
+            }
+            _ => Err(error_at(
+                node,
+                "unsupported call of `System.Object.ReferenceEquals`",
+            )),
+        }
+    }
+
     /// The pattern `null` at `node`.
     pub(super) fn null_pattern(&mut self, node: &CstNode) -> Pat {
-        let table = self.env.inference.tables.get(self.input_index);
+        let table = self.active_table();
         let ty = table.and_then(|t| t.get(place_of(node))).cloned();
         let is_known = ty.as_ref().is_some_and(is_determined);
         if ty.as_ref().is_some_and(is_object) {
@@ -794,7 +1083,7 @@ impl LowerCtx {
         if !is_library {
             return Ok(None);
         }
-        let table = self.env.inference.tables.get(self.input_index);
+        let table = self.active_table();
         let ty = table.and_then(|t| t.get(place_of(core))).cloned();
         let ty = ty.unwrap_or(Ty::Undetermined);
         // `seq` is the builder of `seq { ... }` too.
@@ -814,7 +1103,7 @@ impl LowerCtx {
             .take_while(|c| !std::ptr::eq(*c, target))
             .filter(|c| c.kind == "HatExpr" || c.kind == "AppType")
             .last();
-        let table = self.env.inference.tables.get(self.input_index);
+        let table = self.active_table();
         let ty = before.and_then(|b| table?.get(place_of(b)));
         ty.cloned().unwrap_or(Ty::Undetermined)
     }
