@@ -73,6 +73,22 @@ const TAG_SOME: u32 = 103;
 const TAG_TUPLE2: u32 = 104;
 const TAG_TUPLE3: u32 = 105;
 const TAG_TUPLE4: u32 = 106;
+const BAOS: &str = "scala__runtime__ByteArrayOutputStream";
+
+fn stdlib_constant(path: &str) -> Option<TypedExpr> {
+    match path {
+        "java.io.File.separatorChar" => {
+            let ch = Ty::Con("Char".to_owned());
+            let value = TypedExpr::scalar(int('/' as i64)).with_ty(ch.clone());
+            Some(TypedExpr { full: ch, ..value })
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn stdlib_constant_type(path: &str) -> Option<Ty> {
+    stdlib_constant(path).map(|e| e.known_type())
+}
 
 /// Standard-library roots whose `import`s are skipped instead of reported as an unknown
 /// module until a later ADR adds the standard library (ADR 0052). Scala imports `scala.*`
@@ -497,6 +513,30 @@ fn collect_tmpl(
                 }
             }
             names.push(meta.to_exported());
+            let nested_path = module.child(&name);
+            let mut nested_names = Vec::new();
+            let mut nested_given = 0usize;
+            let mut nested_ext = 0usize;
+            for ts in template_stats(cd) {
+                if let Some(def) = ts.child_rule("Def")
+                    && let Some(nested_tmpl) = def.child_rule("TmplDef")
+                    && nested_tmpl.child_rule("ClassDef").is_some()
+                {
+                    collect_tmpl(
+                        &nested_path,
+                        nested_tmpl,
+                        !is_private(ts),
+                        stat_has_keyword(ts, "implicit"),
+                        &mut nested_given,
+                        &mut nested_ext,
+                        &mut nested_names,
+                        out,
+                    );
+                }
+            }
+            if !nested_names.is_empty() {
+                out.push((nested_path, nested_names));
+            }
         }
     } else if let Some(ed) = tmpl.child_rule("EnumDef")
         && let Some((path, cases)) = enum_cases(module, ed)
@@ -3136,6 +3176,24 @@ impl LowerCtx {
         }
     }
 
+    pub(crate) fn expand_stdlib_candidates(&self, parts: &[String]) -> Vec<Vec<String>> {
+        let norm = strip_root_prefix(parts);
+        let mut out = vec![norm.to_vec()];
+        if let Some(first) = norm.first()
+            && let Some(full_prefix) = self.stdlib_named_imports.get(first)
+        {
+            let mut v = full_prefix.clone();
+            v.extend(norm[1..].iter().cloned());
+            out.push(v);
+        }
+        for wc in &self.stdlib_wildcard_imports {
+            let mut v = wc.clone();
+            v.extend(norm.iter().cloned());
+            out.push(v);
+        }
+        out
+    }
+
     fn classify_stdlib_or_macro_err(&self, parts: &[String], node: &CstNode) -> Option<String> {
         let norm = strip_root_prefix(parts);
         let expanded: Vec<String> = if let Some(first) = norm.first()
@@ -3202,6 +3260,13 @@ impl LowerCtx {
                     ));
                 }
             }
+            if let Some(value) = self
+                .expand_stdlib_candidates(parts)
+                .into_iter()
+                .find_map(|cand| stdlib_constant(&cand.join(".")))
+            {
+                return Ok(value);
+            }
             if let Some(err) = self.classify_stdlib_or_macro_err(parts, node) {
                 return Err(err);
             }
@@ -3213,9 +3278,14 @@ impl LowerCtx {
             _ => {}
         }
         if self.resolve_module_ref(&parts[..1]).is_none() {
-            // `Char.MaxValue.toInt`
+            // `Char.MaxValue.toInt`, `java.io.File.separatorChar.toInt`
             for used in (2..=parts.len()).rev() {
-                let Some(mut value) = numbers::constant(&parts[..used].join(".")) else {
+                let found = numbers::constant(&parts[..used].join(".")).or_else(|| {
+                    self.expand_stdlib_candidates(&parts[..used])
+                        .into_iter()
+                        .find_map(|cand| stdlib_constant(&cand.join(".")))
+                });
+                let Some(mut value) = found else {
                     continue;
                 };
                 for (i, name) in parts.iter().enumerate().skip(used) {
@@ -4077,6 +4147,14 @@ impl LowerCtx {
         library_exception(parts, &self.class_metas)
     }
 
+    fn resolve_baos(&self, parts: &[String]) -> Option<String> {
+        let hit = self
+            .expand_stdlib_candidates(parts)
+            .into_iter()
+            .any(|p| p.join(".") == "java.io.ByteArrayOutputStream");
+        (hit && self.class_metas.contains_key(BAOS)).then(|| BAOS.to_owned())
+    }
+
     /// The class that a parent reference names.
     pub(crate) fn parent_class(&self, parts: &[String]) -> Option<String> {
         self.resolve_class_by_parts(parts)
@@ -4097,6 +4175,7 @@ impl LowerCtx {
             .collect();
         self.resolve_class_by_parts(&parts)
             .or_else(|| self.library_exception(&parts))
+            .or_else(|| self.resolve_baos(&parts))
     }
 
     fn extract_def_param_classes(&self, dpc: &CstNode) -> Vec<Option<String>> {
@@ -4595,6 +4674,22 @@ impl LowerCtx {
         let Some(meta) = self.class_metas.get(&sym).cloned() else {
             return Ok(());
         };
+        let nested_classes: Vec<(&CstNode, &CstNode)> = template_stats(cd)
+            .into_iter()
+            .filter_map(|ts| {
+                let tmpl = ts.child_rule("Def")?.child_rule("TmplDef")?;
+                Some((tmpl.child_rule("ClassDef")?, tmpl))
+            })
+            .collect();
+        let nested_path = self.module_path.child(&name);
+        if !nested_classes.is_empty() {
+            let saved = self.enter_module(nested_path.clone(), false);
+            for (ncd, ntmpl) in &nested_classes {
+                self.register_case_class(ncd);
+                self.lower_class_decl(ncd, ntmpl)?;
+            }
+            self.leave_module(saved);
+        }
         for (index, definition) in auxiliary_defs(&template_stats(cd)).enumerate() {
             self.lower_auxiliary_constructor(&meta, index, definition)?;
         }
@@ -4609,7 +4704,17 @@ impl LowerCtx {
             return Ok(());
         }
         let lin = linearized_ancestors(&sym, &self.class_metas);
-        self.lower_template_impl(&meta, &lin, cd, &[])
+        if !nested_classes.is_empty() {
+            self.scopes.push(Scope {
+                path: nested_path,
+                package: false,
+            });
+        }
+        let res = self.lower_template_impl(&meta, &lin, cd, &[]);
+        if !nested_classes.is_empty() {
+            self.scopes.pop();
+        }
+        res
     }
 
     fn lower_auxiliary_constructor(
@@ -6137,6 +6242,8 @@ impl LowerCtx {
                 let Some(body_n) = dd.child_rule("Body") else {
                     return self.reject_expr(dd);
                 };
+                let saved_funcs = self.funcs.len();
+                let saved_type_functions = self.type_functions.borrow().clone();
                 let tmp_body = self.lower_def_body(body_n, &inner_env, &inner_scope)?;
 
                 let mut body_bound = BTreeSet::new();
@@ -6147,10 +6254,13 @@ impl LowerCtx {
                 collect_free_vars(&tmp_body, &body_bound, &mut fvs);
                 let caps: Vec<String> = fvs.into_iter().filter(|v| scope.contains(v)).collect();
 
-                // Re-lower with actual `caps` if non-empty so recursive calls forward captures!
+                // Re-lower with actual `caps` if non-empty so recursive calls forward captures,
+                // dropping any orphaned closures/helpers emitted during the discovery pass.
                 let final_body = if caps.is_empty() {
                     tmp_body
                 } else {
+                    self.funcs.truncate(saved_funcs);
+                    *self.type_functions.borrow_mut() = saved_type_functions;
                     inner_env.insert(
                         raw_name.clone(),
                         Binding::LocalFn {
@@ -6534,6 +6644,7 @@ impl LowerCtx {
                 let FrontendExpr::Prim {
                     op: PrimOp::RefGet,
                     args,
+                    ..
                 } = &mut current.expr
                 else {
                     return Ok(None);
@@ -7726,6 +7837,7 @@ impl LowerCtx {
                 if let Some(csym) = self
                     .resolve_class_by_parts(&ty_parts)
                     .or_else(|| self.library_exception(&ty_parts))
+                    .or_else(|| self.resolve_baos(&ty_parts))
                     && let Some(meta) = self.class_metas.get(&csym)
                     && meta.emits_class_runtime()
                 {
@@ -7735,6 +7847,13 @@ impl LowerCtx {
                             return self.reject_expr(nb);
                         };
                         return Ok(self.made_match_error(value, ca, scope));
+                    }
+                    if csym == BAOS {
+                        if args.is_empty() {
+                            args.push(TypedExpr::scalar(int(32)));
+                        } else if args.len() > 1 {
+                            return self.reject_expr(nb);
+                        }
                     }
                     if self.is_library_exception(&csym) {
                         if args.is_empty() {
@@ -8559,8 +8678,17 @@ impl LowerCtx {
         ) {
             return self.array_copy(node, args);
         }
-        if let Some(te) = self.lower_builtin_call(&joined, args) {
-            return Ok(te);
+        let cands = self.expand_stdlib_candidates(parts);
+        if cands.len() == 1 {
+            if let Some(te) = self.lower_builtin_call(&joined, args) {
+                return Ok(te);
+            }
+        } else {
+            for cand in &cands {
+                if let Some(te) = self.lower_builtin_call(&cand.join("."), args.clone()) {
+                    return Ok(te);
+                }
+            }
         }
         if let Some(err) = self.classify_stdlib_or_macro_err(parts, node) {
             return Err(err);
@@ -8573,12 +8701,25 @@ impl LowerCtx {
         match joined {
             "println"
             | "Console.println"
+            | "Console.out.println"
             | "Predef.println"
             | "scala.Console.println"
+            | "scala.Console.out.println"
             | "scala.Predef.println" => {
                 let arg = args.into_iter().next();
                 let arg_e = arg.map_or_else(|| str_lit(""), |a| self.text(a));
                 Some(TypedExpr::scalar(rt_println(arg_e, &mut self.fresh)))
+            }
+            "sys.error" | "scala.sys.error" if args.len() == 1 => {
+                let msg = args.into_iter().next()?;
+                let class = ["scala", "RuntimeException"].map(str::to_owned);
+                let exception = match self.resolve_class_by_parts(&class) {
+                    Some(csym) => app(format!("{csym}__new"), vec![msg.expr]),
+                    None => msg.expr,
+                };
+                Some(
+                    TypedExpr::scalar(throw_expr(exception)).with_ty(Ty::Con("Nothing".to_owned())),
+                )
             }
             "List" | "scala.List" | "scala.collection.immutable.List" => {
                 let elem_ty = args
@@ -8732,6 +8873,33 @@ impl LowerCtx {
                 let opt_ty = Ty::app(Ty::Con("Option".to_owned()), a.ty);
                 Some(TypedExpr::scalar(make_con(TAG_SOME, "Some", vec![a.expr])).with_ty(opt_ty))
             }
+            "Option" | "scala.Option" | "Option.apply" | "scala.Option.apply"
+                if args.len() == 1 =>
+            {
+                let a = args.into_iter().next()?;
+                let elem_ty = a.ty.clone();
+                let opt_ty = Ty::app(Ty::Con("Option".to_owned()), elem_ty.clone());
+                let expr = match elem_ty.head_con() {
+                    Some("Null") => make_con(TAG_NONE, "None", Vec::new()),
+                    Some(
+                        "Byte" | "Short" | "Char" | "Int" | "Long" | "Float" | "Double" | "Boolean",
+                    ) => make_con(TAG_SOME, "Some", vec![a.expr]),
+                    _ if a.is_float => make_con(TAG_SOME, "Some", vec![a.expr]),
+                    _ => {
+                        let v = self.fresh.fresh("_opt");
+                        let_in(
+                            &v,
+                            a.expr,
+                            if_else(
+                                equals_null(var(&v)),
+                                make_con(TAG_NONE, "None", Vec::new()),
+                                make_con(TAG_SOME, "Some", vec![var(&v)]),
+                            ),
+                        )
+                    }
+                };
+                Some(TypedExpr::scalar(expr).with_ty(opt_ty))
+            }
             _ => self.number_builtin(joined, &args),
         }
     }
@@ -8866,6 +9034,13 @@ impl LowerCtx {
         Some(self.of_type(TypedExpr::scalar(sum), &item))
     }
 
+    fn enum_method_matches_arity(&self, esym: &str, method: &str, arg_count: usize) -> bool {
+        self.class_metas
+            .get(esym)
+            .and_then(|m| m.methods.iter().find(|d| d.name == method))
+            .is_none_or(|d| d.arity == arg_count)
+    }
+
     fn overloaded_method(
         &mut self,
         recv: &TypedExpr,
@@ -8956,6 +9131,39 @@ impl LowerCtx {
         {
             return self.lower_property(recv, method, node);
         }
+        if recv.class_sym.as_deref() == Some(BAOS) {
+            match (method, args.as_slice()) {
+                ("write", [arg]) => {
+                    let target = if arg.is_array || arg.ty.head_con() == Some("Array") {
+                        "writeBytes"
+                    } else {
+                        "writeByte"
+                    };
+                    return Ok(self.call_direct_member(
+                        &format!("{BAOS}__{target}"),
+                        vec![recv.expr, arg.expr.clone()],
+                    ));
+                }
+                ("size" | "toByteArray" | "reset" | "toString", []) => {
+                    let out =
+                        self.call_direct_member(&format!("{BAOS}__{method}"), vec![recv.expr]);
+                    return Ok(match method {
+                        "toByteArray" => TypedExpr {
+                            is_array: true,
+                            ty: Ty::app(Ty::Con("Array".to_owned()), Ty::Con("Byte".to_owned())),
+                            ..out
+                        },
+                        "toString" => TypedExpr::text(out.expr),
+                        "size" => TypedExpr {
+                            ty: Ty::Con("Int".to_owned()),
+                            ..out
+                        },
+                        _ => out,
+                    });
+                }
+                _ => {}
+            }
+        }
         if args.is_empty() && matches!(method, exceptions::GET_MESSAGE | "toString" | "toUpperCase")
         {
             return self.lower_property(recv, method, node);
@@ -9032,6 +9240,9 @@ impl LowerCtx {
             let mut extra_alts = Vec::new();
             if let Some(ecands) = self.enum_by_method.get(method) {
                 for (esym, csym, tag, arity) in ecands {
+                    if !self.enum_method_matches_arity(esym, method, arg_exprs.len()) {
+                        continue;
+                    }
                     let binds: Vec<String> = (0..*arity).map(|_| self.fresh.fresh("_ef")).collect();
                     let scrut_var = self.fresh.fresh("_escr");
                     let recon = make_con(*tag, csym.clone(), binds.iter().map(var).collect());
@@ -9066,6 +9277,9 @@ impl LowerCtx {
             let mut extra_alts = Vec::new();
             if let Some(ecands) = self.enum_by_method.get(method) {
                 for (esym, csym, tag, arity) in ecands {
+                    if !self.enum_method_matches_arity(esym, method, arg_exprs.len()) {
+                        continue;
+                    }
                     let binds: Vec<String> = (0..*arity).map(|_| self.fresh.fresh("_ef")).collect();
                     let scrut_var = self.fresh.fresh("_escr");
                     let recon = make_con(*tag, csym.clone(), binds.iter().map(var).collect());
@@ -9298,6 +9512,24 @@ impl LowerCtx {
                 return self.unknown_member(&recv, prop, node);
             }
         }
+        if prop == "isEmpty" && recv.is_text() {
+            let empty = prim(
+                PrimOp::Eq,
+                vec![prim(PrimOp::StrLen, vec![recv.expr]), int(0)], // default: empty string length
+            );
+            return Ok(TypedExpr::boolean(empty));
+        }
+        if prop == "last" && recv.is_text() {
+            let s = self.fresh.fresh("_s");
+            let idx = prim(
+                PrimOp::Sub,
+                vec![prim(PrimOp::StrLen, vec![var(&s)]), int(1)], // default: last byte offset
+            );
+            let read = self.char_at(var(&s), idx);
+            return Ok(
+                TypedExpr::scalar(let_in(&s, recv.expr, read)).with_ty(Ty::Con("Char".to_owned()))
+            );
+        }
         // A value of an unknown type is still taken as an integer (ADR 0305).
         let scalar = recv.class_sym.is_none() && !is_not_scalar(&recv);
         if scalar && let "toByte" | "toShort" | "toChar" | "toInt" | "toLong" = prop {
@@ -9320,6 +9552,24 @@ impl LowerCtx {
             if scalar {
                 return Ok(TypedExpr::text(to_text(recv)));
             }
+        }
+        if recv.class_sym.as_deref() == Some(BAOS)
+            && matches!(prop, "size" | "toByteArray" | "reset" | "toString")
+        {
+            let out = self.call_direct_member(&format!("{BAOS}__{prop}"), vec![recv.expr]);
+            return Ok(match prop {
+                "toByteArray" => TypedExpr {
+                    is_array: true,
+                    ty: Ty::app(Ty::Con("Array".to_owned()), Ty::Con("Byte".to_owned())),
+                    ..out
+                },
+                "toString" => TypedExpr::text(out.expr),
+                "size" => TypedExpr {
+                    ty: Ty::Con("Int".to_owned()),
+                    ..out
+                },
+                _ => out,
+            });
         }
         if prop == "toUpperCase" && recv.is_text() {
             let module = ModulePath::from_dotted("scala.runtime.StringOrder");
@@ -9404,6 +9654,9 @@ impl LowerCtx {
         // Enum methods when receiver static type is not tracked
         if let Some(ecands) = self.enum_by_method.get(prop) {
             for (esym, csym, tag, arity) in ecands {
+                if !self.enum_method_matches_arity(esym, prop, 0) {
+                    continue;
+                }
                 let binds: Vec<String> = (0..*arity).map(|_| self.fresh.fresh("_ef")).collect();
                 let scrut_var = self.fresh.fresh("_escr");
                 let recon = make_con(*tag, csym.clone(), binds.iter().map(var).collect());
@@ -10512,7 +10765,7 @@ fn combine_infix(l: TypedExpr, op: &str, r: TypedExpr) -> Option<TypedExpr> {
     }
     let numeric = match op {
         "+" => !l.is_text() && !r.is_text(),
-        "&&" | "||" | "::" | "==" | "!=" => false,
+        "&&" | "||" | "::" | "->" | "==" | "!=" => false,
         _ => true,
     };
     if numeric && (is_not_scalar(&l) || is_not_scalar(&r)) {
@@ -10535,6 +10788,8 @@ fn combine_infix(l: TypedExpr, op: &str, r: TypedExpr) -> Option<TypedExpr> {
         "||" => TypedExpr::boolean(if_else(l.expr, bool_lit(true), r.expr)),
         "::" => TypedExpr::scalar(make_con(TAG_CONS, "_Cons", vec![l.expr, r.expr]))
             .with_ty(Ty::app(Ty::Con("List".to_owned()), l.ty)),
+        "->" => TypedExpr::scalar(make_con(TAG_TUPLE2, "_Tuple2", vec![l.expr, r.expr]))
+            .with_ty(Ty::apps(Ty::Con("_Tuple2".to_owned()), vec![l.ty, r.ty])),
         "+" if l.is_text() || r.is_text() => {
             TypedExpr::text(prim(PrimOp::Append, vec![to_text(l), to_text(r)]))
         }

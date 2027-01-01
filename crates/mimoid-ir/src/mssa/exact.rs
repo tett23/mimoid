@@ -13,7 +13,7 @@ pub(super) fn expand_exact_ops(
 ) -> Result<(), LowerError> {
     let mut used = BTreeSet::new();
     for func in &mut program.funcs {
-        expand_func(func, &mut used);
+        expand_func(func, &mut used)?;
     }
     if !used.is_empty() {
         program.funcs.extend(lower_library(&used, checked, stats)?);
@@ -88,11 +88,12 @@ enum Op {
     Neg(VReg),
 }
 
-fn expand_func(func: &mut SsaFunc, used: &mut BTreeSet<ExactFn>) {
+fn expand_func(func: &mut SsaFunc, used: &mut BTreeSet<ExactFn>) -> Result<(), LowerError> {
     call_builtins(func, used);
     let sites = find_sites(func);
+    check_int_kinds(func, &sites)?;
     if sites.iter().all(Vec::is_empty) {
-        return;
+        return Ok(());
     }
     let small = small_constants(func);
     let sites = drop_added_zeros(func, sites, &small);
@@ -125,6 +126,34 @@ fn expand_func(func: &mut SsaFunc, used: &mut BTreeSet<ExactFn>) {
     func.blocks = out.blocks.into_iter().map(|b| b.finish(&starts)).collect();
     func.num_vregs = out.num_vregs;
     func.vreg_types = out.vreg_types;
+    Ok(())
+}
+
+/// Compares the kind that the frontend gave each integer operation with the choice made here:
+/// `sites` are the exact operations, and every other one is on 64-bit integers (root ADR 0471).
+fn check_int_kinds(func: &SsaFunc, sites: &[Vec<Site>]) -> Result<(), LowerError> {
+    for (bb, sites) in func.blocks.iter().zip(sites) {
+        let mut exact = sites.iter().map(|s| s.index).peekable();
+        for (index, inst) in bb.insts.iter().enumerate() {
+            let is_exact = exact.next_if_eq(&index).is_some();
+            let (SsaInst::BinOp { op, kind, .. } | SsaInst::UnOp { op, kind, .. }) = inst else {
+                continue;
+            };
+            let chosen = if is_exact {
+                IntKind::Exact
+            } else {
+                IntKind::Wrap64
+            };
+            if kind.join(chosen).is_none() {
+                return Err(LowerError::new(format!(
+                    "internal error: in '{}', {op:?} is marked {kind:?}, but the compiler chose \
+                     {chosen:?} (root ADR 0471)",
+                    func.name
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Replaces the exact builtins by calls of the library.
@@ -150,9 +179,9 @@ fn call_builtins(func: &mut SsaFunc, used: &mut BTreeSet<ExactFn>) {
 fn find_sites(func: &SsaFunc) -> Vec<Vec<Site>> {
     let ty = |r: VReg| func.vreg_types.get(r).copied().unwrap_or(ValType::Unknown);
     let site = |inst: &SsaInst| match *inst {
-        SsaInst::BinOp { dst, op, lhs, rhs }
-            if is_smallint_binop_types(op, ty(lhs), ty(rhs), ty(dst)) =>
-        {
+        SsaInst::BinOp {
+            dst, op, lhs, rhs, ..
+        } if is_smallint_binop_types(op, ty(lhs), ty(rhs), ty(dst)) => {
             let op = if is_int_cmp_prim(op) {
                 Op::Compare(op, lhs, rhs)
             } else {
@@ -164,6 +193,7 @@ fn find_sites(func: &SsaFunc) -> Vec<Vec<Site>> {
             dst,
             op: PrimOp::Neg,
             arg,
+            ..
         } if ty(arg) == ValType::SmallInt || ty(dst) == ValType::SmallInt => {
             Some((dst, Op::Neg(arg)))
         }
@@ -200,6 +230,7 @@ fn small_constants(func: &SsaFunc) -> BTreeMap<VReg, i64> {
                 dst,
                 op: PrimOp::ExactFromSmall,
                 arg,
+                ..
             } => ints[*arg].map(|n| (*dst, n)),
             _ => None,
         })
@@ -326,11 +357,22 @@ impl Expander<'_> {
     }
 
     fn unary(&mut self, insts: &mut Vec<SsaInst>, op: PrimOp, arg: VReg) -> VReg {
-        self.scalar(insts, |dst| SsaInst::UnOp { dst, op, arg })
+        self.scalar(insts, |dst| SsaInst::UnOp {
+            dst,
+            op,
+            kind: IntKind::Unresolved,
+            arg,
+        })
     }
 
     fn binary(&mut self, insts: &mut Vec<SsaInst>, op: PrimOp, lhs: VReg, rhs: VReg) -> VReg {
-        self.scalar(insts, |dst| SsaInst::BinOp { dst, op, lhs, rhs })
+        self.scalar(insts, |dst| SsaInst::BinOp {
+            dst,
+            op,
+            kind: IntKind::Unresolved,
+            lhs,
+            rhs,
+        })
     }
 
     /// Whether the 64-bit integer `n` fits in 63 bits.
@@ -513,6 +555,7 @@ impl Expander<'_> {
                     vec![SsaInst::UnOp {
                         dst: tagged,
                         op: PrimOp::ExactFromSmall,
+                        kind: IntKind::Unresolved,
                         arg: result,
                     }],
                     SsaTerm::Br {

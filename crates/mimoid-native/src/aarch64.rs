@@ -6155,10 +6155,14 @@ fn emit_call_args<L>(
 
 fn detect_fused_cmp(bb: &SsaBlock, use_counts: &[usize]) -> Option<(PrimOp, VReg, VReg)> {
     match (&bb.term, bb.insts.last()) {
-        (SsaTerm::CondBr { cond, .. }, Some(SsaInst::BinOp { dst, op, lhs, rhs }))
-            if *dst == *cond
-                && use_counts.get(*dst).copied() == Some(1)
-                && int_cmp_cond(*op).is_some() =>
+        (
+            SsaTerm::CondBr { cond, .. },
+            Some(SsaInst::BinOp {
+                dst, op, lhs, rhs, ..
+            }),
+        ) if *dst == *cond
+            && use_counts.get(*dst).copied() == Some(1)
+            && int_cmp_cond(*op).is_some() =>
         {
             Some((*op, *lhs, *rhs))
         }
@@ -6234,15 +6238,16 @@ fn collect_const_ints_and_uses(func: &SsaFunc) -> (Vec<Option<i64>>, Vec<usize>,
         };
         for inst in &bb.insts[..emit_len] {
             match inst {
-                SsaInst::BinOp { dst, op, lhs, rhs }
-                    if !matches!(
-                        op,
-                        PrimOp::Append
-                            | PrimOp::StrEq
-                            | PrimOp::RefSet
-                            | PrimOp::ArrayNew
-                            | PrimOp::ArrayGet
-                    ) =>
+                SsaInst::BinOp {
+                    dst, op, lhs, rhs, ..
+                } if !matches!(
+                    op,
+                    PrimOp::Append
+                        | PrimOp::StrEq
+                        | PrimOp::RefSet
+                        | PrimOp::ArrayNew
+                        | PrimOp::ArrayGet
+                ) =>
                 {
                     if *op == PrimOp::Add {
                         if small_imm12(&const_ints, *rhs).is_some() {
@@ -6678,7 +6683,7 @@ where
             }
             store_loc(asm, dl, rd, slot_off);
         }
-        SsaInst::UnOp { dst, op, arg } => {
+        SsaInst::UnOp { dst, op, arg, .. } => {
             let dl = loc_of(*dst);
             let rd = dst_loc_reg(dl, T0);
             let ra = load_loc(asm, loc_of(*arg), T0, slot_off);
@@ -6937,7 +6942,9 @@ where
             asm.bl_sym("__mimoid_bytes_fill");
             store_loc(asm, loc_of(*dst), 0, slot_off);
         }
-        SsaInst::BinOp { dst, op, lhs, rhs } => {
+        SsaInst::BinOp {
+            dst, op, lhs, rhs, ..
+        } => {
             let dl = loc_of(*dst);
             match op {
                 PrimOp::Append | PrimOp::StrEq => {

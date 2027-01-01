@@ -2,7 +2,7 @@
 mod busy_exe;
 
 use mimoid_ir::builtins::ValType;
-use mimoid_ir::mcore::{PrimOp, Purity};
+use mimoid_ir::mcore::{IntKind, PrimOp, Purity};
 use mimoid_ir::mssa::{ConcurrencyMode, SsaBlock, SsaFunc, SsaInst, SsaProgram, SsaTerm};
 use mimoid_ir::{AbiManifest, CompileOptions, EmitKind, TargetTriple, TrapMode};
 use mimoid_native::aarch64::emit_aarch64_program_with_options;
@@ -96,12 +96,14 @@ fn adr0149_i4_tagged_imm63_runtime_boundary_and_adr0067_native() {
                     SsaInst::BinOp {
                         dst: 8,
                         op: PrimOp::Eq,
+                        kind: IntKind::Unresolved,
                         lhs: 1,
                         rhs: 4,
                     },
                     SsaInst::BinOp {
                         dst: 9,
                         op: PrimOp::Eq,
+                        kind: IntKind::Unresolved,
                         lhs: 7,
                         rhs: 5,
                     },
@@ -115,18 +117,21 @@ fn adr0149_i4_tagged_imm63_runtime_boundary_and_adr0067_native() {
                     SsaInst::BinOp {
                         dst: 13,
                         op: PrimOp::Eq,
+                        kind: IntKind::Unresolved,
                         lhs: 10,
                         rhs: 12,
                     },
                     SsaInst::BinOp {
                         dst: 14,
                         op: PrimOp::Add,
+                        kind: IntKind::Unresolved,
                         lhs: 8,
                         rhs: 9,
                     },
                     SsaInst::BinOp {
                         dst: 15,
                         op: PrimOp::Add,
+                        kind: IntKind::Unresolved,
                         lhs: 14,
                         rhs: 13,
                     },
@@ -246,6 +251,7 @@ fn adr0149_i5_aarch64_inline_rc_fastpath_matches_runtime_semantics() {
                     SsaInst::BinOp {
                         dst: 7,
                         op: PrimOp::Add,
+                        kind: IntKind::Unresolved,
                         lhs: 2,
                         rhs: 6,
                     },

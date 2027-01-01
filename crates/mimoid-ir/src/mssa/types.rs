@@ -64,7 +64,7 @@ pub(super) fn infer_local_vreg_scalar_map(
                     .and_then(|fts| fts.get(*index).copied())
                     .filter(|t| *t != ValType::Unknown)
                     .map(|t| (*dst, t)),
-                SsaInst::UnOp { dst, op, arg } => {
+                SsaInst::UnOp { dst, op, arg, .. } => {
                     let aty = types.get(*arg).copied().unwrap_or(ValType::Unknown);
                     let ty = match op {
                         PrimOp::CharToStr
@@ -101,7 +101,9 @@ pub(super) fn infer_local_vreg_scalar_map(
                     };
                     Some((*dst, ty))
                 }
-                SsaInst::BinOp { dst, op, lhs, rhs } => {
+                SsaInst::BinOp {
+                    dst, op, lhs, rhs, ..
+                } => {
                     let lty = types.get(*lhs).copied().unwrap_or(ValType::Unknown);
                     let rty = types.get(*rhs).copied().unwrap_or(ValType::Unknown);
                     let ty = if matches!(op, PrimOp::Append | PrimOp::ArrayNew | PrimOp::ExactToStr)
@@ -654,6 +656,7 @@ pub(super) fn compute_known_tags_per_bb(func: &SsaFunc) -> Vec<BTreeMap<VReg, u3
                 op: PrimOp::Eq,
                 lhs,
                 rhs,
+                ..
             } = inst
             {
                 if let (Some(&src), Some(&tag_val)) = (load_tag_src.get(lhs), const_ints.get(rhs))
@@ -1509,7 +1512,7 @@ pub(super) fn infer_func_vreg_types(
                     SsaInst::ExcTake { dst } => {
                         changed |= update_vreg_type(&mut types, *dst, Some(ValType::Unknown));
                     }
-                    SsaInst::UnOp { dst, op, arg } => {
+                    SsaInst::UnOp { dst, op, arg, .. } => {
                         let a_ty = types.get(*arg).copied().flatten();
                         let ty = match op {
                             PrimOp::CharToStr
@@ -1551,7 +1554,9 @@ pub(super) fn infer_func_vreg_types(
                         };
                         changed |= update_vreg_type(&mut types, *dst, Some(ty));
                     }
-                    SsaInst::BinOp { dst, op, lhs, rhs } => {
+                    SsaInst::BinOp {
+                        dst, op, lhs, rhs, ..
+                    } => {
                         let l_ty = types.get(*lhs).copied().flatten();
                         let r_ty = types.get(*rhs).copied().flatten();
                         let is_cmp = matches!(

@@ -2,8 +2,9 @@ use mimoid_ir::builtins::ValType;
 use mimoid_ir::frontend_ir::InlineHint;
 use mimoid_ir::mcore::{
     CoreAlt, CoreExpr, CoreFunc, CoreHandler, CoreProgram, CoreRecBinding, CycleMode, Demand,
-    HandlerKind, InlineBudget, OptimizationStats, PrimOp, Purity, inline_small_funcs_with_budget,
-    optimize_core_program, sink_conditional_thunks, strictify_thunks,
+    HandlerKind, InlineBudget, IntKind, OptimizationStats, PrimOp, Purity,
+    inline_small_funcs_with_budget, optimize_core_program, sink_conditional_thunks,
+    strictify_thunks,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -339,6 +340,7 @@ fn chain_add(n: usize) -> CoreExpr {
     for i in 1..=n {
         e = CoreExpr::Prim {
             op: PrimOp::Add,
+            kind: IntKind::Unresolved,
             args: vec![e, CoreExpr::IntLit(i as i64)],
         };
     }
@@ -386,11 +388,13 @@ fn adr0148_i1_inline_budget_caps_growth_and_preserves_never() {
     let always_call = app(&mut syms, "always_fn", vec![CoreExpr::Var(s_a)]);
     caller_body = CoreExpr::Prim {
         op: PrimOp::Add,
+        kind: IntKind::Unresolved,
         args: vec![caller_body, always_call],
     };
     for i in 0..20 {
         caller_body = CoreExpr::Prim {
             op: PrimOp::Add,
+            kind: IntKind::Unresolved,
             args: vec![
                 caller_body,
                 app(&mut syms, "heavy", vec![CoreExpr::IntLit(i)]),
@@ -460,6 +464,7 @@ fn adr0148_i3_simplify_core_eliminates_dead_thunks_letrecs_and_folds_force() {
         cycle_mode: CycleMode::Blackhole,
         value: Box::new(CoreExpr::Prim {
             op: PrimOp::Div,
+            kind: IntKind::Unresolved,
             args: vec![CoreExpr::IntLit(1), CoreExpr::IntLit(0)],
         }),
         body: Box::new(CoreExpr::LetRec {
@@ -485,15 +490,18 @@ fn adr0148_i3_simplify_core_eliminates_dead_thunks_letrecs_and_folds_force() {
                 value: Box::new(CoreExpr::Force(Box::new(CoreExpr::Var(syms.intern("p"))))),
                 body: Box::new(CoreExpr::Prim {
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     args: vec![
                         CoreExpr::Force(Box::new(CoreExpr::Force(Box::new(CoreExpr::Var(
                             syms.intern("q"),
                         ))))),
                         CoreExpr::Prim {
                             op: PrimOp::Add,
+                            kind: IntKind::Unresolved,
                             args: vec![
                                 CoreExpr::Force(Box::new(CoreExpr::Prim {
                                     op: PrimOp::Add,
+                                    kind: IntKind::Unresolved,
                                     args: vec![
                                         CoreExpr::Var(syms.intern("a")),
                                         CoreExpr::IntLit(1),
@@ -501,6 +509,7 @@ fn adr0148_i3_simplify_core_eliminates_dead_thunks_letrecs_and_folds_force() {
                                 })),
                                 CoreExpr::Prim {
                                     op: PrimOp::Add,
+                                    kind: IntKind::Unresolved,
                                     args: vec![
                                         CoreExpr::Force(Box::new(CoreExpr::BigIntLit {
                                             neg: false,
@@ -508,6 +517,7 @@ fn adr0148_i3_simplify_core_eliminates_dead_thunks_letrecs_and_folds_force() {
                                         })),
                                         CoreExpr::Prim {
                                             op: PrimOp::Add,
+                                            kind: IntKind::Unresolved,
                                             args: vec![
                                                 CoreExpr::Force(Box::new(CoreExpr::Var(
                                                     syms.intern("w"),
@@ -568,6 +578,7 @@ fn adr0148_i3_simplify_core_eliminates_dead_thunks_letrecs_and_folds_force() {
     let mut syms = mimoid_ir::sym::SymTable::new();
     let ref_body = CoreExpr::Force(Box::new(CoreExpr::Prim {
         op: PrimOp::RefGet,
+        kind: IntKind::Unresolved,
         args: vec![CoreExpr::Var(syms.intern("r"))],
     }));
     let (ref_opt, _) = optimize_core_program(
@@ -596,6 +607,7 @@ fn adr0148_i4_unforce_var_respects_lexical_shadowing() {
         value: Box::new(CoreExpr::IntLit(10)),
         body: Box::new(CoreExpr::Prim {
             op: PrimOp::Add,
+            kind: IntKind::Unresolved,
             args: vec![
                 CoreExpr::Force(Box::new(CoreExpr::Var(syms.intern("x")))),
                 CoreExpr::LetThunk {
@@ -702,6 +714,7 @@ fn adr0148_i5_demand_strictify_handles_blackhole_without_breaking_bottom() {
             }),
             body: Box::new(CoreExpr::Prim {
                 op: PrimOp::Add,
+                kind: IntKind::Unresolved,
                 args: vec![
                     CoreExpr::Force(Box::new(CoreExpr::Var(syms.intern("t")))),
                     CoreExpr::IntLit(1),
@@ -716,6 +729,7 @@ fn adr0148_i5_demand_strictify_handles_blackhole_without_breaking_bottom() {
         Purity::PartialPure,
         CoreExpr::Prim {
             op: PrimOp::Div,
+            kind: IntKind::Unresolved,
             args: vec![CoreExpr::Var(syms.intern("x")), CoreExpr::IntLit(2)],
         },
     );
@@ -799,6 +813,7 @@ fn adr0148_i5_demand_strictify_handles_blackhole_without_breaking_bottom() {
         Purity::TotalPure,
         CoreExpr::Prim {
             op: PrimOp::Add,
+            kind: IntKind::Unresolved,
             args: vec![
                 CoreExpr::Force(Box::new(CoreExpr::Var(syms.intern("p")))),
                 CoreExpr::IntLit(1),
@@ -815,6 +830,7 @@ fn adr0148_i5_demand_strictify_handles_blackhole_without_breaking_bottom() {
             cycle_mode: CycleMode::Blackhole,
             value: Box::new(CoreExpr::Prim {
                 op: PrimOp::Div,
+                kind: IntKind::Unresolved,
                 args: vec![CoreExpr::Var(syms.intern("x")), CoreExpr::IntLit(2)],
             }),
             body: Box::new({
@@ -884,6 +900,7 @@ fn adr0148_i6_sink_conditional_thunks_after_inline_and_across_bindings() {
                             bindings: vec![],
                             body: CoreExpr::Prim {
                                 op: PrimOp::Add,
+                                kind: IntKind::Unresolved,
                                 args: vec![
                                     CoreExpr::Force(Box::new(CoreExpr::Var(syms.intern("other")))),
                                     CoreExpr::Force(Box::new(CoreExpr::Var(syms.intern("t")))),
@@ -931,6 +948,7 @@ fn adr0148_i6_sink_conditional_thunks_after_inline_and_across_bindings() {
             cycle_mode: CycleMode::Blackhole,
             value: Box::new(CoreExpr::Prim {
                 op: PrimOp::Div,
+                kind: IntKind::Unresolved,
                 args: vec![CoreExpr::Var(syms.intern("a")), CoreExpr::IntLit(2)],
             }),
             body: Box::new({

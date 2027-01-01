@@ -6,7 +6,7 @@
 //! is checked from Haskell in `languages/haskell/tests/adr0182_lib.rs`.
 
 use mimoid_ir::builtins::ValType;
-use mimoid_ir::mcore::{CoreHostEffect, PrimOp, Purity};
+use mimoid_ir::mcore::{CoreHostEffect, IntKind, PrimOp, Purity};
 use mimoid_ir::mssa::{ConcurrencyMode, SsaBlock, SsaFunc, SsaInst, SsaProgram, SsaTerm};
 use mimoid_ir::{
     AbiManifest, CompileOptions, DEFAULT_RUN_STACK_BYTES, EmitKind, MeteringMode, TargetTriple,
@@ -72,7 +72,13 @@ fn block(id: usize, insts: Vec<SsaInst>, term: SsaTerm) -> SsaBlock {
 }
 
 fn bin(dst: usize, op: PrimOp, lhs: usize, rhs: usize) -> SsaInst {
-    SsaInst::BinOp { dst, op, lhs, rhs }
+    SsaInst::BinOp {
+        dst,
+        op,
+        kind: IntKind::Unresolved,
+        lhs,
+        rhs,
+    }
 }
 
 fn call(dst: usize, f: &str, args: Vec<usize>) -> SsaInst {

@@ -425,6 +425,7 @@ impl LowerCtx {
                 let slice = prim(PrimOp::StrSlice, vec![next()?, next()?, next()?]);
                 Some(TypedExpr::text(slice))
             }
+            "code_point_to_str" => Some(TypedExpr::text(prim(PrimOp::CharToStr, vec![next()?]))),
             "nan" => float(float_lit(f64::NAN)),
             "infinity" => float(float_lit(f64::INFINITY)),
             "ratio" => float(crate::runtime::ratio(next()?, next()?)),

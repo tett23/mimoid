@@ -5,7 +5,7 @@ use libfuzzer_sys::fuzz_target;
 use mimoid::frontend_ir::{
     BuiltinKind, ConstraintPred, CycleMode, FrontendAlt, FrontendBuiltin, FrontendCoreModule,
     FrontendCtor, FrontendExpr, FrontendFunc, FrontendHandler, FrontendHostEffect,
-    FrontendRecBinding, FrontendValType, HandlerKind, MCORE_IR_SCHEMA_VERSION,
+    FrontendRecBinding, FrontendValType, HandlerKind, IntKind, MCORE_IR_SCHEMA_VERSION,
     MCORE_IR_SCHEMA_VERSION_V2, PrimOp, Purity, parse_frontend_core_binary,
 };
 use mimoid::{
@@ -48,6 +48,19 @@ fn arb_purity(u: &mut Unstructured<'_>) -> ArbResult<Purity> {
         1 => Purity::PartialPure,
         2 => Purity::ReadOnlyEffect,
         _ => Purity::MutOrHostEffect,
+    })
+}
+
+/// The kind of an integer operation; the other ones have none (root ADR 0471). Most operations
+/// get no kind, because a wrong one stops the build before the rest of the pipeline runs.
+fn arb_int_kind(u: &mut Unstructured<'_>, op: PrimOp) -> ArbResult<IntKind> {
+    if !op.has_int_kind() || !u.ratio(1, 8)? {
+        return Ok(IntKind::Unresolved);
+    }
+    Ok(if u.arbitrary()? {
+        IntKind::Wrap64
+    } else {
+        IntKind::Exact
     })
 }
 
@@ -264,10 +277,14 @@ fn arb_expr(u: &mut Unstructured<'_>, depth: usize) -> ArbResult<FrontendExpr> {
             name: arb_ident(u)?,
             args: arb_expr_vec(u, next, 3)?,
         },
-        15 => FrontendExpr::Prim {
-            op: arb_prim_op(u)?,
-            args: arb_expr_vec(u, next, 3)?,
-        },
+        15 => {
+            let op = arb_prim_op(u)?;
+            FrontendExpr::Prim {
+                op,
+                kind: arb_int_kind(u, op)?,
+                args: arb_expr_vec(u, next, 3)?,
+            }
+        }
         16 => FrontendExpr::MakeCon {
             tag: u.int_in_range(0..=3)?,
             ctor_name: arb_ident(u)?,
@@ -319,6 +336,7 @@ fn arb_expr(u: &mut Unstructured<'_>, depth: usize) -> ArbResult<FrontendExpr> {
             is_tail: u.arbitrary()?,
         },
         23 => FrontendExpr::Perform {
+            effect_key: None,
             eff: if u.arbitrary()? {
                 Some(arb_ident(u)?)
             } else {
@@ -332,6 +350,7 @@ fn arb_expr(u: &mut Unstructured<'_>, depth: usize) -> ArbResult<FrontendExpr> {
             let mut handlers = Vec::with_capacity(len);
             for _ in 0..len {
                 handlers.push(FrontendHandler {
+                    effect_match: None,
                     op: arb_ident(u)?,
                     params: arb_ident_vec(u, 2)?,
                     kind: arb_handler_kind(u)?,
@@ -476,7 +495,9 @@ fn arb_module(u: &mut Unstructured<'_>) -> ArbResult<FrontendCoreModule> {
             ret_type: arb_val_type(u)?,
             constraints: Vec::new(),
             erased_params,
+            unique_params: BTreeSet::new(),
             assumes,
+            inline_hint: Default::default(),
             body: arb_expr(u, 0)?,
         });
     }

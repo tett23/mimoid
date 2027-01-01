@@ -1291,6 +1291,7 @@ impl Infer<'_> {
         }
         let t = n
             .child_rule("AppExpr")
+            .or_else(|| n.child_rule("KeywordExpr"))
             .map_or(Ty::Undetermined, |e| self.expr(e, Expected::Nothing));
         if n.has_token("lazy") {
             of(LAZY, t)

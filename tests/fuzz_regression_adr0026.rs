@@ -1,5 +1,5 @@
 use mimoid::frontend_ir::{
-    FrontendCoreModule, FrontendCtor, FrontendExpr, FrontendFunc, FrontendValType,
+    FrontendCoreModule, FrontendCtor, FrontendExpr, FrontendFunc, FrontendValType, IntKind,
     MCORE_IR_SCHEMA_VERSION, PrimOp, parse_frontend_core_binary,
 };
 use mimoid::{
@@ -308,6 +308,7 @@ fn adr0026_i4_structured_multi_module_regression_cases() {
             false,
             FrontendExpr::Prim {
                 op: PrimOp::Add,
+                kind: IntKind::Unresolved,
                 args: vec![FrontendExpr::Var("x".to_owned()), FrontendExpr::IntLit(1)],
             },
         )],
@@ -376,6 +377,7 @@ fn adr0026_i4_structured_multi_module_regression_cases() {
             false,
             FrontendExpr::Prim {
                 op: PrimOp::Add,
+                kind: IntKind::Unresolved,
                 args: vec![FrontendExpr::Var("x".to_owned()), FrontendExpr::IntLit(2)],
             },
         )],

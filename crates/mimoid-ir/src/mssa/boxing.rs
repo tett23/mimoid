@@ -605,12 +605,13 @@ pub fn insert_uniform_boxing_with_layouts(
                         dst,
                         op: PrimOp::ExactIsSmall,
                         arg,
+                        ..
                     } if vreg_types.get(*arg).is_some_and(|t| is_raw_val_type(*t)) => {
                         let val = vreg_types[*arg] == ValType::Scalar;
                         new_insts.push(SsaInst::ConstBool { dst: *dst, val });
                         continue;
                     }
-                    SsaInst::UnOp { dst, op, arg } => {
+                    SsaInst::UnOp { dst, op, arg, .. } => {
                         let dst_ty = vreg_types.get(*dst).copied().unwrap_or(ValType::Unknown);
                         let arg_ty = vreg_types.get(*arg).copied().unwrap_or(ValType::Unknown);
                         match op {
@@ -688,7 +689,9 @@ pub fn insert_uniform_boxing_with_layouts(
                             _ => {}
                         }
                     }
-                    SsaInst::BinOp { dst, op, lhs, rhs } => {
+                    SsaInst::BinOp {
+                        dst, op, lhs, rhs, ..
+                    } => {
                         let dst_ty = vreg_types.get(*dst).copied().unwrap_or(ValType::Unknown);
                         let lhs_ty = vreg_types.get(*lhs).copied().unwrap_or(ValType::Unknown);
                         let rhs_ty = vreg_types.get(*rhs).copied().unwrap_or(ValType::Unknown);
@@ -1403,7 +1406,7 @@ pub fn verify_uniform_representation(program: &SsaProgram) -> Result<(), String>
                             ));
                         }
                     }
-                    SsaInst::UnOp { dst, op, arg } => {
+                    SsaInst::UnOp { dst, op, arg, .. } => {
                         let aty = ty_of(*arg);
                         let dty = ty_of(*dst);
                         match op {
@@ -1444,7 +1447,9 @@ pub fn verify_uniform_representation(program: &SsaProgram) -> Result<(), String>
                             _ => {}
                         }
                     }
-                    SsaInst::BinOp { dst, op, lhs, rhs } => {
+                    SsaInst::BinOp {
+                        dst, op, lhs, rhs, ..
+                    } => {
                         let lty = ty_of(*lhs);
                         let rty = ty_of(*rhs);
                         let dty = ty_of(*dst);

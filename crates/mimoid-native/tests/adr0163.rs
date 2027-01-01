@@ -9,7 +9,7 @@ use mimoid_ir::frontend_ir::{
     FrontendBuiltin, FrontendCoreModule, FrontendCtor, FrontendExpr, FrontendFunc, InlineHint,
     MCORE_IR_SCHEMA_VERSION, lower_frontend_core,
 };
-use mimoid_ir::mcore::{OptimizationStats, PrimOp, optimize_core_program_profiled};
+use mimoid_ir::mcore::{IntKind, OptimizationStats, PrimOp, optimize_core_program_profiled};
 use mimoid_ir::mssa::{
     ConcurrencyMode, SsaProgram, analyze_local_allocs,
     lower_to_ssa_profiled_with_worklist_and_simd, lower_trampolines,
@@ -133,6 +133,7 @@ fn guarded_module(fail: &str, entry: &str, x: i64) -> FrontendCoreModule {
                 FrontendExpr::If {
                     cond: Box::new(FrontendExpr::Prim {
                         op: PrimOp::Gt,
+                        kind: IntKind::Unresolved,
                         args: vec![var("x"), int(0)],
                     }),
                     then_br: Box::new(int(1)),

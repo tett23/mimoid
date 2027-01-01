@@ -1,7 +1,7 @@
 use mimoid::builtins::CtorInfo;
 use mimoid::frontend_ir::{
     CycleMode, FrontendAlt, FrontendCoreModule, FrontendCtor, FrontendExpr, FrontendFunc,
-    FrontendValType, MCORE_IR_SCHEMA_VERSION, MCORE_IR_SCHEMA_VERSION_V2, PrimOp, Purity,
+    FrontendValType, IntKind, MCORE_IR_SCHEMA_VERSION, MCORE_IR_SCHEMA_VERSION_V2, PrimOp, Purity,
 };
 use mimoid::mcore::{CoreExpr, CoreFunc, CoreProgram};
 use mimoid::mssa::{SsaInst, lower_to_ssa};
@@ -152,7 +152,11 @@ fn fe_let(name: &str, value: FrontendExpr, body: FrontendExpr) -> FrontendExpr {
 }
 
 fn fe_prim(op: PrimOp, args: Vec<FrontendExpr>) -> FrontendExpr {
-    FrontendExpr::Prim { op, args }
+    FrontendExpr::Prim {
+        op,
+        kind: IntKind::Unresolved,
+        args,
+    }
 }
 
 #[test]
@@ -525,12 +529,15 @@ fn adr0053_i4_pure_scalar_float_has_no_boxing() {
             purity: Purity::TotalPure,
             body: CoreExpr::Prim {
                 op: PrimOp::Add,
+                kind: IntKind::Unresolved,
                 args: vec![
                     CoreExpr::Var(s_x),
                     CoreExpr::Prim {
                         op: PrimOp::FloatToInt,
+                        kind: IntKind::Unresolved,
                         args: vec![CoreExpr::Prim {
                             op: PrimOp::FMul,
+                            kind: IntKind::Unresolved,
                             args: vec![CoreExpr::Var(s_y), CoreExpr::FloatLit(2.0_f64.to_bits())],
                         }],
                     },

@@ -1,6 +1,6 @@
 use mimoid::frontend_ir::{
-    FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendValType, MCORE_IR_SCHEMA_VERSION,
-    PrimOp,
+    FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendValType, IntKind,
+    MCORE_IR_SCHEMA_VERSION, PrimOp,
 };
 use mimoid::{CompileOptions, EmitKind, TargetTriple, compile_frontend_core};
 use std::collections::BTreeSet;
@@ -36,6 +36,7 @@ fn adr0024_i1_native_rejects_unknown_callee_in_call_and_tailcall() {
         "caller",
         FrontendExpr::Prim {
             op: PrimOp::Add,
+            kind: IntKind::Unresolved,
             args: vec![
                 FrontendExpr::App {
                     func: "missing_fn".to_owned(),

@@ -8,6 +8,8 @@ package scala {
     def getMessage: String = msg
   }
   class Exception(msg: String) extends Throwable(msg)
+  class InterruptedException(msg: String) extends Exception(msg)
+  class ClosedByInterruptException(msg: String) extends Exception(msg)
   class RuntimeException(msg: String) extends Exception(msg)
   class NullPointerException(msg: String) extends RuntimeException(msg)
   class MatchError(text: () => String) extends RuntimeException(null) {

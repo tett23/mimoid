@@ -233,7 +233,7 @@ fn convert_expr(e: &mut FrontendExpr, texts: &mut BTreeMap<String, String>) {
                 app(name.clone(), Vec::new())
             });
         }
-        FrontendExpr::Prim { op, args } => {
+        FrontendExpr::Prim { op, args, .. } => {
             let name = match op {
                 P::StrLen => LENGTH,
                 P::StrByteAt => UNIT_AT,

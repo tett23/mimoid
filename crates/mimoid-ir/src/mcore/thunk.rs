@@ -399,7 +399,7 @@ pub(super) fn expr_may_effect_or_force(expr: &CoreExpr) -> bool {
         | CoreExpr::Join { .. }
         | CoreExpr::CallClosure { .. }
         | CoreExpr::App { .. } => true,
-        CoreExpr::Prim { op, args } => {
+        CoreExpr::Prim { op, args, .. } => {
             matches!(
                 op,
                 PrimOp::Div
@@ -495,7 +495,7 @@ pub(super) fn demand_of_var(
             CoreExpr::Var(v) if *v == target => Demand::Strict,
             other => demand_of_var(target, other, syms, strict_params),
         },
-        CoreExpr::Prim { op, args } => {
+        CoreExpr::Prim { op, args, .. } => {
             let mut acc = Demand::Absent;
             let mut seen_eff = false;
             for (i, a) in args.iter().enumerate() {

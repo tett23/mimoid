@@ -139,7 +139,7 @@ impl RawInts {
         match expr {
             CoreExpr::IntLit(_) | CoreExpr::BoolLit(_) => true,
             CoreExpr::Var(v) => self.vars.contains(v),
-            CoreExpr::Prim { op, args } => match op {
+            CoreExpr::Prim { op, args, .. } => match op {
                 PrimOp::Add | PrimOp::Sub | PrimOp::Mul | PrimOp::Neg => {
                     args.iter().all(|a| self.is_raw(a))
                 }

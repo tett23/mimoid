@@ -2,7 +2,7 @@ use mimoid::ast::{
     Alt, Binding, ConDecl, Decl, Equation, Expr, FieldDecl, Module, Pat, Rhs, Signature, TypeExpr,
 };
 use mimoid::mcore::{
-    CoreExpr, CoreFunc, CoreProgram, CycleMode, OptimizationStats, PrimOp, Purity,
+    CoreExpr, CoreFunc, CoreProgram, CycleMode, IntKind, OptimizationStats, PrimOp, Purity,
     elaborate_and_optimize,
 };
 use mimoid::mssa::{
@@ -556,6 +556,7 @@ fn adr0009_i3_scalar_dup_drop_elision_and_native_runtime() {
             SsaInst::BinOp {
                 dst: 2,
                 op: PrimOp::Add,
+                kind: IntKind::Unresolved,
                 lhs: 0,
                 rhs: 1,
             },
@@ -1061,6 +1062,7 @@ int main(void) {
                 body: CoreExpr::If {
                     cond: Box::new(CoreExpr::Prim {
                         op: PrimOp::Eq,
+                        kind: IntKind::Unresolved,
                         args: vec![CoreExpr::Var(s_n), CoreExpr::IntLit(0)],
                     }),
                     then_br: Box::new(CoreExpr::IntLit(42)),
@@ -1068,6 +1070,7 @@ int main(void) {
                         closure: Box::new(CoreExpr::Var(s_self_fn)),
                         args: vec![CoreExpr::Prim {
                             op: PrimOp::Sub,
+                            kind: IntKind::Unresolved,
                             args: vec![CoreExpr::Var(s_n), CoreExpr::IntLit(1)],
                         }],
                         is_tail: true,

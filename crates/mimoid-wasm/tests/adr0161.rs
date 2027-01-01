@@ -8,7 +8,9 @@ use mimoid_ir::frontend_ir::{
     CycleMode, FrontendCoreModule, FrontendExpr, FrontendFunc, InlineHint,
     MCORE_IR_SCHEMA_VERSION_V2, OriginId, RuntimeOrigin, lower_frontend_core,
 };
-use mimoid_ir::mcore::{OptimizationStats, PrimOp, Purity, optimize_core_program_profiled};
+use mimoid_ir::mcore::{
+    IntKind, OptimizationStats, PrimOp, Purity, optimize_core_program_profiled,
+};
 use mimoid_ir::mssa::{
     SsaBlock, SsaFunc, SsaInst, SsaProgram, SsaTerm, analyze_local_allocs,
     lower_to_ssa_profiled_with_worklist_and_simd, lower_trampolines,
@@ -66,7 +68,11 @@ fn if_(c: FrontendExpr, t: FrontendExpr, e: FrontendExpr) -> FrontendExpr {
 }
 
 fn prim(op: PrimOp, args: Vec<FrontendExpr>) -> FrontendExpr {
-    FrontendExpr::Prim { op, args }
+    FrontendExpr::Prim {
+        op,
+        kind: IntKind::Unresolved,
+        args,
+    }
 }
 
 fn func(name: &str, is_pub: bool, body: FrontendExpr) -> FrontendFunc {
@@ -474,6 +480,7 @@ fn adr0161_i1_i2_yield_chain_cycle_reports_origin() {
                 SsaInst::BinOp {
                     dst: 3,
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     lhs: 1,
                     rhs: 2,
                 },
@@ -513,6 +520,7 @@ fn adr0161_i1_i2_yield_chain_cycle_reports_origin() {
                     SsaInst::BinOp {
                         dst: 6,
                         op: PrimOp::Gt,
+                        kind: IntKind::Unresolved,
                         lhs: 3,
                         rhs: 5,
                     },
@@ -534,6 +542,7 @@ fn adr0161_i1_i2_yield_chain_cycle_reports_origin() {
                     SsaInst::BinOp {
                         dst: 9,
                         op: PrimOp::Sub,
+                        kind: IntKind::Unresolved,
                         lhs: 3,
                         rhs: 8,
                     },
