@@ -5,19 +5,33 @@
 //! - slow-path preserves registers on return 0 and unwinds on return 1,
 //! - thunk wait propagates exception return without clearing blackhole state.
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+use mimoid_ir::AbiManifest;
 use mimoid_ir::builtins::ValType;
-use mimoid_ir::mcore::{CoreHostEffect, PrimOp, Purity};
-use mimoid_ir::mssa::{SsaBlock, SsaFunc, SsaInst, SsaProgram, SsaTerm, THUNK_STATE_BLACKHOLE};
-use mimoid_ir::{AbiManifest, CompileOptions, EmitKind, HostDispatchMode, TargetTriple};
-use mimoid_native::{RelocKind, aarch64, emit_native_with_options, x86_64};
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+use mimoid_ir::mcore::PrimOp;
+use mimoid_ir::mcore::{CoreHostEffect, Purity};
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+use mimoid_ir::mssa::THUNK_STATE_BLACKHOLE;
+use mimoid_ir::mssa::{SsaBlock, SsaFunc, SsaInst, SsaProgram, SsaTerm};
+use mimoid_ir::{CompileOptions, EmitKind, HostDispatchMode, TargetTriple};
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+use mimoid_native::emit_native_with_options;
+use mimoid_native::{RelocKind, aarch64, x86_64};
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use std::fs;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use std::path::PathBuf;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use std::process::Command;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 fn temp_dir(label: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "mimoid_adr0250_{label}_{}_{}",
@@ -216,6 +230,7 @@ fn spin_program() -> SsaProgram {
     }
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 fn pure_loop_program() -> SsaProgram {
     let f = mk_ssa_func(
         "loop_sum",
