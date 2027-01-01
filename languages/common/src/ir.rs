@@ -3,7 +3,7 @@
 use mimoid::builtins::{MATCH_FAIL_BUILTIN, UNSUPPORTED_BUILTIN};
 use mimoid::frontend_ir::{
     CycleMode, FrontendAlt, FrontendCoreModule, FrontendCtor, FrontendExpr, FrontendFunc,
-    FrontendHandler, FrontendHostEffect, FrontendRecBinding, FrontendValType,
+    FrontendHandler, FrontendHostEffect, FrontendRecBinding, FrontendValType, IntKind,
     MCORE_IR_SCHEMA_VERSION_V2, PrimOp, Purity,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -216,7 +216,37 @@ pub fn let_rec(
 
 #[must_use]
 pub fn prim(op: PrimOp, args: Vec<FrontendExpr>) -> FrontendExpr {
-    FrontendExpr::Prim { op, args }
+    prim_of_kind(op, IntKind::Unresolved, args)
+}
+
+/// The operation `op`, which is of `kind` when it is one of those that have an integer kind
+/// (root ADR 0471).
+#[must_use]
+pub fn prim_of_kind(op: PrimOp, kind: IntKind, args: Vec<FrontendExpr>) -> FrontendExpr {
+    let kind = if op.has_int_kind() {
+        kind
+    } else {
+        IntKind::Unresolved
+    };
+    FrontendExpr::Prim { op, kind, args }
+}
+
+/// The operation `op`, whose operands are 64-bit integers if it is an integer operation.
+#[must_use]
+pub fn prim_w64(op: PrimOp, args: Vec<FrontendExpr>) -> FrontendExpr {
+    prim_of_kind(op, IntKind::Wrap64, args)
+}
+
+/// [`prim_w64`] on one operand.
+#[must_use]
+pub fn w1(op: PrimOp, x: FrontendExpr) -> FrontendExpr {
+    prim_w64(op, vec![x])
+}
+
+/// [`prim_w64`] on two operands.
+#[must_use]
+pub fn w2(op: PrimOp, x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
+    prim_w64(op, vec![x, y])
 }
 
 #[must_use]

@@ -10,7 +10,7 @@
 //! is even), which is the rounding of `strtod`.
 
 use crate::exact::{self, Want};
-use crate::externs::{and, bind, cell, get, not, or, p1, p2, seq, set};
+use crate::externs::{and, bind, cell, get, not, or, p1, p2, seq, set, w2};
 use mimoid::frontend_ir::{FrontendExpr, PrimOp as P};
 use mimoid_lang_common::ir::{Fresh, float_lit, if_else, int, str_lit, var, while_loop};
 
@@ -38,12 +38,12 @@ fn decompose(
             let up = while_loop(
                 and(
                     p2(P::FLt, get(a), float_lit(TWO52)),
-                    p2(P::Gt, get(e), int(-1074)),
+                    w2(P::Gt, get(e), int(-1074)),
                 ),
                 seq(
                     f,
                     vec![set(a, p2(P::FMul, get(a), float_lit(2.0)))],
-                    set(e, p2(P::Sub, get(e), int(1))),
+                    set(e, w2(P::Sub, get(e), int(1))),
                 ),
             );
             let down = while_loop(
@@ -51,7 +51,7 @@ fn decompose(
                 seq(
                     f,
                     vec![set(a, p2(P::FMul, get(a), float_lit(0.5)))],
-                    set(e, p2(P::Add, get(e), int(1))),
+                    set(e, w2(P::Add, get(e), int(1))),
                 ),
             );
             let rest = bind2(f, p1(P::FloatToInt, get(a)), get(e), body);
@@ -75,7 +75,7 @@ fn scale(f: &mut Fresh, x: FrontendExpr, a: FrontendExpr, b: FrontendExpr) -> Fr
 }
 
 fn max0(x: FrontendExpr) -> FrontendExpr {
-    if_else(p2(P::Lt, x.clone(), int(0)), int(0), x)
+    if_else(w2(P::Lt, x.clone(), int(0)), int(0), x)
 }
 
 /// The exact `round_half_even(n / d)` for `n >= 0`, `d > 0`.
@@ -102,7 +102,7 @@ fn fixed_digits(f: &mut Fresh, m: &str, e: &str, p: FrontendExpr) -> FrontendExp
         let mt = exact::tag(f, var(m));
         // `m * 2^e * 10^p` as `num / den`.
         let num = scale(f, mt, var(p), max0(var(e)));
-        let den = pow_raw(f, 2, max0(p2(P::Sub, int(0), var(e))));
+        let den = pow_raw(f, 2, max0(w2(P::Sub, int(0), var(e))));
         round_div(f, num, den)
     })
 }
@@ -111,9 +111,9 @@ fn fixed_digits(f: &mut Fresh, m: &str, e: &str, p: FrontendExpr) -> FrontendExp
 fn at_least_pow10(f: &mut Fresh, m: &str, e: &str, k: FrontendExpr) -> FrontendExpr {
     bind(f, k, |f, k| {
         let mt = exact::tag(f, var(m));
-        let lhs = scale(f, mt, max0(p2(P::Sub, int(0), var(k))), max0(var(e)));
+        let lhs = scale(f, mt, max0(w2(P::Sub, int(0), var(k))), max0(var(e)));
         let one = exact::lit(1);
-        let rhs = scale(f, one, max0(var(k)), max0(p2(P::Sub, int(0), var(e))));
+        let rhs = scale(f, one, max0(var(k)), max0(w2(P::Sub, int(0), var(e))));
         exact::cmp(f, P::Ge, lhs, rhs)
     })
 }
@@ -135,16 +135,16 @@ fn exp_digits(
                     P::FloatToInt,
                     p2(
                         P::FMul,
-                        p1(P::IntToFloat, p2(P::Add, var(e), int(52))),
+                        p1(P::IntToFloat, w2(P::Add, var(e), int(52))),
                         float_lit(std::f64::consts::LOG10_2),
                     ),
                 );
                 let below = at_least_pow10(f, m, e, get(k));
-                let above = at_least_pow10(f, m, e, p2(P::Add, get(k), int(1)));
-                let down = while_loop(not(below), set(k, p2(P::Sub, get(k), int(1))));
-                let up = while_loop(above, set(k, p2(P::Add, get(k), int(1))));
+                let above = at_least_pow10(f, m, e, w2(P::Add, get(k), int(1)));
+                let down = while_loop(not(below), set(k, w2(P::Sub, get(k), int(1))));
+                let up = while_loop(above, set(k, w2(P::Add, get(k), int(1))));
                 // `q = round(|d| * 10^(p - k))`.
-                let s = p2(P::Sub, var(p), get(k));
+                let s = w2(P::Sub, var(p), get(k));
                 let digits = bind(f, s, |f, s| {
                     let mt = exact::tag(f, var(m));
                     let num = scale(f, mt, max0(var(s)), max0(var(e)));
@@ -152,23 +152,23 @@ fn exp_digits(
                     let den = scale(
                         f,
                         one,
-                        max0(p2(P::Sub, int(0), var(s))),
-                        max0(p2(P::Sub, int(0), var(e))),
+                        max0(w2(P::Sub, int(0), var(s))),
+                        max0(w2(P::Sub, int(0), var(e))),
                     );
                     round_div(f, num, den)
                 });
                 // A carry to `10^(p + 1)` moves to the next exponent.
-                let top = pow_raw(f, 10, p2(P::Add, var(p), int(1)));
+                let top = pow_raw(f, 10, w2(P::Add, var(p), int(1)));
                 let carried = exact::cmp(f, P::Eq, get(q), top);
                 let bottom = pow_raw(f, 10, var(p));
                 let carry = if_else(
                     carried,
-                    seq(f, vec![set(q, bottom)], set(k, p2(P::Add, get(k), int(1)))),
+                    seq(f, vec![set(q, bottom)], set(k, w2(P::Add, get(k), int(1)))),
                     mimoid_lang_common::ir::unit(),
                 );
                 let compute = seq(f, vec![set(k, est), down, up, set(q, digits)], carry);
                 let rest = bind2(f, get(q), get(k), body);
-                let nonzero = p2(P::Ne, var(m), int(0));
+                let nonzero = w2(P::Ne, var(m), int(0));
                 seq(
                     f,
                     vec![if_else(nonzero, compute, mimoid_lang_common::ir::unit())],
@@ -185,30 +185,30 @@ fn exp_digits(
 fn reads_back(f: &mut Fresh, m: &str, e: &str, q: &str, t: FrontendExpr) -> FrontendExpr {
     bind(f, t, |f, t| {
         // Scale by `2^a2 * 10^a10` so that every term is an integer.
-        let a2 = max0(p2(P::Sub, int(2), var(e)));
-        let a10 = max0(p2(P::Sub, int(0), var(t)));
+        let a2 = max0(w2(P::Sub, int(2), var(e)));
+        let a10 = max0(w2(P::Sub, int(0), var(t)));
         bind2(f, a2, a10, |f, a2, a10| {
-            let vs = scale(f, var(q), p2(P::Add, var(t), var(a10)), var(a2));
+            let vs = scale(f, var(q), w2(P::Add, var(t), var(a10)), var(a2));
             let mt = exact::tag(f, var(m));
-            let ds = scale(f, mt, var(a10), p2(P::Add, var(e), var(a2)));
+            let ds = scale(f, mt, var(a10), w2(P::Add, var(e), var(a2)));
             let one = exact::lit(1);
             let hu = scale(
                 f,
                 one.clone(),
                 var(a10),
-                p2(P::Sub, p2(P::Add, var(e), var(a2)), int(1)),
+                w2(P::Sub, w2(P::Add, var(e), var(a2)), int(1)),
             );
             let narrow = and(
-                p2(P::Eq, var(m), int(1 << 52)),
-                p2(P::Gt, var(e), int(-1074)),
+                w2(P::Eq, var(m), int(1 << 52)),
+                w2(P::Gt, var(e), int(-1074)),
             );
             let hl_narrow = scale(
                 f,
                 one,
                 var(a10),
-                p2(P::Sub, p2(P::Add, var(e), var(a2)), int(2)),
+                w2(P::Sub, w2(P::Add, var(e), var(a2)), int(2)),
             );
-            let even = p2(P::Eq, p2(P::BitAnd, var(m), int(1)), int(0));
+            let even = w2(P::Eq, p2(P::BitAnd, var(m), int(1)), int(0));
             bind2(f, vs, ds, |f, vs, ds| {
                 bind(f, even, |f, even| {
                     let within = |f: &mut Fresh, diff: FrontendExpr, half: FrontendExpr| {
@@ -237,7 +237,7 @@ fn hu_again(f: &mut Fresh, e: &str, a2: &str, a10: &str) -> FrontendExpr {
         f,
         exact::lit(1),
         var(a10),
-        p2(P::Sub, p2(P::Add, var(e), var(a2)), int(1)),
+        w2(P::Sub, w2(P::Add, var(e), var(a2)), int(1)),
     )
 }
 
@@ -254,20 +254,20 @@ fn shortest(
         cell(f, int(16), |f, hi| {
             let step = bind(
                 f,
-                p2(P::Div, p2(P::Add, get(lo), get(hi)), int(2)),
+                p2(P::Div, w2(P::Add, get(lo), get(hi)), int(2)),
                 |f, mid| {
                     exp_digits(f, m, e, var(mid), |f, q, k| {
-                        let ok = reads_back(f, m, e, q, p2(P::Sub, var(k), var(mid)));
-                        if_else(ok, set(hi, var(mid)), set(lo, p2(P::Add, var(mid), int(1))))
+                        let ok = reads_back(f, m, e, q, w2(P::Sub, var(k), var(mid)));
+                        if_else(ok, set(hi, var(mid)), set(lo, w2(P::Add, var(mid), int(1))))
                     })
                 },
             );
-            let search = while_loop(p2(P::Lt, get(lo), get(hi)), step);
+            let search = while_loop(w2(P::Lt, get(lo), get(hi)), step);
             let rest = bind(f, get(lo), |f, lo| {
                 exp_digits(f, m, e, var(lo), |f, q, k| body(f, lo, q, k))
             });
             // Zero reads back with no fraction digit.
-            let nonzero = p2(P::Ne, var(m), int(0));
+            let nonzero = w2(P::Ne, var(m), int(0));
             seq(
                 f,
                 vec![if_else(nonzero, search, mimoid_lang_common::ir::unit())],
@@ -287,10 +287,10 @@ fn digits(f: &mut Fresh, q: FrontendExpr, width: FrontendExpr) -> FrontendExpr {
 fn trim_zeros(f: &mut Fresh, s: FrontendExpr, keep: FrontendExpr) -> FrontendExpr {
     bind2(f, s, keep, |f, s, keep| {
         cell(f, p1(P::StrLen, var(s)), |f, n| {
-            let last = p2(P::StrByteAt, var(s), p2(P::Sub, get(n), int(1)));
+            let last = p2(P::StrByteAt, var(s), w2(P::Sub, get(n), int(1)));
             let lp = while_loop(
-                and(p2(P::Gt, get(n), var(keep)), p2(P::Eq, last, int(48))),
-                set(n, p2(P::Sub, get(n), int(1))),
+                and(w2(P::Gt, get(n), var(keep)), w2(P::Eq, last, int(48))),
+                set(n, w2(P::Sub, get(n), int(1))),
             );
             let out = mimoid_lang_common::ir::prim(P::StrSlice, vec![var(s), int(0), get(n)]);
             seq(f, vec![lp], out)
@@ -321,7 +321,7 @@ fn exp_text(
     trim: bool,
 ) -> FrontendExpr {
     bind(f, p, |f, p| {
-        let ds = digits(f, var(q), p2(P::Add, var(p), int(1)));
+        let ds = digits(f, var(q), w2(P::Add, var(p), int(1)));
         bind(f, ds, |f, ds| {
             let frac = slice(ds, int(1), var(p));
             let frac = if trim {
@@ -331,23 +331,23 @@ fn exp_text(
             };
             bind(f, frac, |f, frac| {
                 let mant = if_else(
-                    p2(P::Gt, p1(P::StrLen, var(frac)), int(0)),
+                    w2(P::Gt, p1(P::StrLen, var(frac)), int(0)),
                     cat(cat(slice(ds, int(0), int(1)), str_lit(".")), var(frac)),
                     slice(ds, int(0), int(1)),
                 );
                 let ak = if_else(
-                    p2(P::Lt, var(k), int(0)),
-                    p2(P::Sub, int(0), var(k)),
+                    w2(P::Lt, var(k), int(0)),
+                    w2(P::Sub, int(0), var(k)),
                     var(k),
                 );
                 bind(f, ak, |_, ak| {
                     let es = p1(P::IntToStr, var(ak));
                     let es = if_else(
-                        p2(P::Lt, var(ak), int(10)),
+                        w2(P::Lt, var(ak), int(10)),
                         cat(str_lit("0"), es.clone()),
                         es,
                     );
-                    let esign = if_else(p2(P::Lt, var(k), int(0)), str_lit("e-"), str_lit("e+"));
+                    let esign = if_else(w2(P::Lt, var(k), int(0)), str_lit("e-"), str_lit("e+"));
                     cat(cat(cat(sign(neg), mant), esign), es)
                 })
             })
@@ -364,9 +364,9 @@ fn fixed_text(
     trim: bool,
 ) -> FrontendExpr {
     bind(f, p, |f, p| {
-        let ds = digits(f, q, p2(P::Add, var(p), int(1)));
+        let ds = digits(f, q, w2(P::Add, var(p), int(1)));
         bind(f, ds, |f, ds| {
-            let n = p2(P::Sub, p1(P::StrLen, var(ds)), var(p));
+            let n = w2(P::Sub, p1(P::StrLen, var(ds)), var(p));
             bind(f, n, |f, n| {
                 let whole = slice(ds, int(0), var(n));
                 let frac = slice(ds, var(n), var(p));
@@ -377,7 +377,7 @@ fn fixed_text(
                 };
                 bind(f, frac, |_, frac| {
                     let body = if_else(
-                        p2(P::Gt, p1(P::StrLen, var(frac)), int(0)),
+                        w2(P::Gt, p1(P::StrLen, var(frac)), int(0)),
                         cat(cat(whole.clone(), str_lit(".")), var(frac)),
                         whole,
                     );
@@ -391,7 +391,7 @@ fn fixed_text(
 /// `kk_double_exp_to_fixed`: the exponential digits `q` (`lo + 1` of them) and exponent `k`
 /// written in fixed notation.
 fn exp_to_fixed(f: &mut Fresh, neg: &str, q: &str, k: &str, lo: &str) -> FrontendExpr {
-    let ds = digits(f, var(q), p2(P::Add, var(lo), int(1)));
+    let ds = digits(f, var(q), w2(P::Add, var(lo), int(1)));
     bind(f, ds, |f, ds| {
         let n = p1(P::StrLen, var(ds));
         bind(f, n, |f, n| {
@@ -399,27 +399,27 @@ fn exp_to_fixed(f: &mut Fresh, neg: &str, q: &str, k: &str, lo: &str) -> Fronten
             let zeros = crate::externs::pad_left_zeros(
                 f,
                 str_lit(""),
-                p2(P::Sub, p2(P::Sub, int(0), var(k)), int(1)),
+                w2(P::Sub, w2(P::Sub, int(0), var(k)), int(1)),
             );
             let small = cat(cat(str_lit("0."), zeros), var(ds));
             // `k >= 0`: the first `k + 1` digits (padded with zeros), then the rest.
-            let head_len = p2(P::Add, var(k), int(1));
+            let head_len = w2(P::Add, var(k), int(1));
             let padded = bind(f, head_len, |f, hl| {
                 let head = if_else(
-                    p2(P::Lt, var(n), var(hl)),
+                    w2(P::Lt, var(n), var(hl)),
                     var(ds),
                     slice(ds, int(0), var(hl)),
                 );
                 let pad =
-                    crate::externs::pad_left_zeros(f, str_lit(""), p2(P::Sub, var(hl), var(n)));
-                let head = if_else(p2(P::Lt, var(n), var(hl)), cat(head.clone(), pad), head);
+                    crate::externs::pad_left_zeros(f, str_lit(""), w2(P::Sub, var(hl), var(n)));
+                let head = if_else(w2(P::Lt, var(n), var(hl)), cat(head.clone(), pad), head);
                 let tail = cat(
                     str_lit("."),
-                    slice(ds, var(hl), p2(P::Sub, var(n), var(hl))),
+                    slice(ds, var(hl), w2(P::Sub, var(n), var(hl))),
                 );
-                if_else(p2(P::Gt, var(n), var(hl)), cat(head.clone(), tail), head)
+                if_else(w2(P::Gt, var(n), var(hl)), cat(head.clone(), tail), head)
             });
-            let body = if_else(p2(P::Lt, var(k), int(0)), small, padded);
+            let body = if_else(w2(P::Lt, var(k), int(0)), small, padded);
             cat(sign(neg), body)
         })
     })
@@ -448,9 +448,9 @@ fn show_with(
 ) -> FrontendExpr {
     bind2(f, d, prec, |f, d, prec| {
         let clamped = if_else(
-            p2(P::Gt, var(prec), int(100)),
+            w2(P::Gt, var(prec), int(100)),
             int(100),
-            if_else(p2(P::Lt, var(prec), int(-100)), int(-100), var(prec)),
+            if_else(w2(P::Lt, var(prec), int(-100)), int(-100), var(prec)),
         );
         let neg = or(
             p2(P::FLt, var(d), float_lit(0.0)),
@@ -474,16 +474,16 @@ pub(crate) fn show_fixed(f: &mut Fresh, d: FrontendExpr, prec: FrontendExpr) -> 
                 fixed_text(f, neg, q, var(p), false)
             };
             let shortest_p = shortest(f, m, e, |f, lo, q, k| {
-                let np = p2(P::Sub, int(0), var(p));
+                let np = w2(P::Sub, int(0), var(p));
                 let rounded = {
                     let q2 = fixed_digits(f, m, e, np.clone());
                     fixed_text(f, neg, q2, np.clone(), true)
                 };
-                let frac = p2(P::Sub, var(lo), var(k));
+                let frac = w2(P::Sub, var(lo), var(k));
                 let as_fixed = exp_to_fixed(f, neg, q, k, lo);
-                if_else(p2(P::Gt, frac, np), rounded, as_fixed)
+                if_else(w2(P::Gt, frac, np), rounded, as_fixed)
             });
-            if_else(p2(P::Ge, var(p), int(0)), exact_p, shortest_p)
+            if_else(w2(P::Ge, var(p), int(0)), exact_p, shortest_p)
         })
     })
 }
@@ -496,16 +496,16 @@ pub(crate) fn show_exp(f: &mut Fresh, d: FrontendExpr, prec: FrontendExpr) -> Fr
                 exp_text(f, neg, q, k, var(p), false)
             });
             let shortest_p = shortest(f, m, e, |f, lo, q, k| {
-                let np = p2(P::Sub, int(0), var(p));
+                let np = w2(P::Sub, int(0), var(p));
                 let rounded = bind(f, np.clone(), |f, np| {
                     exp_digits(f, m, e, var(np), |f, q2, k2| {
                         exp_text(f, neg, q2, k2, var(np), true)
                     })
                 });
                 let as_is = exp_text(f, neg, q, k, var(lo), false);
-                if_else(p2(P::Gt, var(lo), np), rounded, as_is)
+                if_else(w2(P::Gt, var(lo), np), rounded, as_is)
             });
-            if_else(p2(P::Ge, var(p), int(0)), exact_p, shortest_p)
+            if_else(w2(P::Ge, var(p), int(0)), exact_p, shortest_p)
         })
     })
 }
