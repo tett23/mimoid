@@ -302,7 +302,7 @@ fn pure_loop_program() -> SsaProgram {
 }
 
 #[test]
-fn adr0250_stage1_emits_compact_fast_paths_on_aarch64_and_x86_64() {
+fn adr0250_i2_emits_compact_fast_paths_on_aarch64_and_x86_64() {
     let program = spin_program();
     for target in [
         TargetTriple::Aarch64AppleDarwin,
@@ -376,7 +376,7 @@ fn adr0250_stage1_emits_compact_fast_paths_on_aarch64_and_x86_64() {
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
-fn adr0250_stage1_spinning_thread_yields_within_bounded_time() {
+fn adr0250_i2_spinning_thread_yields_within_bounded_time() {
     let dir = temp_dir("yield");
     let program = spin_program();
     let opts = CompileOptions {
@@ -460,7 +460,7 @@ int main(void) {{
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
-fn adr0250_stage1_slow_path_preserves_regs_and_unwinds() {
+fn adr0250_i4_slow_path_preserves_regs_and_unwinds() {
     let dir = temp_dir("slowpath");
     let program = pure_loop_program();
     let opts = CompileOptions {
@@ -535,7 +535,7 @@ int main(void) {
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
-fn adr0250_stage1_thunk_wait_unwinds_without_resetting_blackhole() {
+fn adr0250_i5_thunk_wait_unwinds_without_resetting_blackhole() {
     let dir = temp_dir("thunk_exc");
     let thunk_fn = mk_ssa_func(
         "tk_body",

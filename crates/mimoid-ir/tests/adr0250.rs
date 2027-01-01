@@ -153,7 +153,7 @@ fn may_throw(exc: &mimoid_ir::mssa::ExceptionAnalysis, name: &str) -> bool {
 }
 
 #[test]
-fn adr0250_stage1_disabled_emits_zero_safepoints() {
+fn adr0250_i1_disabled_emits_zero_safepoints() {
     let core = core_with_cycle_and_leaf();
     let ssa = lower_to_ssa_with_options(
         &core,
@@ -176,7 +176,7 @@ fn adr0250_stage1_disabled_emits_zero_safepoints() {
 }
 
 #[test]
-fn adr0250_stage1_places_safepoints_and_updates_exception_analysis() {
+fn adr0250_i4_places_safepoints_and_updates_exception_analysis() {
     let core = core_with_cycle_and_leaf();
 
     let sp_funcs = core_safepoint_funcs(&core);

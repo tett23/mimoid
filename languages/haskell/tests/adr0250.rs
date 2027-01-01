@@ -77,7 +77,7 @@ fn run_hs(source: &str, timeout: Duration) -> (i32, String, String, Duration) {
 }
 
 #[test]
-fn adr0250_stage2_throw_to_interrupts_pure_spin_and_runs_finally() {
+fn adr0250_i3_throw_to_interrupts_pure_spin_and_runs_finally() {
     let src = r#"{-# LANGUAGE BangPatterns #-}
 module Main where
 import Control.Concurrent
@@ -107,7 +107,7 @@ main = do
 }
 
 #[test]
-fn adr0250_stage2_mask_defers_delivery_until_unmasked() {
+fn adr0250_i3_mask_defers_delivery_until_unmasked() {
     let src = r#"module Main where
 import Control.Concurrent
 import Control.Exception
@@ -145,7 +145,7 @@ main = do
 }
 
 #[test]
-fn adr0250_stage2_mask_allows_full_mvar_take_and_delivers_on_exit() {
+fn adr0250_i3_mask_allows_full_mvar_take_and_delivers_on_exit() {
     let src = r#"{-# LANGUAGE BangPatterns #-}
 module Main where
 import Control.Concurrent
@@ -193,7 +193,7 @@ main = do
 }
 
 #[test]
-fn adr0250_stage2_uninterruptible_mask_suppresses_blocking_interruption() {
+fn adr0250_i3_uninterruptible_mask_suppresses_blocking_interruption() {
     let src = r#"module Main where
 import Control.Concurrent
 import Control.Exception
@@ -233,7 +233,7 @@ main = do
 }
 
 #[test]
-fn adr0250_stage2_catch_preserves_and_restores_mask() {
+fn adr0250_i3_catch_preserves_and_restores_mask() {
     let src = r#"module Main where
 import Control.Concurrent
 import Control.Exception
@@ -276,7 +276,7 @@ main = do
 }
 
 #[test]
-fn adr0250_stage2_fork_io_with_unmask_and_self_throw() {
+fn adr0250_i3_fork_io_with_unmask_and_self_throw() {
     let src = r#"module Main where
 import Control.Concurrent
 import Control.Exception
@@ -304,7 +304,7 @@ main = do
 }
 
 #[test]
-fn adr0250_stage2_throw_to_interrupts_thread_delay() {
+fn adr0250_i3_throw_to_interrupts_thread_delay() {
     let src = r#"module Main where
 import Control.Concurrent
 import Control.Exception
@@ -330,7 +330,7 @@ main = do
 }
 
 #[test]
-fn adr0250_stage3_timeout_zero_negative_and_in_time() {
+fn adr0250_i3_timeout_zero_negative_and_in_time() {
     let src = r#"module Main where
 import Data.IORef
 import System.Timeout
@@ -354,7 +354,7 @@ main = do
 }
 
 #[test]
-fn adr0250_stage3_timeout_interrupts_pure_spin_and_blocking_waits() {
+fn adr0250_i3_timeout_interrupts_pure_spin_and_blocking_waits() {
     let src = r#"{-# LANGUAGE BangPatterns #-}
 module Main where
 import Control.Concurrent
@@ -380,7 +380,7 @@ main = do
 }
 
 #[test]
-fn adr0250_stage3_timeout_nested_and_rethrows_unrelated_and_async_hierarchy() {
+fn adr0250_i3_timeout_nested_and_rethrows_unrelated_and_async_hierarchy() {
     let src = r#"module Main where
 import Control.Concurrent
 import Control.Exception
@@ -415,7 +415,7 @@ main = do
 }
 
 #[test]
-fn adr0250_stage3_timeout_unique_tokens_and_from_exception() {
+fn adr0250_i3_timeout_unique_tokens_and_from_exception() {
     let src = r#"module Main where
 import Control.Exception
 import Data.IORef
