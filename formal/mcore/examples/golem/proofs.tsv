@@ -1,0 +1,4 @@
+# What docs/adr/0471 A7 checks: a function of golem. See README.md.
+lean	Golem__Layout__NestedKagi__shortKagi	NestedKagiSpec.ShortKagi	NestedKagiProof.shortKagi_ok
+lean	Golem__Layout__NestedKagi__shortKagi	NestedKagiSpec.OnlyKagi	NestedKagiProof.onlyKagi_ok
+require	Golem__Layout__NestedKagi__shortKagi	-	-

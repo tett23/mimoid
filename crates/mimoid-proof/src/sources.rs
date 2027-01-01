@@ -238,11 +238,19 @@ const READS_MORE: &[&str] = &[
 /// A word of `text` that the file of a statement cannot use. This looks into strings as well,
 /// because one such as `s!"{..}"` can contain code.
 pub(crate) fn forbidden_word(text: &str) -> Option<&'static str> {
+    first_word(text, RUNS_ANOTHER.iter().chain(READS_MORE))
+}
+
+/// The first of `words` that `text` has outside of its comments.
+pub(crate) fn first_word<'a>(
+    text: &str,
+    mut words: impl Iterator<Item = &'a &'static str>,
+) -> Option<&'static str> {
     let code = without_comments(text);
-    let words: BTreeSet<&str> = code
+    let found: BTreeSet<&str> = code
         .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '#')
         .collect();
-    (RUNS_ANOTHER.iter().chain(READS_MORE).copied()).find(|w| words.contains(w))
+    words.find(|w| found.contains(*w)).copied()
 }
 
 /// `text` with a space for each comment. What starts like a comment after a quote in the same line

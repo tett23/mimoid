@@ -519,7 +519,7 @@ mod tests {
         let mut files: Vec<String> = fs::read_dir(dir)
             .unwrap()
             .map(|f| f.unwrap().file_name().into_string().unwrap())
-            .filter(|f| f != "main.rs")
+            .filter(|f| f != "main.rs" && f != "formal.rs")
             .collect();
         files.sort();
         let listed: Vec<&str> = OWN_SOURCE.iter().map(|(f, _)| *f).collect();

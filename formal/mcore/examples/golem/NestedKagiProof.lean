@@ -4,6 +4,9 @@ import NestedKagiSpec
 namespace NestedKagiProof
 open Mimoid NestedKagiSpec Prog
 
+-- A name that the program does not have is an error, and not a new variable.
+set_option relaxedAutoImplicit false
+
 -- `P` is a whole program. `program` is the part of it that `shortKagi` reaches.
 variable {P : Program}
 
@@ -14,11 +17,11 @@ theorem traverse_ok (hP : P.Has program) {σ α β : Type} {S : Val → σ → P
     {A : Val → α → Prop} {B : Val → β → Prop} [Lazy P S] [Lazy P A] [Lazy P B] {d f u : Val}
     {g : σ → α → σ × β}
     {xs : List α}
-    (hd : IsConst P Data__List__inst_Prelude__Applicative_Data__List__StateL_a__1inner d)
+    (hd : IsConst P Data__List__inst_Prelude__Applicative_Data__List__StateL_a d)
     (hf : ∀ h x, A h x →
       ApplyStops P f [h] (IsAction P 105 S B · fun s => g s x))
     (hx : IsList P A u xs) :
-    CallStops P Prelude__inst_Prelude__Traversable_ListList__traverse__1inner [d, f, u]
+    CallStops P Prelude__inst_Prelude__Traversable_ListList__traverse [d, f, u]
       (IsAction P 105 S (IsList P B) · fun s => mapAccumL g s xs) := by
   induction hx with
   | nil h =>
@@ -42,8 +45,8 @@ theorem traverse_ok (hP : P.Has program) {σ α β : Type} {S : Val → σ → P
       | mcore_run_step
 
 theorem mapAccumL_ok (hP : P.Has program) :
-    IsMapAccumL P Data__List__mapAccumL__1inner
-    Prelude__inst_Prelude__Traversable_ListList__1inner 105 := by
+    IsMapAccumL P Data__List__mapAccumL
+    Prelude__inst_Prelude__Traversable_ListList 105 := by
   intro σ α β S A B _ _ _ d f v u g s xs hd hf hs hx
   mcore_call
   mcore_call
@@ -74,14 +77,13 @@ theorem compare_ne {c d : Char} (n : Int) (h : ¬ c = d)
 set_option maxHeartbeats 1000000 in
 theorem shortKagi_ok (P : Program) (hP : P.Has program) :
     ShortKagi P Golem__Layout__NestedKagi__shortKagi := by
-  rintro _ cs ⟨v, rfl, hx⟩
-  mcore_call
-  refine hx.force.mono fun w hw => ?_
-  mcore
+  rintro _ _ rfl
+  mcore_run
+  intro v cs hx
   repeat' first
     | refine CallStops.mono
         (mapAccumL_ok hP (S := IsList P (IsChar P)) (B := IsBool P) (g := step)
-          (s := []) .thunk ?_ .con_nil hw) fun _ _ => ?_
+          (s := []) .thunk ?_ .con_nil hx) fun _ _ => ?_
     | mcore_run_step
   · intro u stack h c hs hc
     have hs' := hs
@@ -132,7 +134,7 @@ theorem shortKagi_ok (P : Program) (hP : P.Has program) :
     | mk hr _ hb =>
       mcore
       rw [mapAccumL_step] at hb
-      exact hb.force
+      exact hb
 
 /-! ## A property of the model -/
 
@@ -159,6 +161,7 @@ theorem shortFrom_only_kagi (stack cs) : (shortFrom stack cs).length = cs.length
 
 theorem onlyKagi_ok (P : Program) (hP : P.Has program) :
     OnlyKagi P Golem__Layout__NestedKagi__shortKagi := fun args cs h =>
-  CallStops.mono (shortKagi_ok P hP args cs h) fun _ hr => ⟨_, hr, shortFrom_only_kagi [] cs⟩
+  CallStops.mono (shortKagi_ok P hP args cs h) fun _ hr v cs hx =>
+    ApplyStops.mono (hr v cs hx) fun _ hb => ⟨_, hb, shortFrom_only_kagi [] cs⟩
 
 end NestedKagiProof

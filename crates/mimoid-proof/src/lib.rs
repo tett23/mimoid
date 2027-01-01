@@ -7,6 +7,8 @@
 mod cache;
 mod check;
 mod export;
+#[cfg(test)]
+mod formal;
 mod json;
 mod lean;
 mod lean_name;

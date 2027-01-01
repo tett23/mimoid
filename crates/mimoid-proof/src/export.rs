@@ -481,7 +481,7 @@ impl Terms {
             }));
         }
         for (i, (_, check)) in rows.iter().enumerate() {
-            let bad: Vec<String> = (self.axioms(checks, *check).into_iter())
+            let bad: Vec<String> = (self.axioms(checks, vec![*check]).into_iter())
                 .filter(|a| !ALLOWED_AXIOMS.contains(&a.as_str()))
                 .collect();
             if !bad.is_empty() {
@@ -496,10 +496,27 @@ impl Terms {
         out
     }
 
-    /// The axioms that the declaration `name` needs.
-    fn axioms(&self, file: &Export, name: Id) -> BTreeSet<String> {
+    /// The axioms that `theorems` need. A name that is not one of a theorem is an error.
+    #[cfg(all(test, feature = "lean-tests"))]
+    pub(crate) fn axioms_of_theorems(
+        &mut self,
+        file: &Export,
+        theorems: &[String],
+    ) -> Result<BTreeSet<String>, String> {
+        let names = (theorems.iter()).map(|t| {
+            let name = self.name(&t.split('.').collect::<Vec<_>>());
+            let theorem = file.decl(name).filter(|d| d.kind == "thm");
+            theorem
+                .map(|_| name)
+                .ok_or_else(|| format!("no theorem {t}"))
+        });
+        let names = names.collect::<Result<_, _>>()?;
+        Ok(self.axioms(file, names))
+    }
+
+    /// The axioms that the declarations `names` need.
+    fn axioms(&self, file: &Export, mut names: Vec<Id>) -> BTreeSet<String> {
         let mut seen = HashSet::new();
-        let mut names = vec![name];
         let mut exprs = Vec::new();
         let mut seen_exprs = vec![false; self.exprs.items.len()];
         let mut out = BTreeSet::new();

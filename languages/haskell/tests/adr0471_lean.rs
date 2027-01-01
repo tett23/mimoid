@@ -19,14 +19,11 @@ impl Dir {
         Self(dir)
     }
 
-    /// The programs and proofs that `formal/mcore/examples` has.
-    fn examples(name: &str) -> Self {
+    /// The programs and proofs that `from` of `formal/mcore` has.
+    fn examples(name: &str, from: &str) -> Self {
         let dir = Self::new(name);
-        let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../formal/mcore/examples");
-        for f in fs::read_dir(from).unwrap() {
-            let f = f.unwrap();
-            fs::copy(f.path(), dir.0.join(f.file_name())).unwrap();
-        }
+        let formal = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../formal/mcore");
+        copy_all(&formal.join(from), &dir.0);
         dir
     }
 
@@ -38,12 +35,32 @@ impl Dir {
         (out.status.success(), String::from_utf8(out.stderr).unwrap())
     }
 
+    /// Compiles the file of a Lean module. A warning is an error.
+    fn lean(&self, lean: &Path, file: &Path) {
+        let mut cmd = Command::new(lean);
+        cmd.env("LEAN_PATH", &self.0)
+            .args(["-DwarningAsError=true", "-R", ".", "-o"]);
+        self.run(cmd.arg(file.with_extension("olean")).arg(file));
+    }
+
     fn run(&self, cmd: &mut Command) -> String {
         let out = cmd.current_dir(&self.0).output().unwrap();
         let text = String::from_utf8(out.stdout).unwrap();
         let errors = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "{text}{errors}");
         text
+    }
+}
+
+fn copy_all(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for f in fs::read_dir(from).unwrap() {
+        let f = f.unwrap();
+        let to = to.join(f.file_name());
+        match f.path().is_dir() {
+            true => copy_all(&f.path(), &to),
+            false => drop(fs::copy(f.path(), to).unwrap()),
+        }
     }
 }
 
@@ -55,7 +72,7 @@ impl Drop for Dir {
 
 #[test]
 fn adr0471_a1_a2_totals_are_proved_and_a_subtraction_is_not() {
-    let d = Dir::examples("totals");
+    let d = Dir::examples("totals", "examples");
     let args = ["Totals.hs", "-o", "totals", "--proofs", "proofs.tsv"];
     let (ok, text) = d.compile(&args);
     assert!(
@@ -74,6 +91,140 @@ fn adr0471_a1_a2_totals_are_proved_and_a_subtraction_is_not() {
     assert!(!ok && text.contains("TotalsProof.lean:"), "{text}");
     assert!(!d.0.join("totals").exists());
 }
+
+/// I7: `tests/Totals.lean` runs the interpreter on the inputs of ADR 0471 against the model.
+#[test]
+fn adr0471_i7_interpreter_and_model_of_totals_agree() {
+    let d = Dir::examples("model", "examples");
+    copy_all(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../formal/mcore/tests"),
+        &d.0,
+    );
+    let (ok, text) = d.compile(&["Totals.hs", "-o", "totals.mcor", "--emit", "mcor"]);
+    assert!(ok, "{text}");
+    let lean = lean();
+    let funcs = ["Main__solve", "Main__movedBy"].map(str::to_owned);
+    compile_prog(&d, &lean, "totals.mcor", &funcs);
+    for module in ["TotalsSpec", "Totals"] {
+        d.lean(&lean, Path::new(&format!("{module}.lean")));
+    }
+}
+
+const GOLEM: [&str; 7] = [
+    "Main.hs",
+    "Golem/Layout/NestedKagi.hs",
+    "-XGHC2021",
+    "-XDeriveAnyClass",
+    "-XDerivingStrategies",
+    "-XLambdaCase",
+    "-XOverloadedStrings",
+];
+const KAGI_INPUTS: [&str; 20] = [
+    "",
+    "あ",
+    "「あ」",
+    "「『あ』」",
+    "「「」」",
+    "『「」』",
+    "」「『",
+    "「』」",
+    "「「『』あ」」",
+    "『」』「」",
+    "「「「「",
+    "』』」」",
+    "「『「『』」』」",
+    "「『」』」",
+    "\0「\n「\t",
+    "abc「def『ghi』jkl」mno",
+    "「𠮟『\u{10FFFF}』」",
+    "「」「」『「」』",
+    "｢「｣」〈『〉』",
+    "「あ『い「う」え』お」か「き",
+];
+
+/// A7, I15: the functions of golem that `NestedKagiProof.lean` is about. The program passes with
+/// its proofs, prints what the interpreter of `formal/mcore` gives, and does not pass when the
+/// function pairs the brackets in another way.
+#[test]
+fn adr0471_a7_short_kagi_of_golem_is_proved() {
+    let d = Dir::examples("golem", "examples/golem");
+    let mut source = String::from(
+        "module Main (main) where\n\nimport Golem.Layout.NestedKagi (shortKagi)\n\n\
+         main :: IO ()\nmain = do\n",
+    );
+    let mut run = RUN_KAGI.to_owned();
+    for input in KAGI_INPUTS {
+        let codes: Vec<u32> = input.chars().map(u32::from).collect();
+        let text: String = codes.iter().map(|c| format!("\\{c}\\&")).collect();
+        writeln!(source, "  print (shortKagi \"{text}\")").unwrap();
+        writeln!(run, "  line {codes:?}").unwrap();
+    }
+    fs::write(d.0.join("Main.hs"), source).unwrap();
+    fs::write(d.0.join("Run.lean"), run).unwrap();
+
+    let build = |out: &str, flags: &[&str]| d.compile(&[&GOLEM[..], &["-o", out], flags].concat());
+    let proofs = |mode| ["--proofs", "proofs.tsv", "--proof-check", mode];
+    let (ok, text) = build("fast", &proofs("full"));
+    assert!(
+        ok && text.ends_with("proofs: 2 theorems checked\n"),
+        "{text}"
+    );
+    let (ok, text) = build("fast", &proofs("changed"));
+    assert!(
+        ok && text.ends_with("proofs: 2 theorems checked (2 from the cache)\n"),
+        "{text}"
+    );
+
+    for (out, flags) in [
+        ("plain", &["--no-opt"][..]),
+        ("all.mcor", &["--emit", "mcor"]),
+    ] {
+        let (ok, text) = build(out, flags);
+        assert!(ok, "{text}");
+    }
+    let lean = lean();
+    let func = "Golem__Layout__NestedKagi__shortKagi".to_owned();
+    compile_prog(&d, &lean, "all.mcor", &[func]);
+    let mut cmd = Command::new(&lean);
+    let model = d.run(cmd.env("LEAN_PATH", &d.0).args(["--run", "Run.lean"]));
+    assert_eq!(model.lines().count(), KAGI_INPUTS.len(), "{model}");
+    assert!(!model.contains("no value"), "{model}");
+    for program in ["fast", "plain"] {
+        let printed = d.run(&mut Command::new(d.0.join(program)));
+        assert_eq!(printed, model, "{program}");
+    }
+
+    let path = d.0.join(GOLEM[1]);
+    let source = fs::read_to_string(&path).unwrap();
+    let changed = source.replace("('』', '『')", "('』', '「')");
+    assert_ne!(source, changed);
+    fs::write(path, changed).unwrap();
+    let (ok, text) = build("wrong", &proofs("changed"));
+    assert!(!ok && text.contains("NestedKagiProof.lean:"), "{text}");
+    assert!(!d.0.join("wrong").exists());
+}
+
+const RUN_KAGI: &str = "\
+import Mimoid.Run
+import Prog
+open Mimoid
+def force (v : Val) : Val := match forceN Prog.program 100000 v with
+  | .ok v => v
+  | _ => .unit
+partial def shown (v : Val) : Option (List String) := match force v with
+  | .con 100 [] => some []
+  | .con 101 [h, t] => match force h, shown t with
+    | .bool b, some bs => some ((if b then \"True\" else \"False\") :: bs)
+    | _, _ => none
+  | _ => none
+def line (codes : List Nat) : IO Unit :=
+  let text := codes.foldr (fun c t => Val.con 101 [.raw (.ofNat 64 c), t]) (.con 100 [])
+  let call := .call (.force (.app Prog.Golem__Layout__NestedKagi__shortKagi [])) [.var 0]
+  IO.println <| match evalN Prog.program 100000 [(0, text)] .nil call with
+    | .ok v => ((shown v).map fun bs => \"[\" ++ \",\".intercalate bs ++ \"]\").getD \"no value\"
+    | _ => \"no value\"
+def main : IO Unit := do
+";
 
 /// Numbers that look random (xorshift), the same ones in each run.
 struct Numbers(u64);
@@ -170,6 +321,11 @@ def line (f : FnName) (a b p q : Int) : IO Unit :=
 def main : IO Unit := do
 ";
 
+fn lean() -> PathBuf {
+    let bin = std::env::var_os("MIMOID_LEAN_BIN").expect("MIMOID_LEAN_BIN is set");
+    Path::new(&bin).join("lean")
+}
+
 /// The module `Prog` and the modules before it, compiled in `dir`.
 fn compile_prog(dir: &Dir, lean: &Path, mcor: &str, funcs: &[String]) {
     fs::write(dir.0.join("S.lean"), "").unwrap();
@@ -181,7 +337,7 @@ fn compile_prog(dir: &Dir, lean: &Path, mcor: &str, funcs: &[String]) {
         mimoid::frontend_ir::parse_frontend_core_binary(&bytes).unwrap();
     let list = ProofList::read(&dir.0.join("any.tsv")).unwrap();
     for (path, text) in lean_files(&module, &list).unwrap() {
-        if ["Goal.lean", "Check.lean", "Mimoid/Lib.lean"]
+        if ["Goal.lean", "Check.lean"]
             .iter()
             .any(|p| path.ends_with(p))
         {
@@ -190,9 +346,7 @@ fn compile_prog(dir: &Dir, lean: &Path, mcor: &str, funcs: &[String]) {
         let to = dir.0.join(&path);
         fs::create_dir_all(to.parent().unwrap()).unwrap();
         fs::write(&to, text).unwrap();
-        let mut cmd = Command::new(lean);
-        cmd.env("LEAN_PATH", &dir.0).args(["-R", ".", "-o"]);
-        dir.run(cmd.arg(path.with_extension("olean")).arg(&path));
+        dir.lean(lean, &path);
     }
 }
 
@@ -200,8 +354,7 @@ fn compile_prog(dir: &Dir, lean: &Path, mcor: &str, funcs: &[String]) {
 /// the same one.
 #[test]
 fn adr0471_i15_interpreter_and_compiled_programs_agree() {
-    let bin = std::env::var_os("MIMOID_LEAN_BIN").expect("MIMOID_LEAN_BIN is set");
-    let lean = Path::new(&bin).join("lean");
+    let lean = lean();
     let d = Dir::new("compare");
     let mut source = String::from(
         "module Main where\n\n\

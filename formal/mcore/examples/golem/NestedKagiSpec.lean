@@ -35,15 +35,20 @@ def shortFrom (stack : List Char) : List Char → List Bool
 /-- The model of `shortKagi`. -/
 def shortKagi (cs : List Char) : List Bool := shortFrom [] cs
 
-/-- For every finite sequence of characters, the function stops with the list of the model. -/
+/-- `f` stops with a function, which stops for every finite sequence of characters `cs`, with a
+value that meets `Q cs`. golem defines `shortKagi` without a parameter, so the program first calls
+it with no argument. -/
+def GivesFunction (P : Program) (f : FnName) (Q : List Char → Val → Prop) : Prop :=
+  Computes P f (fun args (_ : Unit) => args = [])
+    (fun _ r => ∀ v cs, IsList P (IsChar P) v cs → ApplyStops P r [v] (Q cs))
+
+/-- The function gives the list of the model. -/
 def ShortKagi (P : Program) (f : FnName) : Prop :=
-  Computes P f (fun args cs => ∃ v, args = [v] ∧ IsList P (IsChar P) v cs)
-    (fun cs r => IsList P (IsBool P) r (shortKagi cs))
+  GivesFunction P f fun cs r => IsList P (IsBool P) r (shortKagi cs)
 
 /-- The output is as long as the input, and only a kagi bracket is short. -/
 def OnlyKagi (P : Program) (f : FnName) : Prop :=
-  Computes P f (fun args cs => ∃ v, args = [v] ∧ IsList P (IsChar P) v cs)
-    (fun cs r => ∃ bs, IsList P (IsBool P) r bs ∧ bs.length = cs.length ∧
-      ∀ p ∈ cs.zip bs, p.2 = true → p.1 ∈ ['「', '」', '『', '』'])
+  GivesFunction P f fun cs r => ∃ bs, IsList P (IsBool P) r bs ∧ bs.length = cs.length ∧
+    ∀ p ∈ cs.zip bs, p.2 = true → p.1 ∈ ['「', '」', '『', '』']
 
 end NestedKagiSpec
