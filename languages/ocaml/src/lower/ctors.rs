@@ -8,7 +8,7 @@
 
 use super::{
     ExceptionDef, LowerCtx, ModRef, RECORD_CTOR, TAG_CONS, TAG_NIL, TAG_NONE, TAG_SOME,
-    builtin_ctors, only_rule,
+    builtin_ctors, only_rule, scanf,
 };
 use crate::externs;
 use crate::stdlib;
@@ -781,14 +781,18 @@ impl LowerCtx {
                 })
                 .or_else(|| self.opens.iter().rev().find_map(foreign))
         } else {
-            match self.resolve_module_ref(qual)? {
-                ModRef::Own => {
+            match self.resolve_module_ref(qual) {
+                None if self.builtin_path(path) == scanf::FAILURE => {
+                    return Some(((scanf::FAILURE.to_owned(), ctor_hash(scanf::FAILURE), 1), 1));
+                }
+                None => return None,
+                Some(ModRef::Own) => {
                     let mut own = self.exceptions.iter().rev();
                     own.find(|e| e.name == *name && e.home == self.module_path)
                         .map(of)
                         .or_else(|| foreign(&self.module_path))
                 }
-                ModRef::Input(m) => foreign(&m),
+                Some(ModRef::Input(m)) => foreign(&m),
             }
         };
         let predefined = || {

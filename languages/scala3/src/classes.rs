@@ -726,7 +726,18 @@ pub fn finish_program(
     for f in mods.iter().flat_map(|m| &m.funcs) {
         collect_expr_refs(&f.body, &mut refs);
     }
-    mods.extend(crate::runtime::module(&refs));
+    if let Some(rt) = crate::runtime::module(&refs) {
+        if let Some(first) = mods.first_mut() {
+            for c in rt.ctors {
+                if !first.ctors.iter().any(|existing| existing.name == c.name) {
+                    first.ctors.push(c);
+                }
+            }
+            first.funcs.extend(rt.funcs);
+        } else {
+            mods.push(rt);
+        }
+    }
     let full_env = crate::stdlib::merge_env(env);
     let val_metas = env_val_metas(&full_env);
     let class_metas = env_class_metas(&full_env);

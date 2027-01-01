@@ -338,6 +338,13 @@ impl FixityMap {
     }
 }
 
+/// A non-interface value context `(name : T) =>` of an implementation (ADR 0449).
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct ValueContextParam {
+    pub name: Option<String>,
+    pub ty: Ty,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(super) struct Tables {
     /// Data and record types of this file: (namespace, name) -> qualified type name.
@@ -384,6 +391,10 @@ pub(super) struct Tables {
     pub dependent_types: BTreeMap<String, Ty>,
     /// Whether reading a type keeps the applications of `type_fns`.
     pub keep_type_fns: bool,
+    /// Non-interface value contexts `(x : T) =>` of implementations, by impl symbol (ADR 0449).
+    pub impl_value_contexts: BTreeMap<String, Vec<ValueContextParam>>,
+    /// Visible non-erased `%hint` function symbols (ADR 0449).
+    pub hints: BTreeSet<String>,
 }
 
 impl Tables {
@@ -462,6 +473,8 @@ pub(super) const FN_PREFIX: &str = "%fn:";
 pub(super) const CTOR_PREFIX: &str = "%ctor:";
 pub(super) const REC_PREFIX: &str = "%rec:";
 pub(super) const IMPL_PREFIX: &str = "%impl:";
+pub(super) const IMPL_VC_PREFIX: &str = "%ivc:";
+pub(super) const HINT_PREFIX: &str = "%hint:";
 pub(super) const FIX_PREFIX: &str = "%fix:";
 /// The hidden names of the operators that are declared `prefix`.
 const PREFIX_PREFIX: &str = "%prefix:";
@@ -504,6 +517,7 @@ pub(super) fn op_fixity(fixities: &FixityMap, op: &str) -> (u8, bool) {
         "||" | "<$>" | "$>" | "<$" => (4, true),
         "&&" => (5, true),
         "==" | "/=" | "<" | "<=" | ">" | ">=" | "===" | "=" | "~=~" => (6, false),
+        "<>>" => (6, true),
         "::" | "++" | "**" => (7, true),
         ":<" => (7, false),
         "+" | "-" | "<+>" => (8, false),
@@ -859,6 +873,29 @@ fn dec_instance(s: &str) -> Option<Instance> {
     })
 }
 
+fn enc_value_contexts(vcs: &[ValueContextParam]) -> String {
+    enc_list(vcs.iter().map(|vc| {
+        format!(
+            "{}{GS}{}",
+            vc.name.clone().unwrap_or_default(),
+            vc.ty.encode()
+        )
+    }))
+}
+
+fn dec_value_contexts(s: &str) -> Option<Vec<ValueContextParam>> {
+    dec_list(s)
+        .into_iter()
+        .map(|item| {
+            let (name, ty_s) = item.split_once(GS)?;
+            Some(ValueContextParam {
+                name: (!name.is_empty()).then(|| name.to_owned()),
+                ty: Ty::decode(ty_s)?,
+            })
+        })
+        .collect()
+}
+
 fn hidden(name: String, symbol: String, public: bool) -> ExportedName {
     ExportedName {
         name,
@@ -873,6 +910,18 @@ pub(super) fn is_exported(decl: &CstNode) -> bool {
     decl.find_all("VisOption")
         .iter()
         .any(|v| v.has_token("export"))
+}
+
+fn has_hint_opt(lc: &CstNode) -> bool {
+    lc.child_rules("VisOpt")
+        .into_iter()
+        .filter_map(|v| v.child_rule("FnDirectOpt"))
+        .any(|o| {
+            o.collect_text()
+                .trim()
+                .strip_prefix('%')
+                .is_some_and(|w| w.trim() == "hint")
+        })
 }
 
 fn is_public_data(decl: &CstNode) -> bool {
@@ -1031,6 +1080,7 @@ fn iface_params(id: &CstNode) -> Vec<String> {
 pub(super) struct ImplHeader<'a> {
     pub named: Option<String>,
     pub context: Vec<&'a CstNode>,
+    pub value_contexts: Vec<(Option<String>, &'a CstNode)>,
     pub iface: &'a CstNode,
     pub heads: Vec<&'a CstNode>,
     pub using_names: Vec<String>,
@@ -1038,7 +1088,7 @@ pub(super) struct ImplHeader<'a> {
 }
 
 pub(super) enum ReadImpl {
-    Instance(Instance),
+    Instance(Instance, Vec<ValueContextParam>),
     Skipped,
     Malformed,
 }
@@ -1052,10 +1102,13 @@ pub(super) fn impl_header(idecl: &CstNode) -> Option<ImplHeader<'_>> {
         (None, *names.first()?)
     };
     let mut context = Vec::new();
+    let mut value_contexts = Vec::new();
     let mut cur = body.child_rule("Constraints");
     while let Some(c) = cur {
         if let Some(ae) = c.child_rule("AppExpr") {
             context.push(ae);
+        } else if let (Some(nm), Some(te)) = (c.child_rule("Name"), c.child_rule("TypeExpr")) {
+            value_contexts.push((Some(clean_idr_name(nm)), te));
         }
         cur = c.child_rule("Constraints");
     }
@@ -1077,6 +1130,7 @@ pub(super) fn impl_header(idecl: &CstNode) -> Option<ImplHeader<'_>> {
     Some(ImplHeader {
         named,
         context,
+        value_contexts,
         iface,
         heads: body.child_rules("SimpleExpr"),
         using_names,
@@ -1202,6 +1256,9 @@ impl LowerCtx {
                 let fty = self.block_fn_type(td, fty, &t);
                 for nm in tyd.child_rules("Name") {
                     let sym = qualified_symbol(ns, &clean_idr_name(nm));
+                    if has_hint_opt(lc) && !super::erased::is_zero(lc) {
+                        t.hints.insert(sym.clone());
+                    }
                     t.fn_types.insert(sym, fty.clone());
                 }
             }
@@ -1213,7 +1270,12 @@ impl LowerCtx {
                 let index = impl_index;
                 impl_index += 1;
                 match self.read_impl_decl(ns, idecl, index, &t) {
-                    ReadImpl::Instance(inst) => t.instances.push(inst),
+                    ReadImpl::Instance(inst, vcs) => {
+                        if !vcs.is_empty() {
+                            t.impl_value_contexts.insert(inst.symbol.clone(), vcs);
+                        }
+                        t.instances.push(inst);
+                    }
                     ReadImpl::Skipped => {}
                     ReadImpl::Malformed if strict => return Err(unsupported_declaration(idecl)),
                     ReadImpl::Malformed => {}
@@ -1466,6 +1528,12 @@ impl LowerCtx {
                     && !t.instances.iter().any(|o| o.symbol == i.symbol)
                 {
                     t.instances.push(i);
+                } else if let Some(isym) = n.name.strip_prefix(IMPL_VC_PREFIX)
+                    && let Some(vcs) = dec_value_contexts(sym)
+                {
+                    t.impl_value_contexts.insert(isym.to_owned(), vcs);
+                } else if n.name.starts_with(HINT_PREFIX) {
+                    t.hints.insert(sym.to_owned());
                 }
             }
         }
@@ -1561,10 +1629,17 @@ impl LowerCtx {
                 let public = is_exported(lc);
                 for nm in tyd.child_rules("Name") {
                     let raw = clean_idr_name(nm);
-                    if let Some(f) = t.fn_types.get(&qualified_symbol(ns, &raw)) {
+                    let fsym = qualified_symbol(ns, &raw);
+                    if let Some(f) = t.fn_types.get(&fsym) {
                         out.push((
                             ns.clone(),
                             hidden(format!("{FN_PREFIX}{raw}"), enc_fn_type(f), public),
+                        ));
+                    }
+                    if t.hints.contains(&fsym) {
+                        out.push((
+                            ns.clone(),
+                            hidden(format!("{HINT_PREFIX}{raw}"), fsym.clone(), public),
                         ));
                     }
                     if let Some(def) = t.type_defs.get(&(ns.clone(), raw.clone()))
@@ -1597,6 +1672,16 @@ impl LowerCtx {
                             is_exported(idecl),
                         ),
                     ));
+                    if let Some(vcs) = t.impl_value_contexts.get(&sym) {
+                        out.push((
+                            ns.clone(),
+                            hidden(
+                                format!("{IMPL_VC_PREFIX}{sym}"),
+                                enc_value_contexts(vcs),
+                                is_exported(idecl),
+                            ),
+                        ));
+                    }
                 }
             } else if let Some(red) = td.child_rule("RunElabDecl")
                 && let Some(derived) = t.derived_impls.get(&red.span.start.offset)
@@ -1905,13 +1990,26 @@ impl LowerCtx {
             .iter()
             .flat_map(|c| self.read_constraints_app_expr_bound(c, t, &bound))
             .collect();
-        ReadImpl::Instance(Instance {
-            iface,
-            head,
-            context,
-            symbol: impl_symbol(ns, index, h.named.as_deref()),
-            named: h.named,
-        })
+        let mut vcs = Vec::new();
+        for (name, te) in &h.value_contexts {
+            let ty = self.read_node_bound(te, t, 0, &bound);
+            if ty_to_constraint(&ty, t).is_none() && ty != Ty::Undetermined {
+                vcs.push(ValueContextParam {
+                    name: name.clone(),
+                    ty,
+                });
+            }
+        }
+        ReadImpl::Instance(
+            Instance {
+                iface,
+                head,
+                context,
+                symbol: impl_symbol(ns, index, h.named.as_deref()),
+                named: h.named,
+            },
+            vcs,
+        )
     }
 
     /// The qualified name of an interface named `raw` from the current namespace.
@@ -2578,6 +2676,18 @@ impl LowerCtx {
             });
         }
 
+        if let Some(sg_iface) = self.lookup_iface("Semigroup", t)
+            && t.builtin_ifaces.contains(&sg_iface)
+        {
+            t.instances.push(Instance {
+                iface: sg_iface,
+                head: vec![str_ty()],
+                context: Vec::new(),
+                symbol: "__bi_Semigroup_String".to_owned(),
+                named: None,
+            });
+        }
+
         // An implementation of `Monad` holds the other two, so they are there together.
         let classes = ["Functor", "Applicative", "Monad"];
         let builtin = classes.map(|class| {
@@ -2699,6 +2809,15 @@ impl LowerCtx {
                         })
                         .collect(),
                     symbol: format!("__bi_{class}_{name}"),
+                    named: None,
+                });
+            }
+            if matches!(class, "Eq" | "Ord") {
+                t.instances.push(Instance {
+                    iface: q.clone(),
+                    head: vec![Ty::app(Ty::con("Fin"), a())],
+                    context: Vec::new(),
+                    symbol: format!("__bi_{class}_Fin"),
                     named: None,
                 });
             }
@@ -2992,11 +3111,25 @@ impl LowerCtx {
                     // Nothing compares the sides.
                     return Ty::apps(Ty::con("Equal"), vec![Ty::Undetermined; 2]);
                 }
+                if tail.has_token("$")
+                    && let Some(te) = tail.child_rule("TypeExpr")
+                {
+                    let rhs = self.read_node_bound(te, t, depth, bound);
+                    return Ty::app(lhs, rhs);
+                }
                 match (tail.child_rule("IOperator"), tail.child_rule("Expr")) {
                     (Some(op), Some(e)) => {
                         let op = op.collect_text().trim().to_owned();
                         let rhs = self.read_node_bound(e, t, depth, bound);
-                        Ty::apps(Ty::Con(op), vec![lhs, rhs])
+                        let head = if !op.starts_with('`')
+                            && !bound.contains(&op)
+                            && let Some((canonical, _)) = self.lookup_type_def(&op, t)
+                        {
+                            Ty::Con(canonical)
+                        } else {
+                            Ty::Con(op)
+                        };
+                        Ty::apps(head, vec![lhs, rhs])
                     }
                     _ => Ty::Undetermined,
                 }
@@ -3725,8 +3858,46 @@ pub(super) fn tuple_ty(mut tys: Vec<Ty>) -> Ty {
 }
 
 fn returns_type(te: &CstNode) -> bool {
-    let txt = te.collect_text();
-    txt.rsplit("->").next().is_some_and(|r| r.trim() == "Type")
+    let mut cur = te;
+    loop {
+        if let Some(b) = cur.child_rule("Binder") {
+            let Some(pi) = b.children.iter().find(|c| !c.is_token) else {
+                return false;
+            };
+            if !matches!(
+                pi.kind.as_str(),
+                "Forall" | "ImplicitPi" | "DefaultImplicitPi" | "ExplicitPi" | "AutoImplicitPi"
+            ) {
+                return false;
+            }
+            let Some(rest) = pi
+                .child_rule("TypeExpr")
+                .or_else(|| pi.children.iter().rfind(|c| c.kind == "TypeExpr"))
+            else {
+                return false;
+            };
+            cur = rest;
+            continue;
+        }
+        if cur.child_rule("BindSymbol").is_some()
+            && let Some(rest) = cur.child_rule("TypeExpr")
+        {
+            cur = rest;
+            continue;
+        }
+        let inner = super::check::lazy::core(cur);
+        if !std::ptr::eq(inner, cur) {
+            cur = inner;
+            continue;
+        }
+        if cur.child_rule("PostfixProj").is_some() {
+            return false;
+        }
+        let Some(sre) = cur.child_rule("SimplerExpr") else {
+            return false;
+        };
+        return sre.child_rule("Atom").is_some_and(|a| a.has_token("Type"));
+    }
 }
 
 fn looks_like_list_type(te: &CstNode) -> bool {

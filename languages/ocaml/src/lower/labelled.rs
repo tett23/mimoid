@@ -3,8 +3,8 @@
 
 use super::ctors::{Seen, Variant, Variants, constructor_name};
 use super::{
-    Binding, LowerCtx, ModRef, TAG_NONE, TAG_SOME, TypedExpr, clean_val_ident, let_names,
-    name_offset,
+    Binding, LowerCtx, ModRef, RECORD_CTOR, RecordDef, TAG_NONE, TAG_SOME, TypedExpr,
+    clean_val_ident, let_names, name_offset, qualified_symbol,
 };
 use crate::labels::{
     Fill, Fit, Misfit, Names, Plan, Reader, Signature, Vars, fit, plan, written_call,
@@ -31,6 +31,8 @@ const STEPS_MAX: usize = 4096;
 pub(super) struct LabelTable {
     /// By the variable of the IR, or the symbol of a local function.
     locals: BTreeMap<String, LabelType>,
+    /// Explicitly grounded callback order by function symbol and parameter slot.
+    callback_evidence: BTreeMap<String, Vec<bool>>,
     /// By the keys of [`Space::Symbol`] and [`Space::Field`].
     entries: BTreeMap<String, LabelType>,
     types: BTreeMap<(ModulePath, String), LabelType>,
@@ -91,6 +93,45 @@ impl<'a> Here<'a> {
         }
     }
 
+    fn record_declaration(&self, mut ty: LabelType) -> Option<String> {
+        for _ in 0..HOPS_MAX {
+            let LabelType::Name {
+                space: Space::Type,
+                from,
+                name,
+                ..
+            } = ty
+            else {
+                return None;
+            };
+            let (module, found) = from.iter().find_map(|module| {
+                Some((
+                    module,
+                    self.ctx
+                        .named(Space::Type, std::slice::from_ref(module), &name)?,
+                ))
+            })?;
+            if found != LabelType::Data {
+                ty = found;
+                continue;
+            }
+            let symbol = qualified_symbol(module, &format!("{RECORD_CTOR}{name}"));
+            let in_own_file = self.ctx.module_path.ancestors().any(|path| path == *module);
+            if in_own_file {
+                let mut own = self
+                    .ctx
+                    .records
+                    .iter()
+                    .filter(|record| record.decl == symbol);
+                return (own.next().is_some() && own.next().is_none()).then_some(symbol);
+            }
+            let records = self.ctx.records_of(module);
+            let mut public = records.iter().filter(|record| record.decl == symbol);
+            return (public.next().is_some() && public.next().is_none()).then_some(symbol);
+        }
+        None
+    }
+
     fn follow(&self, ty: LabelType) -> LabelType {
         let mut ty = ty;
         for _ in 0..HOPS_MAX {
@@ -138,11 +179,58 @@ impl Names for Here<'_> {
     }
 
     fn value(&self, path: &[String]) -> Option<LabelType> {
-        if self.ctx.is_collecting() {
+        if self.ctx.is_package_path(path) {
+            self.ctx.package_type(path)
+        } else if self.ctx.is_collecting() {
             self.ctx.value_elsewhere(path)
         } else {
             self.ctx.value_here(path)
         }
+    }
+
+    fn declared_value(&self, path: &[String]) -> Option<LabelType> {
+        let (_, _, home) = self.ctx.find_value(path)?;
+        self.ctx.env.declared_labels(&home?, path.last()?).cloned()
+    }
+
+    fn earlier_function(&self, name: &str) -> Option<(LabelType, Vec<bool>)> {
+        let table = self.ctx.labels.borrow();
+        let (sym, ty) = if let Some(binding) = self.env.get(name) {
+            let Binding::LocalFn { sym, .. } = binding else {
+                return None;
+            };
+            (sym.clone(), table.locals.get(sym)?)
+        } else {
+            let (sym, arity, home) = self.ctx.find_value(&[name.to_owned()])?;
+            if arity == 0 || home.is_some() {
+                return None;
+            }
+            let ty = table.entries.get(&Space::Symbol.key(&sym))?;
+            (sym, ty)
+        };
+        let evidence = table
+            .callback_evidence
+            .get(&sym)
+            .cloned()
+            .unwrap_or_default();
+        Some((ty.clone(), evidence))
+    }
+
+    fn record_callback_type(&self, labels: &[Vec<String>], slot: usize) -> Option<LabelType> {
+        let names: Vec<_> = labels
+            .iter()
+            .filter_map(|label| label.last().cloned())
+            .collect();
+        let records = self.ctx.record_types(labels);
+        let mut exact = records.iter().filter(|record| record.has_exactly(&names));
+        let record = exact.next()?;
+        if exact.next().is_some() {
+            return None;
+        }
+        Some(
+            self.ctx
+                .field_type_in(&labels[slot], std::slice::from_ref(record)),
+        )
     }
 
     fn type_named(&self, path: &[String]) -> LabelType {
@@ -151,6 +239,30 @@ impl Names for Here<'_> {
 
     fn field(&self, path: &[String]) -> LabelType {
         self.ctx.field_type(path)
+    }
+
+    fn projected_field(&self, path: &[String], receiver: LabelType) -> LabelType {
+        let Some(name) = path.last().filter(|_| !self.ctx.is_collecting()) else {
+            return LabelType::Unknown;
+        };
+        let records = self.ctx.record_types(&[path.to_vec()]);
+        if let Some(decl) = self.record_declaration(receiver)
+            && let Some(record) = records.iter().find(|record| record.decl == decl)
+        {
+            return self.ctx.record_field_type(record, name);
+        }
+        if let Some((first, rest)) = records.split_first()
+            && let first_type = self.ctx.record_field_type(first, name)
+            && let Some(decl) = self.record_declaration(first_type.clone())
+            && rest.iter().all(|record| {
+                self.record_declaration(self.ctx.record_field_type(record, name))
+                    .as_ref()
+                    == Some(&decl)
+            })
+        {
+            return first_type;
+        }
+        self.ctx.field_type_in(path, &records)
     }
 
     fn is_redefined(&self, name: &str) -> bool {
@@ -178,6 +290,31 @@ impl Names for Here<'_> {
         self.depth.set(depth);
         settled
     }
+}
+
+/// Compare record-field function types by observable call shape after resolving aliases.
+fn field_label_shape(
+    here: &Here<'_>,
+    ty: &LabelType,
+    remaining: usize,
+    fuel: &mut usize,
+) -> Option<LabelType> {
+    let remaining = remaining.checked_sub(1)?;
+    *fuel = fuel.checked_sub(1)?;
+    let signature = Signature::of(ty, here);
+    let end = match signature.end {
+        LabelType::Data | LabelType::Tuple(_) | LabelType::Var => signature.end,
+        _ => return None,
+    };
+    if signature.params.is_empty() {
+        return Some(end);
+    }
+    let params = signature
+        .params
+        .into_iter()
+        .map(|(label, ty)| Some((label, field_label_shape(here, &ty, remaining, fuel)?)))
+        .collect::<Option<_>>()?;
+    Some(LabelType::Fn(params, Box::new(end)))
 }
 
 /// The types of the compiler that are not functions.
@@ -349,14 +486,14 @@ impl LowerCtx {
     }
 
     /// The modules that are open where this context is, the latest first.
-    fn open_modules(&self) -> impl Iterator<Item = ModulePath> + '_ {
+    pub(super) fn open_modules(&self) -> impl Iterator<Item = ModulePath> + '_ {
         let in_frames = self.frames.iter().rev();
         let in_frames = in_frames.flat_map(|f| f.modules.iter().rev().map(|(_, m)| m.clone()));
         self.opens.iter().rev().cloned().chain(in_frames)
     }
 
     /// The modules that the qualifier `qual` may name, the likeliest first.
-    fn modules_named(&self, qual: &[String]) -> Vec<ModulePath> {
+    pub(super) fn modules_named(&self, qual: &[String]) -> Vec<ModulePath> {
         let mut out = Vec::new();
         if !self.is_collecting() {
             match self.resolve_module_ref(qual) {
@@ -405,24 +542,49 @@ impl LowerCtx {
         }
     }
 
-    /// The type of a field, when the record types that have it agree.
+    /// The type of a field when every candidate record has the same label shape.
     pub(super) fn field_type(&self, label: &[String]) -> LabelType {
-        let Some(name) = label.last().filter(|_| !self.is_collecting()) else {
+        if self.is_collecting() {
+            return LabelType::Unknown;
+        }
+        self.field_type_in(label, &self.record_types(&[label.to_vec()]))
+    }
+
+    pub(super) fn field_type_in(&self, label: &[String], records: &[RecordDef]) -> LabelType {
+        let Some(name) = label.last() else {
             return LabelType::Unknown;
         };
-        let records = self.record_types(&[label.to_vec()]);
-        let mut types = records.iter().map(|r| {
-            let key = Space::Field.key(&format!("{}.{name}", r.decl));
-            let own = self.labels.borrow().entries.get(&key).cloned();
-            own.or_else(|| self.env.field_labels(&r.decl, name).cloned())
-                .unwrap_or(LabelType::Unknown)
-        });
-        let first = types.next().unwrap_or(LabelType::Unknown);
-        if types.all(|t| t == first) {
-            first
+        let mut types = records
+            .iter()
+            .map(|record| self.record_field_type(record, name));
+        let Some(first) = types.next() else {
+            return LabelType::Unknown;
+        };
+        let rest: Vec<_> = types.collect();
+        if rest.iter().all(|ty| *ty == first) {
+            return first;
+        }
+        let env = Env::new();
+        let here = Here::new(self, &env);
+        let shape_of = |ty: &LabelType| {
+            let mut fuel = STEPS_MAX;
+            field_label_shape(&here, ty, HOPS_MAX, &mut fuel)
+        };
+        let Some(shape) = shape_of(&first) else {
+            return LabelType::Unknown;
+        };
+        if rest.iter().all(|ty| shape_of(ty).as_ref() == Some(&shape)) {
+            shape
         } else {
             LabelType::Unknown
         }
+    }
+
+    fn record_field_type(&self, record: &RecordDef, name: &str) -> LabelType {
+        let key = Space::Field.key(&format!("{}.{name}", record.decl));
+        let own = self.labels.borrow().entries.get(&key).cloned();
+        own.or_else(|| self.env.field_labels(&record.decl, name).cloned())
+            .unwrap_or(LabelType::Unknown)
     }
 
     /// Keep the type of the variable or the local function `key` of the IR.
@@ -430,6 +592,15 @@ impl LowerCtx {
         if let Some(ty) = ty.filter(|t| **t != LabelType::Unknown) {
             let mut table = self.labels.borrow_mut();
             table.locals.insert(key.to_owned(), ty.clone());
+        }
+    }
+
+    pub(super) fn note_callback_evidence(&self, sym: &str, slots: Option<&[bool]>) {
+        if let Some(slots) = slots.filter(|slots| slots.contains(&true)) {
+            self.labels
+                .borrow_mut()
+                .callback_evidence
+                .insert(sym.to_owned(), slots.to_vec());
         }
     }
 
@@ -443,7 +614,7 @@ impl LowerCtx {
     /// Read the types of the values that a `let` of a module defines. Where other files see
     /// a name, they must see its labels.
     pub(super) fn note_let(&self, lbn: &CstNode) -> Result<(), String> {
-        let vars = self.read_labels(&Env::new(), |r| r.let_vars(lbn));
+        let (vars, evidence) = self.read_labels(&Env::new(), |r| r.let_vars_with_evidence(lbn));
         for (name, at, _) in let_names(lbn) {
             let Some(ty) = vars.get(&name) else {
                 continue;
@@ -462,6 +633,7 @@ impl LowerCtx {
                     .map_or(lbn.span.start, |v| v.span.start);
                 return self.lost(start, Some(&name), &self.signature(ty));
             }
+            self.note_callback_evidence(&sym, evidence.get(&name).map(Vec::as_slice));
             let mut table = self.labels.borrow_mut();
             table.entries.insert(Space::Symbol.key(&sym), ty.clone());
         }

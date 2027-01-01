@@ -1014,6 +1014,63 @@ impl Infer {
             ("ByteArrayOutputStream" | "java.io.ByteArrayOutputStream", "reset") => {
                 return Some(Sig::function(Vec::new(), con("Unit")));
             }
+            (
+                "OutputStreamWriter"
+                | "java.io.OutputStreamWriter"
+                | "BufferedWriter"
+                | "java.io.BufferedWriter"
+                | "PrintWriter"
+                | "java.io.PrintWriter"
+                | "Writer"
+                | "java.io.Writer",
+                "flush" | "close" | "newLine",
+            ) => {
+                return Some(Sig::function(Vec::new(), con("Unit")));
+            }
+            (
+                "OutputStreamWriter"
+                | "java.io.OutputStreamWriter"
+                | "BufferedWriter"
+                | "java.io.BufferedWriter"
+                | "PrintWriter"
+                | "java.io.PrintWriter"
+                | "Writer"
+                | "java.io.Writer",
+                "write" | "print" | "println",
+            ) => {
+                return Some(Sig::function(vec![Ty::Undetermined], con("Unit")));
+            }
+            (
+                "AtomicLong" | "java.util.concurrent.atomic.AtomicLong",
+                "get" | "getAndIncrement" | "incrementAndGet" | "getAndDecrement"
+                | "decrementAndGet" | "longValue",
+            ) => {
+                return Some(Sig::function(Vec::new(), con("Long")));
+            }
+            ("AtomicLong" | "java.util.concurrent.atomic.AtomicLong", "intValue") => {
+                return Some(Sig::function(Vec::new(), con("Int")));
+            }
+            ("AtomicLong" | "java.util.concurrent.atomic.AtomicLong", "set" | "lazySet") => {
+                return Some(Sig::function(vec![con("Long")], con("Unit")));
+            }
+            (
+                "AtomicLong" | "java.util.concurrent.atomic.AtomicLong",
+                "getAndSet" | "getAndAdd" | "addAndGet",
+            ) => {
+                return Some(Sig::function(vec![con("Long")], con("Long")));
+            }
+            ("AtomicLong" | "java.util.concurrent.atomic.AtomicLong", "compareAndSet") => {
+                return Some(Sig::function(
+                    vec![con("Long"), con("Long")],
+                    con("Boolean"),
+                ));
+            }
+            ("ByteBuffer" | "java.nio.ByteBuffer", "getLong") => {
+                return Some(Sig::function(Vec::new(), con("Long")));
+            }
+            ("ByteBuffer" | "java.nio.ByteBuffer", "position" | "remaining") => {
+                return Some(Sig::function(Vec::new(), con("Int")));
+            }
             (_, "toByte" | "toShort" | "toInt" | "toLong" | "toChar" | "toDouble" | "toFloat")
                 if rank(ty).is_some() =>
             {
@@ -2537,6 +2594,30 @@ impl Infer {
         let is_sys_error = expanded
             .iter()
             .any(|p| matches!(p.join(".").as_str(), "sys.error" | "scala.sys.error"));
+        let is_parse_unsigned_int = expanded.iter().any(|p| {
+            matches!(
+                p.join(".").as_str(),
+                "Integer.parseUnsignedInt" | "java.lang.Integer.parseUnsignedInt"
+            )
+        });
+        let is_quote_replacement = expanded.iter().any(|p| {
+            matches!(
+                p.join(".").as_str(),
+                "Matcher.quoteReplacement" | "java.util.regex.Matcher.quoteReplacement"
+            )
+        });
+        let is_long_rotate_left = expanded.iter().any(|p| {
+            matches!(
+                p.join(".").as_str(),
+                "Long.rotateLeft" | "java.lang.Long.rotateLeft"
+            )
+        });
+        let is_byte_buffer_wrap = expanded.iter().any(|p| {
+            matches!(
+                p.join(".").as_str(),
+                "ByteBuffer.wrap" | "java.nio.ByteBuffer.wrap"
+            )
+        });
         if is_println {
             for ty in &found {
                 self.operation(node, "println", ty);
@@ -2545,6 +2626,18 @@ impl Infer {
         }
         if is_sys_error && found.len() == 1 {
             return con("Nothing");
+        }
+        if is_parse_unsigned_int && (found.len() == 1 || found.len() == 2) {
+            return con("Int");
+        }
+        if is_quote_replacement && found.len() == 1 {
+            return con("String");
+        }
+        if is_long_rotate_left && found.len() == 2 {
+            return con("Long");
+        }
+        if is_byte_buffer_wrap && found.len() == 1 {
+            return con("ByteBuffer");
         }
         match (name, function, &found[..]) {
             (_, "abs" | "max" | "min", [first, rest @ ..]) if of_math => rest

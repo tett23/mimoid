@@ -142,6 +142,46 @@ pub(crate) fn string_split_options_value(path: &[String]) -> Option<i64> {
     })
 }
 
+pub(crate) const REGEX_OPTIONS: &str = "RegexOptions";
+
+/// The integer value of a `System.Text.RegularExpressions.RegexOptions` member.
+pub(crate) fn regex_options_value(path: &[String]) -> Option<i64> {
+    let path = path.strip_prefix(&["System".to_owned()]).unwrap_or(path);
+    let path = path.strip_prefix(&["Text".to_owned()]).unwrap_or(path);
+    let path = path
+        .strip_prefix(&["RegularExpressions".to_owned()])
+        .unwrap_or(path);
+    let [ty, member] = path else {
+        return None;
+    };
+    if ty != REGEX_OPTIONS {
+        return None;
+    }
+    Some(match member.as_str() {
+        "None" => 0,
+        "IgnoreCase" => 1,
+        "Multiline" => 2,
+        "ExplicitCapture" => 4,
+        "Compiled" => 8,
+        "Singleline" => 16,
+        "IgnorePatternWhitespace" => 32,
+        "RightToLeft" => 64,
+        "ECMAScript" => 256,
+        "CultureInvariant" => 512,
+        "NonBacktracking" => 1024,
+        _ => return None,
+    })
+}
+
+/// The `(enum_type_name, value)` of a known .NET enum constant (`StringComparison`,
+/// `StringSplitOptions`, `RegexOptions`).
+pub(crate) fn builtin_enum_value(path: &[String]) -> Option<(&'static str, i64)> {
+    string_comparison_value(path)
+        .map(|v| (STRING_COMPARISON, v))
+        .or_else(|| string_split_options_value(path).map(|v| (STRING_SPLIT_OPTIONS, v)))
+        .or_else(|| regex_options_value(path).map(|v| (REGEX_OPTIONS, v)))
+}
+
 /// Whether `path` is `Char.ToUpperInvariant` / `Char.ToLowerInvariant` of .NET.
 pub(crate) fn char_change_case(path: &[String]) -> Option<bool> {
     let [ty, member] = path.strip_prefix(&["System".to_owned()]).unwrap_or(path) else {
@@ -895,6 +935,87 @@ fn dependency_order(sources: &[SourceText], paths: &[Vec<ModulePath>]) -> Vec<us
     out
 }
 
+/// Cached type context for specializing `let inline` functions within one file (ADR 0470).
+pub(crate) struct InlineTypeck {
+    file_types: FileTypes,
+    library: Vec<&'static FileTypes>,
+    env: Rc<NameEnv>,
+    path: std::path::PathBuf,
+    cst: CstNode,
+    input_index: usize,
+}
+
+impl InlineTypeck {
+    pub(crate) fn new(
+        path: &Path,
+        cst: &CstNode,
+        input_index: usize,
+        full_env: &NameEnv,
+        chunks: &[&'static str],
+    ) -> Self {
+        let library: Vec<&'static FileTypes> = std::iter::once(signatures())
+            .chain(chunks.iter().filter_map(|c| chunk_types(c)))
+            .collect();
+        let known = Known {
+            inputs: &FileTypes::default(),
+            library: &library,
+        };
+        let (_, file_types) = infer_file(path, cst, input_index, full_env, known);
+        Self {
+            file_types,
+            library,
+            env: Rc::new(full_env.clone()),
+            path: path.to_path_buf(),
+            cst: cst.clone(),
+            input_index,
+        }
+    }
+
+    pub(crate) fn specialize(
+        &self,
+        binding: &CstNode,
+        arg_tys: &[Ty],
+        module_path: &ModulePath,
+        opens: &[ModulePath],
+    ) -> Option<(TypeTable, Ty)> {
+        let scopes = file_scopes(&self.path, &self.cst);
+        let known = Known {
+            inputs: &self.file_types,
+            library: &self.library,
+        };
+        let mut infer = Infer::new(
+            LowerCtx::new(module_path.clone(), self.input_index, self.env.clone()),
+            known,
+        );
+        infer.names.declare_file(&scopes);
+        infer.names.opens = opens.to_vec();
+        infer.names.here = binding.span.end.offset;
+        let head = binding.child_rule("HeadPattern");
+        let result_ann = head
+            .and_then(|h| h.find_first("PatternTyped"))
+            .and_then(|p| p.child_rule("TypeWithConstraints"))
+            .map(|a| infer.annotation(a));
+        let params: Vec<&CstNode> = head
+            .and_then(|h| h.find_first("PatternApp"))
+            .map(|p| p.child_rules("AtomicPattern"))
+            .unwrap_or_default();
+        if params.len() != arg_tys.len() {
+            return None;
+        }
+        for (p, ty) in params.iter().zip(arg_tys) {
+            infer.pattern(p, ty);
+        }
+        let body = binding.child_rule("Block")?;
+        let ret = infer.body(Some(body), result_ann);
+        let ret = infer.s.apply(&ret);
+        let (table, _) = infer.finish();
+        if !table.errors.is_empty() {
+            return None;
+        }
+        Some((table, ret))
+    }
+}
+
 /// Infer the types of all inputs (ADR 0303).
 pub(crate) fn infer(sources: &[SourceText], csts: &[CstNode], env: &NameEnv) -> Inference {
     infer_program(sources, csts, env).0
@@ -975,45 +1096,27 @@ fn infer_program(
     let mut data = library_data;
     data.extend(inputs.data);
     let mut runtime_types = inputs.runtime_types;
-    if sources
-        .iter()
-        .any(|s| contains_ident(&s.text, STRING_COMPARISON))
-        && !data.contains_key(STRING_COMPARISON)
-    {
-        data.insert(
-            STRING_COMPARISON.to_owned(),
-            DataType {
-                params: Vec::new(),
-                cases: Vec::new(),
-                display: Display::default(),
-            },
-        );
-        runtime_types
-            .entry(STRING_COMPARISON.to_owned())
-            .or_insert_with(|| RuntimeType {
-                name: "System.StringComparison".to_owned(),
-                kind: RuntimeKind::Enum { is_int: true },
-            });
-    }
-    if sources
-        .iter()
-        .any(|s| contains_ident(&s.text, STRING_SPLIT_OPTIONS))
-        && !data.contains_key(STRING_SPLIT_OPTIONS)
-    {
-        data.insert(
-            STRING_SPLIT_OPTIONS.to_owned(),
-            DataType {
-                params: Vec::new(),
-                cases: Vec::new(),
-                display: Display::default(),
-            },
-        );
-        runtime_types
-            .entry(STRING_SPLIT_OPTIONS.to_owned())
-            .or_insert_with(|| RuntimeType {
-                name: "System.StringSplitOptions".to_owned(),
-                kind: RuntimeKind::Enum { is_int: true },
-            });
+    for (short, full) in [
+        (STRING_COMPARISON, "System.StringComparison"),
+        (STRING_SPLIT_OPTIONS, "System.StringSplitOptions"),
+        (REGEX_OPTIONS, "System.Text.RegularExpressions.RegexOptions"),
+    ] {
+        if sources.iter().any(|s| contains_ident(&s.text, short)) && !data.contains_key(short) {
+            data.insert(
+                short.to_owned(),
+                DataType {
+                    params: Vec::new(),
+                    cases: Vec::new(),
+                    display: Display::default(),
+                },
+            );
+            runtime_types
+                .entry(short.to_owned())
+                .or_insert_with(|| RuntimeType {
+                    name: full.to_owned(),
+                    kind: RuntimeKind::Enum { is_int: true },
+                });
+        }
     }
     // A signature file may hide the constructors of a type.
     for (src, modules) in sources.iter().zip(&paths) {

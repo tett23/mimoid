@@ -74,6 +74,13 @@ const TAG_TUPLE2: u32 = 104;
 const TAG_TUPLE3: u32 = 105;
 const TAG_TUPLE4: u32 = 106;
 const BAOS: &str = "scala__runtime__ByteArrayOutputStream";
+const OUTPUT_STREAM_WRITER: &str = "scala__runtime__OutputStreamWriter";
+const BUFFERED_WRITER: &str = "scala__runtime__BufferedWriter";
+const PRINT_WRITER: &str = "scala__runtime__PrintWriter";
+const ATOMIC_LONG: &str = "scala__runtime__AtomicLong";
+const WRITER: &str = "scala__runtime__Writer";
+const BYTE_BUFFER: &str = "scala__runtime__ByteBuffer";
+const VIS_META_PREFIX: &str = "%vis:";
 
 fn stdlib_constant(path: &str) -> Option<TypedExpr> {
     match path {
@@ -273,6 +280,42 @@ fn is_private(stat: &CstNode) -> bool {
     })
 }
 
+/// The scope qualifier of `private[scope]` or `protected[scope]`, excluding `this`.
+fn private_qualifier(stat: &CstNode) -> Option<String> {
+    let m = stat.child_rule("Modifiers")?;
+    for md in m.child_rules("Modifier") {
+        let t = md.collect_text();
+        let rest = t
+            .strip_prefix("private")
+            .or_else(|| t.strip_prefix("protected"))?
+            .trim_start();
+        if let Some(inner) = rest.strip_prefix('[').and_then(|s| s.split(']').next()) {
+            let q = inner.trim();
+            if !q.is_empty() && q != "this" {
+                return Some(q.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn push_vis_meta(names: &mut Vec<ExportedName>, start: usize, stat: &CstNode) {
+    let Some(qual) = private_qualifier(stat) else {
+        return;
+    };
+    let metas: Vec<ExportedName> = names[start..]
+        .iter()
+        .filter(|e| !e.name.starts_with('%') && !e.public)
+        .map(|e| ExportedName {
+            name: format!("{VIS_META_PREFIX}{}", e.symbol),
+            symbol: qual.clone(),
+            kind: NameKind::Value,
+            public: false,
+        })
+        .collect();
+    names.extend(metas);
+}
+
 type InterfaceModules = Vec<(ModulePath, Vec<ExportedName>)>;
 
 fn interface_modules(cst: &CstNode) -> InterfaceModules {
@@ -343,6 +386,7 @@ fn collect_stats(module: &ModulePath, stats: &[&CstNode], out: &mut InterfaceMod
         };
         let public = !is_private(stat);
         let is_implicit = stat_has_keyword(stat, "implicit");
+        let start = names.len();
         if let Some(dd) = def.child_rule("DefDef") {
             names.extend(
                 def_export_in(module, dd, public, is_implicit, &overloads)
@@ -363,6 +407,7 @@ fn collect_stats(module: &ModulePath, stats: &[&CstNode], out: &mut InterfaceMod
                 out,
             );
         }
+        push_vis_meta(&mut names, start, stat);
     }
     out.push((module.clone(), names));
 }
@@ -604,6 +649,7 @@ fn collect_object(
         };
         let public = !is_private(ts);
         let is_implicit = stat_has_keyword(ts, "implicit");
+        let start = names.len();
         if let Some(dd) = def.child_rule("DefDef") {
             names.extend(
                 def_export_in(&path, dd, public, is_implicit, &overloads)
@@ -624,6 +670,7 @@ fn collect_object(
                 out,
             );
         }
+        push_vis_meta(&mut names, start, ts);
     }
     out.push((path, names));
 }
@@ -2870,16 +2917,20 @@ impl LowerCtx {
         public_only: bool,
         want: fn(&NameKind) -> bool,
     ) -> Option<ExportedName> {
-        self.env
-            .modules
-            .get(path)?
+        let entry = self.env.modules.get(path)?;
+        entry
             .names
             .iter()
             .find(|n| {
-                n.name == name
-                    && (n.public || !public_only)
-                    && !matches!(n.kind, NameKind::Module)
-                    && want(&n.kind)
+                let visible = n.public
+                    || !public_only
+                    || entry.names.iter().any(|m| {
+                        m.name
+                            .strip_prefix(VIS_META_PREFIX)
+                            .is_some_and(|sym| sym == n.symbol)
+                            && self.module_path.0.iter().any(|seg| seg == &m.symbol)
+                    });
+                n.name == name && visible && !matches!(n.kind, NameKind::Module) && want(&n.kind)
             })
             .cloned()
     }
@@ -4148,11 +4199,22 @@ impl LowerCtx {
     }
 
     fn resolve_baos(&self, parts: &[String]) -> Option<String> {
-        let hit = self
-            .expand_stdlib_candidates(parts)
-            .into_iter()
-            .any(|p| p.join(".") == "java.io.ByteArrayOutputStream");
-        (hit && self.class_metas.contains_key(BAOS)).then(|| BAOS.to_owned())
+        for cand in self.expand_stdlib_candidates(parts) {
+            let sym = match cand.join(".").as_str() {
+                "java.io.ByteArrayOutputStream" => BAOS,
+                "java.io.Writer" => WRITER,
+                "java.io.OutputStreamWriter" => OUTPUT_STREAM_WRITER,
+                "java.io.BufferedWriter" => BUFFERED_WRITER,
+                "java.io.PrintWriter" => PRINT_WRITER,
+                "java.util.concurrent.atomic.AtomicLong" => ATOMIC_LONG,
+                "java.nio.ByteBuffer" => BYTE_BUFFER,
+                _ => continue,
+            };
+            if self.class_metas.contains_key(sym) {
+                return Some(sym.to_owned());
+            }
+        }
+        None
     }
 
     /// The class that a parent reference names.
@@ -7855,6 +7917,13 @@ impl LowerCtx {
                             return self.reject_expr(nb);
                         }
                     }
+                    if csym == ATOMIC_LONG {
+                        if args.is_empty() {
+                            args.push(TypedExpr::scalar(int(0))); // default: Java AtomicLong() no-arg constructor initializes value to 0L
+                        } else if args.len() > 1 {
+                            return self.reject_expr(nb);
+                        }
+                    }
                     if self.is_library_exception(&csym) {
                         if args.is_empty() {
                             args.push(default_message(&csym));
@@ -8721,6 +8790,46 @@ impl LowerCtx {
                     TypedExpr::scalar(throw_expr(exception)).with_ty(Ty::Con("Nothing".to_owned())),
                 )
             }
+            "Integer.parseUnsignedInt" | "java.lang.Integer.parseUnsignedInt"
+                if args.len() == 1 || args.len() == 2 =>
+            {
+                let module = ModulePath::from_dotted("scala.runtime.Numbers");
+                let (fn_name, call_args) = if args.len() == 1 {
+                    ("parseUnsignedInt10", vec![args[0].expr.clone()])
+                } else {
+                    (
+                        "parseUnsignedInt",
+                        vec![args[0].expr.clone(), args[1].expr.clone()],
+                    )
+                };
+                Some(
+                    TypedExpr::scalar(app(qualified_symbol(&module, fn_name), call_args))
+                        .with_ty(Ty::Con("Int".to_owned())),
+                )
+            }
+            "Matcher.quoteReplacement" | "java.util.regex.Matcher.quoteReplacement"
+                if args.len() == 1 =>
+            {
+                let module = ModulePath::from_dotted("scala.runtime.RegexCompat");
+                Some(TypedExpr::text(app(
+                    qualified_symbol(&module, "quoteReplacement"),
+                    vec![args[0].expr.clone()],
+                )))
+            }
+            "Long.rotateLeft" | "java.lang.Long.rotateLeft" if args.len() == 2 => {
+                let module = ModulePath::from_dotted("scala.runtime.Numbers");
+                Some(
+                    TypedExpr::scalar(app(
+                        qualified_symbol(&module, "rotateLeftLong"),
+                        vec![args[0].expr.clone(), args[1].expr.clone()],
+                    ))
+                    .with_ty(Ty::Con("Long".to_owned())),
+                )
+            }
+            "ByteBuffer.wrap" | "java.nio.ByteBuffer.wrap" if args.len() == 1 => {
+                let made = app(format!("{BYTE_BUFFER}__new"), vec![args[0].expr.clone()]);
+                Some(TypedExpr::inst(made, BYTE_BUFFER.to_owned()))
+            }
             "List" | "scala.List" | "scala.collection.immutable.List" => {
                 let elem_ty = args
                     .first()
@@ -9130,6 +9239,109 @@ impl LowerCtx {
             )
         {
             return self.lower_property(recv, method, node);
+        }
+        if let Some(csym) = recv.class_sym.as_deref()
+            && matches!(csym, OUTPUT_STREAM_WRITER | BUFFERED_WRITER | PRINT_WRITER)
+        {
+            match (csym, method, args.as_slice()) {
+                (_, "flush" | "close", []) => {
+                    return Ok(
+                        self.call_direct_member(&format!("{csym}__{method}"), vec![recv.expr])
+                    );
+                }
+                (BUFFERED_WRITER, "newLine", []) => {
+                    return Ok(
+                        self.call_direct_member(&format!("{csym}__newLine"), vec![recv.expr])
+                    );
+                }
+                (_, "write", [arg]) => {
+                    let s = self.text(arg.clone());
+                    return Ok(
+                        self.call_direct_member(&format!("{csym}__writeStr"), vec![recv.expr, s])
+                    );
+                }
+                (PRINT_WRITER, "print", [arg]) => {
+                    let s = self.text(arg.clone());
+                    return Ok(
+                        self.call_direct_member(&format!("{csym}__printStr"), vec![recv.expr, s])
+                    );
+                }
+                (PRINT_WRITER, "println", []) => {
+                    return Ok(
+                        self.call_direct_member(&format!("{csym}__printlnEmpty"), vec![recv.expr])
+                    );
+                }
+                (PRINT_WRITER, "println", [arg]) => {
+                    let s = self.text(arg.clone());
+                    return Ok(
+                        self.call_direct_member(&format!("{csym}__printlnStr"), vec![recv.expr, s])
+                    );
+                }
+                _ => {}
+            }
+        }
+        if recv.class_sym.as_deref() == Some(ATOMIC_LONG) {
+            match (method, args.as_slice()) {
+                (
+                    "get" | "getAndIncrement" | "incrementAndGet" | "getAndDecrement"
+                    | "decrementAndGet" | "longValue",
+                    [],
+                ) => {
+                    let out = self
+                        .call_direct_member(&format!("{ATOMIC_LONG}__{method}"), vec![recv.expr]);
+                    return Ok(TypedExpr {
+                        ty: Ty::Con("Long".to_owned()),
+                        ..out
+                    });
+                }
+                ("intValue", []) => {
+                    let out = self
+                        .call_direct_member(&format!("{ATOMIC_LONG}__intValue"), vec![recv.expr]);
+                    return Ok(TypedExpr {
+                        ty: Ty::Con("Int".to_owned()),
+                        ..out
+                    });
+                }
+                ("toString", []) => {
+                    let out = self
+                        .call_direct_member(&format!("{ATOMIC_LONG}__toString"), vec![recv.expr]);
+                    return Ok(TypedExpr::text(out.expr));
+                }
+                ("set" | "lazySet", [arg]) => {
+                    return Ok(self.call_direct_member(
+                        &format!("{ATOMIC_LONG}__{method}"),
+                        vec![recv.expr, arg.expr.clone()],
+                    ));
+                }
+                ("getAndSet" | "getAndAdd" | "addAndGet", [arg]) => {
+                    let out = self.call_direct_member(
+                        &format!("{ATOMIC_LONG}__{method}"),
+                        vec![recv.expr, arg.expr.clone()],
+                    );
+                    return Ok(TypedExpr {
+                        ty: Ty::Con("Long".to_owned()),
+                        ..out
+                    });
+                }
+                ("compareAndSet", [expect, update]) => {
+                    let out = self.call_direct_member(
+                        &format!("{ATOMIC_LONG}__compareAndSet"),
+                        vec![recv.expr, expect.expr.clone(), update.expr.clone()],
+                    );
+                    return Ok(TypedExpr::boolean(out.expr));
+                }
+                _ => {}
+            }
+        }
+        if recv.class_sym.as_deref() == Some(BYTE_BUFFER)
+            && let ("getLong" | "position" | "remaining", []) = (method, args.as_slice())
+        {
+            let out = self.call_direct_member(&format!("{BYTE_BUFFER}__{method}"), vec![recv.expr]);
+            let ty = if method == "getLong" { "Long" } else { "Int" };
+            return Ok(TypedExpr {
+                ty: Ty::Con(ty.to_owned()),
+                ..out
+            });
         }
         if recv.class_sym.as_deref() == Some(BAOS) {
             match (method, args.as_slice()) {
@@ -9552,6 +9764,16 @@ impl LowerCtx {
             if scalar {
                 return Ok(TypedExpr::text(to_text(recv)));
             }
+        }
+        if recv.class_sym.as_deref() == Some(BYTE_BUFFER)
+            && matches!(prop, "getLong" | "position" | "remaining")
+        {
+            let out = self.call_direct_member(&format!("{BYTE_BUFFER}__{prop}"), vec![recv.expr]);
+            let ty = if prop == "getLong" { "Long" } else { "Int" };
+            return Ok(TypedExpr {
+                ty: Ty::Con(ty.to_owned()),
+                ..out
+            });
         }
         if recv.class_sym.as_deref() == Some(BAOS)
             && matches!(prop, "size" | "toByteArray" | "reset" | "toString")

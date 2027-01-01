@@ -151,3 +151,27 @@ let () =
         "unsupported external `my_c_stub`",
     );
 }
+
+#[test]
+fn root_adr0056_i5_transitive_include_preserves_nested_constructor() {
+    run_ocaml_sources(
+        &[
+            (
+                "parser.ml",
+                "module State = struct\n  type t = Partial of int\nend\n",
+            ),
+            (
+                "facade.ml",
+                r#"module Unbuffered = struct include Parser end
+include Unbuffered
+let make x = State.Partial x
+"#,
+            ),
+            (
+                "main.ml",
+                "let () = match Facade.make 42 with Facade.State.Partial n -> print_int n; print_newline ()\n",
+            ),
+        ],
+        "42\n",
+    );
+}

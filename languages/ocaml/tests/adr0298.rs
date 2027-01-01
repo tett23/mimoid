@@ -147,8 +147,8 @@ fn adr0298_i6_unknown_lazy_forms_are_errors() {
     for (source, expected) in [
         ("let f () = lazy (new c)\n", "unsupported object `new c`"),
         (
-            "let f x = match x with lazy 1.5 -> 1 | _ -> 2\n",
-            "unsupported float pattern `1.5`",
+            "let f x = match x with lazy [||] -> 1 | _ -> 2\n",
+            "unsupported array pattern `[||]`",
         ),
     ] {
         let got = try_compile(source).expect_err(source);

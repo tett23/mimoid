@@ -49,6 +49,10 @@ pub const EMBEDDED: &[(&str, &str)] = &[
         "scala/ByteArrayOutputStream.scala",
         include_str!("../lib/scala/ByteArrayOutputStream.scala"),
     ),
+    (
+        "scala/JdkCompat.scala",
+        include_str!("../lib/scala/JdkCompat.scala"),
+    ),
 ];
 
 pub(crate) const STDLIB_INPUT_BASE: usize = 10_000;
@@ -160,6 +164,8 @@ fn hidden_target_symbol(n: &ExportedName) -> Option<&str> {
     if let Some(rest) = n.name.strip_prefix("%sig:") {
         Some(rest)
     } else if let Some(rest) = n.name.strip_prefix("%val:") {
+        Some(rest)
+    } else if let Some(rest) = n.name.strip_prefix("%vis:") {
         Some(rest)
     } else if let Some(rest) = n.name.strip_prefix("%class:") {
         Some(rest)
