@@ -2,9 +2,9 @@
 
 use crate::number::{Number, Value};
 use crate::typeck::{
-    BIGINT, EXN, LAZY, LIST, STRING, STRING_BUILDER, argument_of, char_change_case, char_predicate,
-    double_predicate, is_boolean_try_parse, is_plain, is_string_builder, is_string_concat,
-    is_string_equals, is_string_join, string_comparison_value, string_split_options_value,
+    BIGINT, EXN, FLOAT, FLOAT32, InlineTypeck, LAZY, LIST, STRING, STRING_BUILDER, argument_of,
+    builtin_enum_value, char_change_case, char_predicate, double_predicate, is_boolean_try_parse,
+    is_plain, is_string_builder, is_string_concat, is_string_equals, is_string_join,
     whole_type_test,
 };
 use mimoid::frontend_ir::{FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, PrimOp};
@@ -14,7 +14,7 @@ use mimoid_lang_common::ast_kit::{
 use mimoid_lang_common::cli::ModuleFrontend;
 use mimoid_lang_common::escape;
 use mimoid_lang_common::exact;
-use mimoid_lang_common::infer::place_of;
+use mimoid_lang_common::infer::{TypeTable, is_determined, place_of};
 use mimoid_lang_common::ir::{
     CtorRegistry, Fresh, app, bool_lit, case_expr, clean_sym, float_lit, if_else, int, let_in,
     make_con, make_module, prim, simple_fn, str_lit, throw_expr, try_catch, unit, var, while_loop,
@@ -763,16 +763,30 @@ fn lower_source(
         return Ok(make_module("fsharp", CtorRegistry::new(), Vec::new()));
     }
     let chunks = needed_fsharp_core_chunks_for_cst(cst);
-    let full_env = with_fsharp_core_env_for_chunks(env, chunks)?;
+    let full_env = with_fsharp_core_env_for_chunks(env, chunks.iter().copied())?;
     let scopes = file_scopes(path, cst);
     let module = scopes
         .first()
         .map_or_else(|| module_path_from_path(path), |s| s.path.clone());
-    let mut ctx = LowerCtx::new(module, input_index, Rc::new(full_env));
+    let mut ctx = LowerCtx::new(module, input_index, Rc::new(full_env.clone()));
     ctx.file = path.display().to_string();
     let table = ctx.env.inference.tables.get(input_index);
     if let Some(error) = table.and_then(|table| table.errors.first()) {
         return Err(error.clone());
+    }
+    let chunks_vec: Vec<&'static str> = chunks.iter().copied().collect();
+    if cst
+        .find_all("Binding")
+        .iter()
+        .any(|b| b.has_token("inline"))
+    {
+        ctx.inline_typeck = Some(Rc::new(InlineTypeck::new(
+            path,
+            cst,
+            input_index,
+            &full_env,
+            &chunks_vec,
+        )));
     }
     ctx.lower_file(cst, &scopes, is_entry)?;
     let ctors = ctx.ctors.borrow().clone();
@@ -1306,6 +1320,18 @@ pub(crate) struct SavedNames {
     opens: usize,
 }
 
+type InlineKey = (String, Vec<Ty>);
+type InlineSpecMap = BTreeMap<InlineKey, (String, Ty)>;
+
+#[derive(Clone)]
+struct InlineDef {
+    binding: CstNode,
+    module_path: ModulePath,
+    namespace_len: usize,
+    opens: Vec<ModulePath>,
+    arity: usize,
+}
+
 #[derive(Clone)]
 pub(crate) struct LowerCtx {
     /// Shared with match-arm sub-contexts so that the constructors they register are kept.
@@ -1363,7 +1389,19 @@ pub(crate) struct LowerCtx {
     error: Rc<RefCell<Option<String>>>,
     /// Top-level `let inline` functions with simple identifier params for call-site specialization.
     inline_fns: BTreeMap<String, (Vec<String>, CstNode)>,
+    /// All top-level `let inline` bindings for `typeck`-guided monomorphization (ADR 0470).
+    inline_defs: BTreeMap<String, InlineDef>,
+    /// Memoized monomorphized inline functions: `(origin_sym, arg_tys) -> (spec_sym, ret_ty)`.
+    inline_specs: Rc<RefCell<InlineSpecMap>>,
+    /// Currently expanding inline specializations (cycle guard).
+    inline_active: Rc<RefCell<BTreeSet<InlineKey>>>,
+    /// Active specialized `TypeTable` while lowering a monomorphized `let inline` body.
+    table_override: Option<Rc<TypeTable>>,
+    /// Cached `typeck` context for specializing `let inline` functions in this file.
+    inline_typeck: Option<Rc<InlineTypeck>>,
     inline_depth: usize,
+    /// Type abbreviations mapping a local type alias name to its target path.
+    type_abbrevs: BTreeMap<String, Vec<String>>,
 }
 
 impl LowerCtx {
@@ -1416,7 +1454,13 @@ impl LowerCtx {
             file: String::new(),
             error: Rc::new(RefCell::new(None)),
             inline_fns: BTreeMap::new(),
+            inline_defs: BTreeMap::new(),
+            inline_specs: Rc::default(),
+            inline_active: Rc::default(),
+            table_override: None,
+            inline_typeck: None,
             inline_depth: 0,
+            type_abbrevs: BTreeMap::new(),
         }
     }
 
@@ -1757,6 +1801,22 @@ impl LowerCtx {
                             self.declare_case(name, start, place, entry.clone());
                         }
                     }
+                }
+            } else if let Some(ty_node) = tr.child_rule("Type")
+                && !tr.has_token("delegate")
+            {
+                let target: Vec<String> = ty_node
+                    .collect_text()
+                    .split('.')
+                    .map(|p| p.trim().to_owned())
+                    .filter(|p| !p.is_empty())
+                    .collect();
+                if !target.is_empty()
+                    && target
+                        .iter()
+                        .all(|s| s.chars().all(|c| c.is_alphanumeric() || c == '_'))
+                {
+                    self.type_abbrevs.insert(tname.clone(), target);
                 }
             } else if let Some(rr) = tr.child_rule("RecordRepr")
                 && let Some(rfa) = rr.child_rule("RecordFieldsAt")
@@ -2259,6 +2319,120 @@ impl LowerCtx {
             .get(sym)
             .cloned()
             .or_else(|| self.env.lookup_ret_type(sym).map(str::to_owned))
+    }
+
+    pub(super) fn active_table(&self) -> Option<&TypeTable> {
+        self.table_override
+            .as_deref()
+            .or_else(|| self.env.inference.tables.get(self.input_index))
+    }
+
+    fn specialize_inline_fn(
+        &mut self,
+        sym: &str,
+        arg_tys: &[Ty],
+    ) -> Result<Option<(String, Ty)>, String> {
+        let key = (sym.to_owned(), arg_tys.to_vec());
+        if let Some(cached) = self.inline_specs.borrow().get(&key) {
+            return Ok(Some(cached.clone()));
+        }
+        if self.inline_depth >= 8 || self.inline_active.borrow().contains(&key) {
+            return Ok(None);
+        }
+        let Some(def) = self.inline_defs.get(sym).cloned() else {
+            return Ok(None);
+        };
+        if def.arity != arg_tys.len() {
+            return Ok(None);
+        }
+        let Some(typeck) = self.inline_typeck.clone() else {
+            return Ok(None);
+        };
+        let Some((spec_table, ret_ty)) =
+            typeck.specialize(&def.binding, arg_tys, &def.module_path, &def.opens)
+        else {
+            return Ok(None);
+        };
+        let spec_id = self.inline_specs.borrow().len();
+        let spec_sym = self.gen_sym(&format!("{}_inl_{spec_id}", clean_sym(sym)));
+        self.inline_specs
+            .borrow_mut()
+            .insert(key.clone(), (spec_sym.clone(), ret_ty.clone()));
+        self.inline_active.borrow_mut().insert(key.clone());
+        self.inline_depth += 1;
+        let saved_table = self.table_override.replace(Rc::new(spec_table));
+        let saved_module = std::mem::replace(&mut self.module_path, def.module_path);
+        let saved_ns = std::mem::replace(&mut self.namespace_len, def.namespace_len);
+        let saved_opens = std::mem::replace(&mut self.opens, def.opens);
+
+        let lowered = (|| -> Result<(Vec<String>, FrontendExpr), String> {
+            let mut env = BTreeMap::new();
+            let mut scope = BTreeSet::new();
+            let (pvars, complex_pats) =
+                self.prepare_fn_params(&def.binding, &mut env, &mut scope)?;
+            let body = self.lower_fn_block(&def.binding, &complex_pats, &env, &scope)?;
+            Ok((pvars, body))
+        })();
+
+        self.table_override = saved_table;
+        self.module_path = saved_module;
+        self.namespace_len = saved_ns;
+        self.opens = saved_opens;
+        self.inline_depth -= 1;
+        self.inline_active.borrow_mut().remove(&key);
+
+        let (pvars, body) = match lowered {
+            Ok(res) => res,
+            Err(err) => {
+                self.inline_specs.borrow_mut().remove(&key);
+                return Err(err);
+            }
+        };
+        self.funcs
+            .borrow_mut()
+            .push(simple_fn(spec_sym.clone(), false, pvars, body));
+        Ok(Some((spec_sym, ret_ty)))
+    }
+
+    fn specialize_inline_value(
+        &mut self,
+        sym: &str,
+        arity: usize,
+        ty: &Ty,
+    ) -> Result<Option<TypedExpr>, String> {
+        if !self.inline_defs.contains_key(sym) {
+            return Ok(None);
+        }
+        let mut arg_tys = Vec::with_capacity(arity);
+        let mut rest = ty;
+        for _ in 0..arity {
+            let Ty::Pi { dom, cod, .. } = rest else {
+                return Ok(None);
+            };
+            arg_tys.push((**dom).clone());
+            rest = cod;
+        }
+        let Some((spec_sym, ret_ty)) = self.specialize_inline_fn(sym, &arg_tys)? else {
+            return Ok(None);
+        };
+        let ret_float = ret_ty == Ty::con(FLOAT) || ret_ty == Ty::con(FLOAT32);
+        Ok(Some(self.resolved_value(Resolved::Func {
+            sym: spec_sym,
+            arity,
+            ret_float,
+        })))
+    }
+
+    fn builtin_enum_member(&self, path: &[String]) -> Option<i64> {
+        if let Some((_, value)) = builtin_enum_value(path) {
+            return Some(value);
+        }
+        let [alias, member] = path else {
+            return None;
+        };
+        let mut target = self.type_abbrevs.get(alias)?.clone();
+        target.push(member.clone());
+        builtin_enum_value(&target).map(|(_, value)| value)
     }
 
     fn lower_type_defn(&mut self, td: &CstNode) -> Result<(), String> {
@@ -3139,18 +3313,31 @@ impl LowerCtx {
         if !self.is_stdlib_unit
             && b.has_token("inline")
             && !params.is_empty()
-            && complex_pats.is_empty()
             && !is_entry_pt
             && binding_active_pattern(b).is_none()
-            && params.iter().all(|(n, ..)| n != "_" && n != "_unit")
-            && let Some(blk) = b.child_rule("Block")
-            && matches!(
-                crate::typeck::core_of(blk).kind.as_str(),
-                "AddExpr" | "MulExpr"
-            )
+            && b.child_rule("Block").is_some()
         {
-            let pnames: Vec<String> = params.iter().map(|(n, ..)| n.clone()).collect();
-            self.inline_fns.insert(sym.clone(), (pnames, blk.clone()));
+            self.inline_defs.insert(
+                sym.clone(),
+                InlineDef {
+                    binding: b.clone(),
+                    module_path: self.module_path.clone(),
+                    namespace_len: self.namespace_len,
+                    opens: self.opens.clone(),
+                    arity: params.len(),
+                },
+            );
+            if complex_pats.is_empty()
+                && params.iter().all(|(n, ..)| n != "_" && n != "_unit")
+                && let Some(blk) = b.child_rule("Block")
+                && matches!(
+                    crate::typeck::core_of(blk).kind.as_str(),
+                    "AddExpr" | "MulExpr"
+                )
+            {
+                let pnames: Vec<String> = params.iter().map(|(n, ..)| n.clone()).collect();
+                self.inline_fns.insert(sym.clone(), (pnames, blk.clone()));
+            }
         }
         let body = self.lower_fn_block(b, &complex_pats, &env, &scope)?;
         let is_mutable = b.has_token("mutable");
@@ -4546,32 +4733,55 @@ impl LowerCtx {
             if let Resolved::Func { ref sym, arity, .. } = r
                 && args.len() == arity
                 && self.inline_depth < 8
-                && args
+            {
+                let arg_tys: Option<Vec<Ty>> = args
+                    .iter()
+                    .map(|a| a.ty.clone().filter(is_determined))
+                    .collect();
+                if let Some(arg_tys) = arg_tys
+                    && self.inline_defs.contains_key(sym)
+                    && let Some((spec_sym, ret_ty)) = self.specialize_inline_fn(sym, &arg_tys)?
+                {
+                    let call_args = args.into_iter().map(|a| a.expr).collect();
+                    let is_float = ret_ty == Ty::con(FLOAT) || ret_ty == Ty::con(FLOAT32);
+                    let is_string = ret_ty == Ty::con(STRING);
+                    let out = TypedExpr {
+                        expr: app(spec_sym, call_args),
+                        is_float,
+                        is_array: ret_ty.head_con() == Some(crate::typeck::ARRAY),
+                        is_string,
+                        type_name: None,
+                        ty: is_determined(&ret_ty).then_some(ret_ty),
+                    };
+                    return Ok(out);
+                }
+                if args
                     .iter()
                     .all(|a| a.ty.is_some() || a.is_float || a.is_string)
-                && let Some((params, blk)) = self.inline_fns.get(sym).cloned()
-            {
-                let mut inl_env = BTreeMap::new();
-                let mut inl_scope = BTreeSet::new();
-                let mut bindings = Vec::with_capacity(args.len());
-                for (pname, arg) in params.into_iter().zip(args) {
-                    let tmp = self.fresh.fresh("_inl");
-                    let val = TypedExpr {
-                        expr: var(&tmp),
-                        ..arg.clone()
-                    };
-                    inl_scope.insert(tmp.clone());
-                    inl_env.insert(pname, Binding::InlineVal(val));
-                    bindings.push((tmp, arg.expr));
+                    && let Some((params, blk)) = self.inline_fns.get(sym).cloned()
+                {
+                    let mut inl_env = BTreeMap::new();
+                    let mut inl_scope = BTreeSet::new();
+                    let mut bindings = Vec::with_capacity(args.len());
+                    for (pname, arg) in params.into_iter().zip(args) {
+                        let tmp = self.fresh.fresh("_inl");
+                        let val = TypedExpr {
+                            expr: var(&tmp),
+                            ..arg.clone()
+                        };
+                        inl_scope.insert(tmp.clone());
+                        inl_env.insert(pname, Binding::InlineVal(val));
+                        bindings.push((tmp, arg.expr));
+                    }
+                    self.inline_depth += 1;
+                    let res = self.lower_block(&blk, &inl_env, &inl_scope);
+                    self.inline_depth -= 1;
+                    let mut out = res?;
+                    for (tmp, expr) in bindings.into_iter().rev() {
+                        out.expr = let_in(tmp, expr, out.expr);
+                    }
+                    return Ok(out);
                 }
-                self.inline_depth += 1;
-                let res = self.lower_block(&blk, &inl_env, &inl_scope);
-                self.inline_depth -= 1;
-                let mut out = res?;
-                for (tmp, expr) in bindings.into_iter().rev() {
-                    out.expr = let_in(tmp, expr, out.expr);
-                }
-                return Ok(out);
             }
             return Ok(self.apply_resolved(r, args));
         }
@@ -5023,12 +5233,7 @@ impl LowerCtx {
                 {
                     return Ok(self.typed(place, e));
                 }
-                if let Some(value) = string_comparison_value(&parts)
-                    && self.resolve_name(&parts).is_none()
-                {
-                    return Ok(self.typed(place, TypedExpr::scalar(int(value))));
-                }
-                if let Some(value) = string_split_options_value(&parts)
+                if let Some(value) = self.builtin_enum_member(&parts)
                     && self.resolve_name(&parts).is_none()
                 {
                     return Ok(self.typed(place, TypedExpr::scalar(int(value))));
@@ -5040,6 +5245,12 @@ impl LowerCtx {
                     return Ok(self.typed(place, TypedExpr::scalar(clo)));
                 }
                 if let Some(r) = self.resolve_name(&parts) {
+                    if let Resolved::Func { ref sym, arity, .. } = r
+                        && let Some(ty) = self.type_at_place(place)
+                        && let Some(spec) = self.specialize_inline_value(sym, arity, &ty)?
+                    {
+                        return Ok(self.typed(place, spec));
+                    }
                     let e = self.resolved_value(r);
                     return Ok(self.typed(place, e));
                 }
@@ -5615,6 +5826,12 @@ impl LowerCtx {
             }
             // ADR 0052, ADR 0079: this module, opened modules, then builtin constructors.
             if let Some(r) = self.resolve_name(std::slice::from_ref(id)) {
+                if let Resolved::Func { ref sym, arity, .. } = r
+                    && let Some(ty) = self.type_at(ac)
+                    && let Some(spec) = self.specialize_inline_value(sym, arity, &ty)?
+                {
+                    return Ok(spec);
+                }
                 return Ok(self.resolved_value(r));
             }
             if let Some((sym, tag, arity)) = builtin_ctor(std::slice::from_ref(id)) {
@@ -6335,12 +6552,7 @@ impl LowerCtx {
             if let Some(lit) = self.lookup_literal(&path, true) {
                 return literal_pattern(lit).ok_or_else(|| unsupported_pattern(ap));
             }
-            if let Some(value) = string_comparison_value(&path)
-                && self.resolve_name(&path).is_none()
-            {
-                return Ok(Pat::Int(value));
-            }
-            if let Some(value) = string_split_options_value(&path)
+            if let Some(value) = self.builtin_enum_member(&path)
                 && self.resolve_name(&path).is_none()
             {
                 return Ok(Pat::Int(value));

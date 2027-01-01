@@ -96,7 +96,7 @@ let main _ =
 "#;
     assert_prints(source, "[1.0; 2.0; 3.0]\n[4.0; 5.0; 6.0]\n[1.5; 2.5]\n");
 
-    let stop_source = r#"module Main
+    let inline_source = r#"module Main
 
 let inline sampleStatistics s =
     Seq.map float s
@@ -104,8 +104,24 @@ let inline sampleStatistics s =
 
 [<EntryPoint>]
 let main _ =
+    printfn "%A" (sampleStatistics (seq { 1; 2; 3 }))
+    0
+"#;
+    assert_prints(inline_source, "[1.0; 2.0; 3.0]\n");
+
+    let stop_source = r#"module Main
+
+let inline sampleStatistics s =
+    Seq.map float s
+    |> Seq.toList
+
+let callPoly (s: seq<'a>) =
+    sampleStatistics s
+
+[<EntryPoint>]
+let main _ =
     printfn "before"
-    ignore (sampleStatistics (seq { 1; 2; 3 }))
+    ignore (callPoly (seq { 1; 2; 3 }))
     printfn "after"
     0
 "#;
