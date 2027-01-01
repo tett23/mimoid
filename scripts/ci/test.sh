@@ -300,8 +300,8 @@ for count in 18 22; do
   LC_ALL=C sort "$tmp/e2e-selected" > "$tmp/e2e-sorted"
   assert_eq "haskell-e2e shards: each test is in exactly one of $count shards" "$(cat "$tmp/e2e-all")" "$(cat "$tmp/e2e-sorted")"
 done
-slowest=$(printf 'e2e::a\nadr0182::adr0182_i1_i2_i3_native_run_stack\nadr0139::adr0139_i2_text_utf8_boundaries_and_operations\n' | sh "$shard_script" 0 2)
-assert_eq "haskell-e2e shards: the slowest test does not share a shard with the next" "adr0182::adr0182_i1_i2_i3_native_run_stack" "$slowest"
+slowest=$(printf 'e2e::a\nadr0197::adr0197_i10_trees_decode_to_what_the_grammar_reads\nadr0139::adr0139_i2_text_utf8_boundaries_and_operations\n' | sh "$shard_script" 0 2)
+assert_eq "haskell-e2e shards: the slowest test does not share a shard with the next" "adr0197::adr0197_i10_trees_decode_to_what_the_grammar_reads" "$slowest"
 
 # language-tests: every test file, a new one too, runs in exactly one of the jobs of its language.
 for list in "$repo_root"/languages/*/test-seconds.txt; do
