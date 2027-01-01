@@ -1,6 +1,6 @@
 # ADR 0471: mCore の関数についての Lean の証明を、コンパイル時に検査する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
