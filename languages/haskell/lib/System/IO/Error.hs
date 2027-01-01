@@ -24,7 +24,7 @@ import GHC.Internal.Exception
 import GHC.Internal.Handle (Handle)
 
 hasType :: IOErrorType -> IOError -> Bool
-hasType t (IOException u _ _ _ _) = t == u
+hasType t (IOError _ u _ _ _ _) = t == u
 
 isAlreadyExistsError, isDoesNotExistError, isAlreadyInUseError, isFullError, isEOFError, isIllegalOperation, isPermissionError, isResourceVanishedError, isUserError :: IOError -> Bool
 isAlreadyExistsError = hasType AlreadyExistsError
@@ -42,7 +42,7 @@ alreadyExistsErrorType = AlreadyExistsError
 doesNotExistErrorType = DoesNotExistError
 
 mkIOError :: IOErrorType -> String -> Maybe Handle -> Maybe FilePath -> IOError
-mkIOError t loc h file = IOException t loc "" h file
+mkIOError t loc h file = IOError h t loc "" Nothing file
 
 catchIOError :: IO a -> (IOError -> IO a) -> IO a
 catchIOError = catch

@@ -28,6 +28,7 @@ import Data.Int (Int16, Int32, Int64, Int8)
 import Data.Word (Word16, Word32, Word64, Word8)
 import Foreign.Ptr (castPtr)
 import Foreign.Storable (Storable (..))
+import GHC.Internal.CInt (CInt (..))
 import GHC.Ix (Ix (..))
 
 #include "CTypes.h"
@@ -47,7 +48,7 @@ C_INTEGRAL(CShort, Int16)
 C_NUMBER(CUShort, Word16)
 C_INTEGRAL(CUShort, Word16)
 
-C_NUMBER(CInt, Int32)
+C_NUMBER_INSTANCES(CInt, Int32)
 C_INTEGRAL(CInt, Int32)
 
 C_NUMBER(CUInt, Word32)

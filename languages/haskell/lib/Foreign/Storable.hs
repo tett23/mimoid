@@ -1,6 +1,7 @@
 {-# LANGUAGE MagicHash #-}
 {-# LANGUAGE UnboxedTuples #-}
 {-# LANGUAGE CPP #-}
+{-# LANGUAGE ScopedTypeVariables #-}
 -- Foreign.Storable (ADR 0132, ADR 0173).
 #ifdef MIMOID_FFI
 module Foreign.Storable
@@ -40,6 +41,10 @@ class Storable a where
   pokeByteOff :: Ptr b -> Int -> a -> IO ()
   peekByteOff p off = peek (plusPtr p off)
   pokeByteOff p off x = poke (plusPtr p off) x
+  peekElemOff :: Ptr a -> Int -> IO a
+  pokeElemOff :: Ptr a -> Int -> a -> IO ()
+  peekElemOff p off = peekByteOff p (off * sizeOf (undefined :: a))
+  pokeElemOff p off x = pokeByteOff p (off * sizeOf (undefined :: a)) x
 
 -- An instance reads and writes the bytes of the width of its type, in little-endian order.
 
@@ -246,6 +251,10 @@ class Storable a where
   pokeByteOff :: Ptr b -> Int -> a -> IO ()
   peekByteOff p off = peek (plusPtr p off)
   pokeByteOff p off x = poke (plusPtr p off) x
+  peekElemOff :: Ptr a -> Int -> IO a
+  pokeElemOff :: Ptr a -> Int -> a -> IO ()
+  peekElemOff p off = peekByteOff p (off * sizeOf (undefined :: a))
+  pokeElemOff p off x = pokeByteOff p (off * sizeOf (undefined :: a)) x
 
 -- An instance reads and writes the bytes of the width of its type, in little-endian order.
 
