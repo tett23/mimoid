@@ -1001,7 +1001,21 @@ impl Infer {
             ("String", "compareTo") => {
                 return Some(Sig::function(vec![con("String")], con("Int")));
             }
-            ("String", "toUpperCase") => return value(con("String")),
+            ("String", "toUpperCase" | "toLowerCase") => return value(con("String")),
+            ("Char", "toUpper" | "toLower") => return value(con("Char")),
+            ("Char", "isDigit") => return value(con("Boolean")),
+            ("String", "matches") => {
+                return Some(Sig::function(vec![con("String")], con("Boolean")));
+            }
+            ("Pattern" | "java.util.regex.Pattern", "matcher") => {
+                return Some(Sig::function(vec![con("String")], con("Matcher")));
+            }
+            ("Matcher" | "java.util.regex.Matcher", "replaceAll") => {
+                return Some(Sig::function(vec![con("String")], con("String")));
+            }
+            ("Matcher" | "java.util.regex.Matcher", "find" | "matches") => {
+                return Some(Sig::function(Vec::new(), con("Boolean")));
+            }
             ("ByteArrayOutputStream" | "java.io.ByteArrayOutputStream", "write") => {
                 return Some(Sig::function(vec![Ty::Undetermined], con("Unit")));
             }
@@ -1201,6 +1215,9 @@ impl Infer {
                         return (Callee::Builtin("List".to_owned()), used);
                     }
                     if own == "scala__Option$" {
+                        if parts.get(used).map(String::as_str) == Some("apply") {
+                            return (Callee::Builtin("Option.apply".to_owned()), used + 1);
+                        }
                         return (Callee::Builtin("Option".to_owned()), used);
                     }
                     return (Callee::value(Ty::Con(own)), used);
@@ -2624,6 +2641,12 @@ impl Infer {
                 "Long.rotateLeft" | "java.lang.Long.rotateLeft"
             )
         });
+        let is_pattern_compile = expanded.iter().any(|p| {
+            matches!(
+                p.join(".").as_str(),
+                "Pattern.compile" | "java.util.regex.Pattern.compile"
+            )
+        });
         let is_byte_buffer_wrap = expanded.iter().any(|p| {
             matches!(
                 p.join(".").as_str(),
@@ -2647,6 +2670,9 @@ impl Infer {
         }
         if is_long_rotate_left && found.len() == 2 {
             return con("Long");
+        }
+        if is_pattern_compile && found.len() == 1 {
+            return con("Pattern");
         }
         if is_byte_buffer_wrap && found.len() == 1 {
             return con("ByteBuffer");

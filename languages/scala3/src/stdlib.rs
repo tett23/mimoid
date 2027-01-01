@@ -149,6 +149,16 @@ fn add_stdlib_aliases(iface: &mut ModuleInterface) {
                         .push(n.clone());
                 }
             }
+        } else if m.path == ModulePath::from_dotted("scala.collection.immutable.Map") {
+            extras
+                .entry(ModulePath::from_dotted("scala.Map"))
+                .or_default()
+                .extend(m.names.iter().cloned());
+        } else if m.path == ModulePath::from_dotted("scala.collection.immutable.Set") {
+            extras
+                .entry(ModulePath::from_dotted("scala.Set"))
+                .or_default()
+                .extend(m.names.iter().cloned());
         } else if m.path == ModulePath::from_dotted("scala.collection") {
             for n in &m.names {
                 if matches!(n.name.as_str(), "Iterator" | "Iterable") {
