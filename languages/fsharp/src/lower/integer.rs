@@ -470,7 +470,7 @@ impl LowerCtx {
     }
 
     /// The functions that read a decimal number and that divide two exact integers.
-    fn number_reader(&mut self) -> String {
+    pub(super) fn number_reader(&mut self) -> String {
         self.runtime("read_number", |ctx, name| {
             let pair = (TAG_TUPLE2, "_Tuple2");
             let functions = read_number::functions(&mut ctx.fresh, name, pair);
