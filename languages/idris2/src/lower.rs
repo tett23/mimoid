@@ -148,6 +148,7 @@ const STDLIB_CTORS: &[(&str, usize)] = &[
     (":<", 2),
     ("Lin", 0),
     ("Evidence", 2),
+    ("Element", 2),
     ("MkIORes", 2),
     ("FHandle", 1),
     ("MkDPair", 2),
@@ -166,6 +167,7 @@ const STDLIB_CTORS: &[(&str, usize)] = &[
     ("All", 0),
     ("Any", 0),
     ("SetWrapper", 1),
+    ("IsNonEmpty", 0),
 ];
 
 fn grammar() -> Result<&'static PeghsGrammar, String> {
@@ -2623,10 +2625,30 @@ impl LowerCtx {
                 )
             })
         {
+            let mask: Vec<bool> =
+                if let Some(check::Decision::Method { iface, index, .. }) = self.decision(nm) {
+                    self.tables
+                        .ifaces
+                        .get(&iface)
+                        .and_then(|i| i.iface.methods.get(index))
+                        .map(|(_, ty)| {
+                            erased::explicit(ty)
+                                .into_iter()
+                                .map(|k| k.is_some())
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
             let mut args = Vec::new();
             for an in &arg_nodes {
                 if let Some(ase) = an.child_rule("SimpleExpr") {
-                    args.push(self.lower_simple_expr(ase, env, scope)?);
+                    if mask.get(args.len()).copied().unwrap_or(false) {
+                        args.push(TypedExpr::scalar(unit())); // ADR 0307: an erased argument
+                    } else {
+                        args.push(self.lower_simple_expr(ase, env, scope)?);
+                    }
                 }
             }
             args.extend(extra.iter().cloned());
