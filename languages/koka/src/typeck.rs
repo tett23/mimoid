@@ -2087,28 +2087,34 @@ impl<'a> Checker<'a> {
             return;
         };
         for n in names {
+            if !matches!(n.kind, NameKind::Function { .. }) || (public_only && !n.public) {
+                continue;
+            }
+            let exact = n.name == name || n.name.ends_with(&suffix);
+            let ci = !exact && direct_call && matches_callable_or_suffix(&n.name, name);
+            if !exact && !ci {
+                continue;
+            }
             let is_val = self
                 .scope
                 .env
                 .lookup(module, &format!("{VAL_PREFIX}{}", n.symbol))
                 .is_some();
-            if matches!(n.kind, NameKind::Function { .. })
-                && (n.public || !public_only)
-                && matches(&n.name, is_val)
-            {
-                push_cand(
-                    out,
-                    Cand {
-                        sym: n.symbol.clone(),
-                        module: module.dotted(),
-                        name: n.name.clone(),
-                        ty: self.cand_type(module, &n.symbol),
-                        local: *module == self.scope.module,
-                        in_env: false,
-                        is_val,
-                    },
-                );
+            if !exact && is_val {
+                continue;
             }
+            push_cand(
+                out,
+                Cand {
+                    sym: n.symbol.clone(),
+                    module: module.dotted(),
+                    name: n.name.clone(),
+                    ty: self.cand_type(module, &n.symbol),
+                    local: *module == self.scope.module,
+                    in_env: false,
+                    is_val,
+                },
+            );
         }
     }
 
