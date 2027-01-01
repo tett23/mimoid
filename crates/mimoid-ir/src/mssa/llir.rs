@@ -262,6 +262,9 @@ pub enum SsaInst {
     ExcTake {
         dst: VReg,
     },
+    /// Cooperative/async safepoint check (root ADR 0250). When the slow path returns `1`, the
+    /// following `ExcCheck` observes an active exception.
+    Safepoint,
     Call {
         dst: VReg,
         func: String,

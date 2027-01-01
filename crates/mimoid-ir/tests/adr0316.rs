@@ -22,6 +22,7 @@ fn ssa(module: &FrontendCoreModule, optimize: bool) -> SsaProgram {
         simd_width: None,
         count_cycles: true,
         continues_after_failure: false,
+        safepoints: false,
     };
     lower_to_ssa_with_options(&core, optimize, &mut stats, None, options).expect("lower to SSA")
 }

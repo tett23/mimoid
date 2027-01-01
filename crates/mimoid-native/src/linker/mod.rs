@@ -50,6 +50,7 @@ pub enum LinkRelocKind {
     Aarch64Jump26,
     Aarch64AdrPrelPgHi21,
     Aarch64AddAbsLo12Nc,
+    Aarch64Ldst64AbsLo12Nc,
     Aarch64AdrGotPage,
     Aarch64Ld64GotLo12Nc,
     Aarch64Abs64,

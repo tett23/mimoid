@@ -637,6 +637,7 @@ pub fn lower(module: &FrontendCoreModule, opts: &CompileOptions) -> SsaProgram {
             simd_width: None,
             count_cycles: opts.reclaims_cycles(),
             continues_after_failure: opts.continues_after_failure(),
+            safepoints: opts.safepoints,
         },
     )
     .expect("lower to SSA");
