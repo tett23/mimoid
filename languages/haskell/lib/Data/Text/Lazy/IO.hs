@@ -1,6 +1,7 @@
--- Writing lazy text (ADR 0198). The chunks are written one after another.
+-- Lazy text I/O (ADRs 0198 and 0379).
 module Data.Text.Lazy.IO
-  ( putStr
+  ( readFile
+  , putStr
   , putStrLn
   , hPutStr
   , hPutStrLn
@@ -8,10 +9,15 @@ module Data.Text.Lazy.IO
   , appendFile
   ) where
 
-import Prelude hiding (appendFile, putStr, putStrLn, writeFile)
+import Prelude hiding (appendFile, putStr, putStrLn, readFile, writeFile)
 import qualified Data.Text.IO as T
+import qualified Data.Text.Lazy as Lazy
 import Data.Text.Internal.Lazy (Text, foldrChunks)
+import GHC.Internal.IO (readFileLazy)
 import System.IO (Handle, IOMode (..), stdout, withFile)
+
+readFile :: FilePath -> IO Text
+readFile path = fmap Lazy.pack (readFileLazy path)
 
 putStr :: Text -> IO ()
 putStr = hPutStr stdout

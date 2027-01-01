@@ -1741,7 +1741,7 @@ CLI と、`compile_program`、`compile_program_to_output`、`compile_program_wit
 
 GHC と違う所は次のとおりである。
 
-- ほかのスレッドから例外が届かないので、`mask` の類は、渡された動作をそのまま実行する。
+- スレッドを作らないプログラムには、ほかのスレッドから例外が届かないので、`mask` の類は、渡された動作をそのまま実行する。`getMaskingState` は、いつも `Unmasked` を返す。スレッドを作るプログラムでは、[ADR 0250](adr/0250-stop-haskell-computation-at-safepoints.md) の決まりに従う。
 - `UserInterrupt` を捕まえないと、終了コードは `130` ではなく `1` になる。
 - `show` した `TypeRep` に、種の引数が出ない。`Proxy Int` は、GHC では `Proxy * Int` である。引数の足りない `->` も `->` と書く。
 - `Data.Typeable` の `eqT` は無い。型の等しさの値を作るのに `GADTs` が要るからである。
@@ -3296,6 +3296,33 @@ mimoid のコードを動かし、ヒープに触れるのは、「順番」を�
 非同期の例外は、安全点ではなく待ちの中だけで届くので、例外で終わるスレッドは必ず並びから外れる。
 例外が届く前に値を受け取っていれば、値を返し、例外は次に届く場所で届く。
 例外を投げた側が取り消していれば、並んだ場所のまま待ち続ける。
+
+後始末のある関数は、GHC の `base` と同じく、非同期の例外をマスクして書く。
+利用者の動作だけを、呼ばれたときの `MASK` に戻して実行する。
+
+| 関数 | マスクする範囲 | 利用者の動作の `MASK` |
+| --- | --- | --- |
+| `bracket`、`bracket_`、`bracketOnError` | 確保と後始末 | 呼ばれたときの値。確保と後始末は `1` 以上 |
+| `finally` | 後始末 | 呼ばれたときの値。後始末は `1` 以上 |
+| `onException` | `mask` を使わない。後始末は `catch` の決まりで `1` 以上になる | 呼ばれたときの値 |
+| `withMVar`、`modifyMVar_`、`modifyMVar` | 値を取ってから戻すまで | 呼ばれたときの値 |
+| `withMVarMasked`、`modifyMVarMasked_`、`modifyMVarMasked`、`swapMVar` | 同じ | `1` 以上 |
+| `forkFinally` | 子を作ってから、終わりの動作を終えるまで | 呼ばれたときの値。終わりの動作は `1` 以上 |
+| `withFile`、`withBinaryFile` | 開いてから閉じるまで | 呼ばれたときの値 |
+| `atomically` | 取引の始めから、書き終えるか、並びから外れるまで | 呼ばれたときの値 |
+| `timeout`、`withCreateProcess`、`callProcess`、`callCommand`、`readProcess` の類、`System.Directory` の `withCurrentDirectory` | `bracket` か `bracketOnError` の上に書く | 同じ |
+
+この表の関数と `mask` の類は、安全点を置くプログラムだけで変わる。
+標準のライブラリは、マスクしない関数 `f` と、マスクする関数 `f'masked` を持つ（`mask` の類と、`MVar` の待ちを含む）。
+プログラムがスレッドを作る関数か `throwTo` に届くときだけ、下ろしが `f` を `f'masked` に置き換える（`languages/haskell/src/lower.rs` の `put_in_place`）。
+`f'masked` の中の `f` は、マスクしない関数を指す。
+ほかのプログラムでは、`f'masked` を下ろさないので、成果物は変わらない。
+`forkFinally` は、いつもスレッドを作るので、一つだけである。
+
+非同期の例外を投げるとき、`MASK` が `0` なら `1` にする。
+`mask` の類の中から例外が出るときも、`MASK` を下げない。
+どちらも、例外を捕まえた `catch` が、覚えた値から決め直す。
+このため、続けて届いた二つ目の例外が、後始末より先に届くことは無い。
 
 `languages/common/src/threads.c` を `T_YIELD_ALWAYS` を付けてコンパイルすると、区間の外の全ての安全点で順番を渡す。
 囲み忘れた関数を、時間に頼らずに見つけるための、検査用の設定である。

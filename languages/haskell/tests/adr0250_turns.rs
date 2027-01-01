@@ -1,7 +1,8 @@
-//! Root ADR 0250, I8 and I9: the functions of the library that read a reference and then write it
-//! are not split by a safepoint. The programs are in `adr0250/*.hs`. They also run with
-//! `T_YIELD_ALWAYS`, where every safepoint gives the turn away (A4). They are not in `adr0250.rs`,
-//! because they keep all cores busy and some tests there have short time limits.
+//! Root ADR 0250, I3 and I8 to I10: the functions of the library that read a reference and then
+//! write it are not split by a safepoint, and those that clean up do so once. The programs are in
+//! `adr0250/*.hs`. They also run with `T_YIELD_ALWAYS`, where every safepoint gives the turn away
+//! (A4). They are not in `adr0250.rs`, because they keep all cores busy and some tests there have
+//! short time limits.
 
 use mimoid::frontend_ir::FrontendExpr;
 use mimoid::link_frontend_modules;
@@ -109,6 +110,19 @@ fn adr0250_i9_interrupted_waits_lose_no_value() {
     assert_runs("adr0250/cancel.hs", include_str!("adr0250/cancel.out"));
 }
 
+/// The functions that mask have the same state of the mask in each part as in GHC.
+#[test]
+fn adr0250_i3_library_masks_match_ghc() {
+    assert_runs("adr0250/masks.hs", include_str!("adr0250/masks.out"));
+}
+
+/// An exception of another thread at any place leaves no `MVar` empty, no cleanup undone, and no
+/// transaction open (ADR 0251 I6).
+#[test]
+fn adr0250_i10_exceptions_leave_nothing_undone() {
+    assert_runs("adr0250/cleanup.hs", include_str!("adr0250/cleanup.out"));
+}
+
 /// The programs of ADR 0216 whose output does not depend on when the turn passes.
 #[test]
 fn adr0250_a4_threads_work_when_every_safepoint_yields() {
@@ -147,5 +161,23 @@ fn adr0250_i1_one_thread_does_not_hold_the_turn() {
             .find(|f| f.name.ends_with("holdTurn"))
             .expect("prim'holdTurn");
         assert_eq!(!matches!(hold.body, FrontendExpr::Var(_)), holds);
+    }
+}
+
+/// Without a second thread, the functions that mask are those without a mask (I1).
+#[test]
+fn adr0250_i1_one_thread_does_not_mask() {
+    for (fork, masks) in [("", false), ("  _ <- forkIO (return ())\n", true)] {
+        let source = format!(
+            "module Main where\nimport Control.Concurrent\n\nmain :: IO ()\nmain = do\n{fork}  \
+             newMVar 'a' >>= \\m -> modifyMVar_ m return\n"
+        );
+        let mods = compile_program(&[(Path::new("Main.hs"), &source)]).expect("compile Haskell");
+        let module = link_frontend_modules(&mods).expect("link");
+        let replaced = module
+            .funcs
+            .iter()
+            .any(|f| f.name.contains("modifyMVar") && f.name.ends_with("_plain"));
+        assert_eq!(replaced, masks);
     }
 }

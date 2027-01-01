@@ -23,6 +23,9 @@
 - **循環の回収の速さの改善**：循環を作るプログラムの命令数は、回収なしの最大 2.78 倍である（[計測の記録](benchmarks/2026-12-24-adr0302-cycle-cost.md)）。
   言語の機能の実装が全て済んだ後に着手し、上限の値はその時の ADR で決める（[ADR 0302](adr/0302-record-the-cost-of-collecting-cycles.md)）。
   試作の枝 `impl/adr-0209-cost` は、ネイティブの比を `Fibs` で 1.14 倍、`Deep` で 1.22 倍、`Big` で 1.57 倍まで減らした。
+- **同期の例外の後始末と、非同期の例外の競合**：マスクの外の `onException` で、本体の例外がハンドラに入る前に `killThread` などの例外が届くと、後始末が動かない。
+  いつも順番を渡す検査用の設定（`T_YIELD_ALWAYS`）で 150 回中 21 回起き、ふつうのビルドでは 150 回中 0 回だった。
+  ハンドラの入口に安全点を置かないか、`catch` に費用を足すかを、ADR で決める（[ADR 0250](adr/0250-stop-haskell-computation-at-safepoints.md)）。
 - **Haskell の出力の大きさと速さの改善**：`putStrLn "a"` だけのプログラムの Wasm は 93,795 バイトで、1 文字の `putStr` の命令数は、入出力をライブラリのコードにする前の 1.14 倍である（[計測の記録](benchmarks/2026-12-24-adr0196-output-cost.md)）。
   機能の実装が済んだ後に着手し、上限の値はその時の ADR で決める（[ADR 0318](adr/0318-record-the-cost-of-haskell-output.md)）。
   次の案は、どれも効果を確かめていない。

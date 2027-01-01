@@ -110,7 +110,8 @@ pub fn dump_cst(source: &str) -> Result<String, String> {
 pub fn dump_cst_with_path(source: &str, path: Option<&Path>) -> Result<String, String> {
     #[cfg(feature = "peghs")]
     {
-        let preprocessed = crate::cpp::preprocess(source, path)?;
+        let preprocessed =
+            crate::extensions::mark_standalone_implicit(crate::cpp::preprocess(source, path)?);
         dump_cst_preprocessed(&preprocessed)
     }
     #[cfg(not(feature = "peghs"))]
@@ -130,7 +131,8 @@ pub fn dump_cst_preprocessed(text: &str) -> Result<String, String> {
 pub fn parse_module_with_path(source: &str, path: Option<&Path>) -> Result<CstNode, String> {
     #[cfg(feature = "peghs")]
     {
-        let preprocessed = crate::cpp::preprocess(source, path)?;
+        let preprocessed =
+            crate::extensions::mark_standalone_implicit(crate::cpp::preprocess(source, path)?);
         parse_preprocessed(&preprocessed)
     }
     #[cfg(not(feature = "peghs"))]
@@ -175,7 +177,8 @@ pub fn parse_module_with_parser(
     path: Option<&Path>,
     parser: &CborParserFn,
 ) -> Result<CstNode, String> {
-    let preprocessed = crate::cpp::preprocess(source, path)?;
+    let preprocessed =
+        crate::extensions::mark_standalone_implicit(crate::cpp::preprocess(source, path)?);
     parse_preprocessed_with_parser(&preprocessed, parser)
 }
 
@@ -312,6 +315,12 @@ fn lower_used(
         collect_expr_refs(&f.body, &mut found);
     }
     let mut lowered = Vec::new();
+    // The functions with a mask, by the name of the function without it that they replace.
+    let mut masked = BTreeMap::new();
+    for m in mods.iter().filter(|m| m.env.is_some()) {
+        let pairs = m.lower(prog, out, m.info, |lw| Ok(lw.masked_functions(m.root)))?;
+        masked.extend(pairs);
+    }
     loop {
         for name in std::mem::take(&mut found) {
             if !seen.contains(&name) {
@@ -320,7 +329,25 @@ fn lower_used(
             }
         }
         let Some(name) = queue.pop_front() else {
-            return Ok(lowered);
+            let next = masked
+                .keys()
+                .find(|name| has_other_threads(out) && index.contains_key(*name))
+                .cloned();
+            let Some((name, by)) = next.and_then(|name| masked.remove_entry(&name)) else {
+                return Ok(lowered);
+            };
+            let (m, f) = waiting
+                .remove(&by)
+                .ok_or("internal: no function with a mask")?;
+            lowered.push(by.clone());
+            lower_library_function(prog, m, out, &f)?;
+            put_in_place(out, &name, &by, index[&name], indexed);
+            for (i, f) in out.funcs.iter().enumerate().skip(indexed) {
+                index.insert(f.name.clone(), i);
+                collect_expr_refs(&f.body, &mut found);
+            }
+            indexed = out.funcs.len();
+            continue;
         };
         if let Some((m, f)) = waiting.remove(&name) {
             lowered.push(name.clone());
@@ -334,6 +361,32 @@ fn lower_used(
             collect_expr_refs(&out.funcs[i].body, &mut found);
         }
     }
+}
+
+/// Whether the functions of `out` can start a thread or throw an exception to one. The safepoints
+/// of [`needs_safepoints`] need this.
+fn has_other_threads(out: &Out) -> bool {
+    HOST_IO.iter().any(|e| {
+        matches!(e.op, "rt_thread_fork" | "rt_thread_throw_to") && out.host_io.contains(e.helper)
+    })
+}
+
+/// Gives the function `by` the name `name`. The functions from `start` on were made for `by`, and
+/// what they call `name` is the function at `plain`, which gets another name (ADR 0250).
+fn put_in_place(out: &mut Out, name: &str, by: &str, plain: usize, start: usize) {
+    let other = format!("{name}_plain");
+    let renames = BTreeMap::from([
+        (name.to_owned(), other.clone()),
+        (by.to_owned(), name.to_owned()),
+    ]);
+    for f in &mut out.funcs[start..] {
+        rename_func_refs_map(&mut f.body, &renames);
+        if f.name == by {
+            name.clone_into(&mut f.name);
+        }
+    }
+    out.lib_funcs.insert(other.clone());
+    out.funcs[plain].name = other;
 }
 
 /// The type information of `f`, whose body may wait for its inference.
@@ -4547,7 +4600,7 @@ impl Lw<'_> {
             let blk = l.child_rule("Block").ok_or("bad let")?;
             let body = l.child_rule("Expr").ok_or("bad let")?;
             let decls = blk.child_rules("LetDecl");
-            return self.local_group(&decls, |s| s.expr(body));
+            return self.scoped_group(&decls, |s| s.expr(body));
         }
         if let Some(i) = ae.child_rule("IfExpr") {
             return self.if_expr(i);
@@ -4616,6 +4669,15 @@ impl Lw<'_> {
     }
 
     fn simple_atom(&mut self, se: &CstNode) -> R<E> {
+        if let Some(name) = se.child_rule("ImplicitName") {
+            let occ = self.occ(name)?;
+            let d = occ
+                .dicts
+                .first()
+                .ok_or("missing implicit parameter evidence")?
+                .clone();
+            return self.dict_expr(&d);
+        }
         if se.child_rule("LazyPat").is_some() {
             return Err(format!(
                 "unexpected lazy pattern in expression: '{}'",
@@ -5404,11 +5466,36 @@ impl Lw<'_> {
     }
 
     /// `do { let d ; e }` is `let d in e`, and `do { e }` is `e`.
+    fn scoped_group(&mut self, decls: &[&CstNode], body: impl FnOnce(&mut Self) -> R<E>) -> R<E> {
+        if !decls
+            .iter()
+            .any(|decl| decl.child_rule("ImplicitBind").is_some())
+        {
+            return self.local_group(decls, body);
+        }
+        let binds = decls
+            .iter()
+            .map(|decl| {
+                let bind = decl
+                    .child_rule("ImplicitBind")
+                    .ok_or("cannot mix implicit parameter and ordinary bindings")?;
+                let rhs = bind.child_rule("Expr").ok_or("bad implicit binding")?;
+                Ok(Bind {
+                    name: crate::infer::implicit_binding_symbol(bind),
+                    value: force(self.expr(rhs)?),
+                    strict: false,
+                    pure: false,
+                })
+            })
+            .collect::<R<Vec<_>>>()?;
+        Ok(wrap(binds, body(self)?))
+    }
+
     fn let_stmts(&mut self, stmts: &[&CstNode]) -> R<E> {
         let (s, rest) = stmts.split_first().ok_or("empty do block")?;
         if let Some(blk) = s.child_rule("Block") {
             let decls = blk.child_rules("LetDecl");
-            return self.local_group(&decls, |st| st.let_stmts(rest));
+            return self.scoped_group(&decls, |st| st.let_stmts(rest));
         }
         self.expr(s.child_rule("Expr").ok_or("bad statement")?)
     }
@@ -5427,7 +5514,7 @@ impl Lw<'_> {
         }
         if let Some(blk) = s.child_rule("Block") {
             let decls = blk.child_rules("LetDecl");
-            return self.local_group(&decls, |st| st.io_stmts(rest, w));
+            return self.scoped_group(&decls, |st| st.io_stmts(rest, w));
         }
         if let Some(pb) = s.child_rule("PatBindStmt") {
             let es = pb.child_rules("Expr");
@@ -5459,7 +5546,7 @@ impl Lw<'_> {
         }
         if let Some(blk) = s.child_rule("Block") {
             let decls = blk.child_rules("LetDecl");
-            return self.local_group(&decls, |st| st.do_stmts(rest, d));
+            return self.scoped_group(&decls, |st| st.do_stmts(rest, d));
         }
         if let Some(pb) = s.child_rule("PatBindStmt") {
             let es = pb.child_rules("Expr");
@@ -6688,6 +6775,16 @@ impl Lw<'_> {
         self.field_selectors(&decls)?;
         self.lower_pat_syns()?;
         self.waiting_functions(root)
+    }
+
+    /// The functions `f'masked` of the library, as the symbols of `f` and of them (ADR 0250).
+    fn masked_functions(&self, root: &CstNode) -> Vec<(String, String)> {
+        let funs = top_bindings(root).funs;
+        let pair = |(n, _): &(String, _)| {
+            let plain = n.strip_suffix("'masked")?;
+            Some((self.top_sym(plain), self.top_sym(n)))
+        };
+        funs.iter().filter_map(pair).collect()
     }
 
     fn waiting_functions<'a>(&self, root: &'a CstNode) -> R<Vec<(String, LibFn<'a>)>> {

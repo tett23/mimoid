@@ -43,11 +43,14 @@ module GHC.Internal.Exception
   , prim'catch
   , prim'throwIO
   , prim'holdTurn
+  , prim'maskWith
+  , prim'restoreMask
   , BlockedIndefinitelyOnSTM (..)
   , Prim'Str
   , unpackStr
   ) where
 
+import GHC.Internal.CInt (CInt)
 import GHC.Internal.Handle (Handle, handleNumber)
 
 -- Types at run time --------------------------------------------------------------------
@@ -349,17 +352,24 @@ instance Show IOErrorType where
     OtherError -> prim'strPack "failed"
     UnsatisfiedConstraints -> prim'strPack "unsatisfied constraints"))
 
--- The kind, the function, the description, the handle and the file.
-data IOException = IOException IOErrorType String String (Maybe Handle) (Maybe FilePath)
+-- Matches GHC 9.10.3's IOException record layout.
+data IOException = IOError
+  { ioe_handle :: Maybe Handle
+  , ioe_type :: IOErrorType
+  , ioe_location :: String
+  , ioe_description :: String
+  , ioe_errno :: Maybe CInt
+  , ioe_filename :: Maybe FilePath
+  }
 
 instance Eq IOException where
-  IOException t loc desc h file == IOException t' loc' desc' h' file' =
-    t == t' && loc == loc' && desc == desc' && h == h' && file == file'
+  IOError h t loc desc errno file == IOError h' t' loc' desc' errno' file' =
+    h == h' && t == t' && loc == loc' && desc == desc' && errno == errno' && file == file'
 
 type IOError = IOException
 
 instance Show IOException where
-  showsPrec _ (IOException t loc desc h file) =
+  showsPrec _ (IOError h t loc desc _ file) =
     (case (file, h) of
       (Just f, _) -> showString f . showString ": "
       (Nothing, Just n) -> shows n . showString ": "
@@ -371,7 +381,7 @@ instance Show IOException where
 instance Exception IOException
 
 userError :: String -> IOError
-userError s = IOException UserError "" s Nothing Nothing
+userError s = IOError Nothing UserError "" s Nothing Nothing
 
 -- Functions ----------------------------------------------------------------------------
 
@@ -426,6 +436,32 @@ prim'holdTurn !io = do
   _ <- prim'threadHoldDelta 1
   r <- prim'catch io (\se -> prim'threadHoldDelta (0 - 1) >> prim'throwIO se)
   _ <- prim'threadHoldDelta (0 - 1)
+  return r
+
+-- A program where another thread can throw an exception to this one has `f'masked` in the place of
+-- `f`, for each `f` of the library with such a partner (ADR 0250). Inside `f'masked`, `f` is the
+-- function without a mask. The compiler makes this change, so a program without threads stays as
+-- it is. Both take the same number of arguments to the left of `=`.
+
+-- Runs `io` with at least `level` as the state of the mask. Gives `io` the state from before. An
+-- exception leaves the state as it is, and `catch` sets it back. Or another one could come before
+-- the handler.
+prim'maskWith :: Int -> (Int -> IO a) -> IO a
+prim'maskWith level io = do
+  prev <- prim'threadGetMask
+  _ <- prim'threadSetMask (if prev > level then prev else level)
+  r <- io prev
+  _ <- prim'threadSetMask prev
+  if prev == 0 then prim'threadRaisePending 0 >> return r else return r
+
+-- Runs `io` with the state `prev` that `prim'maskWith` gave.
+prim'restoreMask :: Int -> IO a -> IO a
+prim'restoreMask prev io = do
+  cur <- prim'threadGetMask
+  _ <- prim'threadSetMask prev
+  if prev == 0 then prim'threadRaisePending 0 >> return () else return ()
+  r <- prim'catch io (\se -> prim'threadSetMask cur >> prim'throwIO se)
+  _ <- prim'threadSetMask cur
   return r
 
 throw :: Exception e => e -> a
@@ -498,7 +534,7 @@ uncaughtException (SomeException e) = case cast e of
   where
     outputVanished :: Maybe IOException -> Bool
     outputVanished r = case r of
-      Just (IOException ResourceVanished _ _ (Just h) _) -> handleNumber h == 1
+      Just (IOError (Just h) ResourceVanished _ _ _ _) -> handleNumber h == 1
       _ -> False
     first :: Int -> String -> String
     first n s = if n == 0 then "" else case s of

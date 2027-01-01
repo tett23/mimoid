@@ -39,6 +39,8 @@ import GHC.Internal.Exception
   , SomeException (..)
   , prim'catch
   , prim'holdTurn
+  , prim'maskWith
+  , prim'restoreMask
   , prim'throwIO
   , prim'threadGetExcAsync
   , prim'threadRaisePending
@@ -429,6 +431,11 @@ atomically (Prim'STM action) = do
                 prim'holdTurn (removeWaiterFromAll flag rentries)
                 loop me
               else parkLoop me flag rentries
+
+-- Only the transaction itself can be stopped, so that an exception leaves no mark behind.
+atomically'masked :: STM a -> IO a
+atomically'masked (Prim'STM action) =
+  prim'maskWith 1 (\prev -> atomically (Prim'STM (\tx -> prim'restoreMask prev (action tx))))
 
 -- registerDelay -------------------------------------------------------------------------
 

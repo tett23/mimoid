@@ -84,13 +84,7 @@ forkIOWithUnmask io = do
   if n < 0 then ioError (ioErrFromCode "forkIOWithUnmask" Nothing n) else return (Prim'ThreadId n)
   where
     unmask :: forall a. IO a -> IO a
-    unmask act = do
-      cur <- prim'threadGetMask
-      _ <- prim'threadSetMask 0
-      _ <- prim'threadRaisePending 0
-      r <- prim'catch act (\se -> prim'threadSetMask cur >> prim'throwIO se)
-      _ <- prim'threadSetMask cur
-      return r
+    unmask = prim'restoreMask 0
 
 throwTo :: Exception e => ThreadId -> e -> IO ()
 throwTo (Prim'ThreadId n) e = do
@@ -133,7 +127,7 @@ report (SomeException e) = do
       _ -> prim'strPack "\n"
 
 forkFinally :: IO a -> (Either SomeException a -> IO ()) -> IO ThreadId
-forkFinally action end = forkIO (try action >>= end)
+forkFinally action end = prim'maskWith 1 (\prev -> forkIO (try (prim'restoreMask prev action) >>= end))
 
 myThreadId :: IO ThreadId
 myThreadId = fmap Prim'ThreadId prim'threadSelf
@@ -248,6 +242,13 @@ waitWith mask ready leave = go 0
         | rc == (0 - 4) -> prim'catch (prim'threadRaisePending 1)
             (\e -> leave >> unmasked (prim'throwIO e)) >> return True
         | otherwise -> leave >> return False
+
+-- An exception does not set the state of the mask back before `catch` does.
+waitWith'masked :: Int -> IO (Maybe b) -> IO () -> IO b
+waitWith'masked mask ready leave = do
+  r <- waitWith (if mask < 1 then 1 else mask) ready leave
+  _ <- prim'threadSetMask mask
+  return r
 
 takeMVar :: MVar a -> IO a
 takeMVar m@(Prim'MVar r) = tryTakeMVar m >>= \taken -> case taken of

@@ -640,8 +640,10 @@ fn derive(class: &str, strategy: Option<&str>, t: &Stock<'_>) -> Result<Derived,
                 "deriving Lift needs TemplateHaskell, which is not supported (ADR 0221)".to_owned(),
             );
         }
-        "Generic1" => {
-            return Err(format!("deriving {class} is not supported (ADR 0221)"));
+        "Generic1" if strategy == Some("newtype") => {
+            return Err(format!(
+                "deriving {class} is not supported (ADR 0221) with newtype strategy"
+            ));
         }
         _ => {}
     }
@@ -657,7 +659,8 @@ fn derive(class: &str, strategy: Option<&str>, t: &Stock<'_>) -> Result<Derived,
         "Bounded" => derive_bounded(s)?,
         "Ix" => derive_ix(s, is_newtype)?,
         "Functor" | "Foldable" | "Traversable" => functor::derive(class, t.dd, s, t.synonyms)?,
-        "Generic" => generic::derive(t)?,
+        "Generic" => generic::derive(t, false)?,
+        "Generic1" => generic::derive(t, true)?,
         "Data" => data::derive(t)?,
         // Every type has the instance (ADR 0190).
         "Typeable" => return Ok(Derived::Nothing),
