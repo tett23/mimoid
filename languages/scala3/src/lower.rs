@@ -54,6 +54,7 @@ mod choose;
 mod exceptions;
 mod format;
 mod numbers;
+mod regex;
 mod returns;
 mod types;
 mod unmatched;
@@ -1339,6 +1340,21 @@ fn patdef_exports(
             kind: NameKind::Value,
             public: false,
         });
+        if matches!(
+            res_ty.head_con(),
+            Some("Pattern" | "java.util.regex.Pattern" | "Matcher" | "java.util.regex.Matcher")
+        ) {
+            out.push(
+                DefSigMeta {
+                    symbol: sym.clone(),
+                    type_params: Vec::new(),
+                    explicit_params: Vec::new(),
+                    implicit_params: Vec::new(),
+                    return_ty: res_ty.clone(),
+                }
+                .to_exported(),
+            );
+        }
         if is_implicit {
             out.push(
                 ImplicitCandidate {
@@ -1642,6 +1658,7 @@ fn extract_cls_params_meta(cd: &CstNode) -> Vec<ClassFieldMeta> {
                 is_array: ty_txt.contains("Array["),
                 is_str: ty_txt.trim() == "String",
                 has_init: true,
+                has_default: p.child_rule("Expr").is_some(),
                 ty: match written {
                     Some(pt) if is_by_name(pt) => format!("{BY_NAME}{ty_txt}"),
                     _ => field_type_text(&ty_txt, None),
@@ -1700,6 +1717,7 @@ fn collect_template_members(
                     is_array: ty_txt.contains("Array["),
                     is_str: ty_txt.trim() == "String",
                     has_init,
+                    has_default: false,
                     ty: field_type_text(&ty_txt, pd.child_rule("Body")),
                 });
             }
@@ -3070,6 +3088,14 @@ impl LowerCtx {
                 return Some(p);
             }
         }
+        for implicit_mod in [
+            ModulePath::from_dotted("scala.Predef"),
+            ModulePath::from_dotted("scala"),
+        ] {
+            if let Some(p) = has(ModulePath([&implicit_mod.0[..], parts].concat())) {
+                return Some(p);
+            }
+        }
         None
     }
 
@@ -3146,6 +3172,16 @@ impl LowerCtx {
             }
             if n.symbol == "scala__math__round"
                 && let Some(te) = self.lower_builtin_call("scala.math.round", args.clone())
+            {
+                return Ok(te);
+            }
+            if n.symbol == "scala__math__min"
+                && let Some(te) = self.lower_builtin_call("scala.math.min", args.clone())
+            {
+                return Ok(te);
+            }
+            if n.symbol == "scala__math__max"
+                && let Some(te) = self.lower_builtin_call("scala.math.max", args.clone())
             {
                 return Ok(te);
             }
@@ -3727,6 +3763,7 @@ impl LowerCtx {
                 is_array: *is_arr,
                 is_str: false,
                 has_init: true,
+                has_default: false,
                 ty: self.captured_type_text(&outer_env[n]),
             })
             .collect();
@@ -5498,6 +5535,7 @@ impl LowerCtx {
                 is_array: *is_arr,
                 is_str: false,
                 has_init: true,
+                has_default: false,
                 ty: self.captured_type_text(&outer_env[n]),
             })
             .collect();
@@ -5575,6 +5613,48 @@ impl LowerCtx {
             let mut pvars = Vec::with_capacity(meta.ctor_params.len());
             for cp in &meta.ctor_params {
                 pvars.push(self.fresh.fresh(&format!("_cp_{}", clean_sym(&cp.name))));
+            }
+            if let Some(cc) = node.child_rule("ClassConstr") {
+                let mut prev_params: Vec<(String, String, bool, bool)> = Vec::new();
+                for (i, cp_node) in cc.find_all("ClsParam").into_iter().enumerate() {
+                    if let Some(p) = cp_node.child_rule("Param")
+                        && let Some(def_expr) = p.child_rule("Expr")
+                        && let Some(cp_meta) = meta.ctor_params.get(i)
+                    {
+                        let (mut denv, mut dscope) = (BTreeMap::new(), BTreeSet::new());
+                        for &(ref name, ref v, is_float, is_array) in &prev_params {
+                            dscope.insert(v.clone());
+                            denv.insert(
+                                name.clone(),
+                                Binding::Val {
+                                    var: v.clone(),
+                                    is_float,
+                                    is_array,
+                                },
+                            );
+                        }
+                        let dpvars: Vec<String> =
+                            prev_params.iter().map(|(_, v, _, _)| v.clone()).collect();
+                        let dbody = self.lower_expr(def_expr, &denv, &dscope)?.expr;
+                        let dsym = format!("{}__default_{}", meta.symbol, i + 1);
+                        self.funcs.push(simple_fn(dsym, true, dpvars, dbody));
+                        let pv = pvars[i].clone();
+                        prev_params.push((
+                            cp_meta.name.clone(),
+                            pv,
+                            cp_meta.is_float,
+                            cp_meta.is_array,
+                        ));
+                    } else if let Some(cp_meta) = meta.ctor_params.get(i) {
+                        let pv = pvars[i].clone();
+                        prev_params.push((
+                            cp_meta.name.clone(),
+                            pv,
+                            cp_meta.is_float,
+                            cp_meta.is_array,
+                        ));
+                    }
+                }
             }
             let symbol = format!("{}__new", meta.symbol);
             let (mut env, mut scope) = (BTreeMap::new(), BTreeSet::new());
@@ -8181,7 +8261,16 @@ impl LowerCtx {
                         }
                     }
                     let made = if meta.auxiliary.is_empty() {
-                        self.make_instance(&csym, nb, args.into_iter().map(|a| a.expr).collect())
+                        let meta_cloned = meta.clone();
+                        let (prelude, call_args) = self.fill_ctor_defaults(
+                            &meta_cloned,
+                            args.into_iter().map(|a| a.expr).collect(),
+                        );
+                        let inst = self.make_instance(&csym, nb, call_args);
+                        prelude
+                            .into_iter()
+                            .rev()
+                            .fold(inst, |acc, (v, e)| let_in(v, e, acc))
                     } else {
                         self.call_constructor(&meta.clone(), meta.auxiliary.len(), args, nb)?
                     };
@@ -9015,6 +9104,12 @@ impl LowerCtx {
         ) {
             return self.array_copy(node, args);
         }
+        if matches!(
+            joined.as_str(),
+            "Pattern.compile" | "java.util.regex.Pattern.compile"
+        ) {
+            return self.compile_pattern(node, &args);
+        }
         let cands = self.expand_stdlib_candidates(parts);
         if cands.len() == 1 {
             if let Some(te) = self.lower_builtin_call(&joined, args) {
@@ -9022,7 +9117,14 @@ impl LowerCtx {
             }
         } else {
             for cand in &cands {
-                if let Some(te) = self.lower_builtin_call(&cand.join("."), args.clone()) {
+                let dj = cand.join(".");
+                if matches!(
+                    dj.as_str(),
+                    "Pattern.compile" | "java.util.regex.Pattern.compile"
+                ) {
+                    return self.compile_pattern(node, &args);
+                }
+                if let Some(te) = self.lower_builtin_call(&dj, args.clone()) {
                     return Ok(te);
                 }
             }
@@ -9708,9 +9810,37 @@ impl LowerCtx {
                 _ => {}
             }
         }
-        if args.is_empty() && matches!(method, exceptions::GET_MESSAGE | "toString" | "toUpperCase")
+        if args.is_empty()
+            && matches!(
+                method,
+                exceptions::GET_MESSAGE | "toString" | "toUpperCase" | "toLowerCase"
+            )
         {
             return self.lower_property(recv, method, node);
+        }
+        if matches!(
+            recv.ty.head_con().or_else(|| recv.full.head_con()),
+            Some("Pattern" | "java.util.regex.Pattern")
+        ) && method == "matcher"
+            && args.len() == 1
+        {
+            return Ok(self.pattern_matcher(recv, args[0].clone()));
+        }
+        if matches!(
+            recv.ty.head_con().or_else(|| recv.full.head_con()),
+            Some("Matcher" | "java.util.regex.Matcher")
+        ) {
+            match (method, args.as_slice()) {
+                ("replaceAll", [repl]) => {
+                    return Ok(self.matcher_replace_all(recv, repl.clone()));
+                }
+                ("find", []) => return Ok(self.matcher_find(recv)),
+                ("matches", []) => return Ok(self.matcher_matches(recv)),
+                _ => {}
+            }
+        }
+        if method == "matches" && recv.is_text() && args.len() == 1 {
+            return self.string_matches(node, recv, &args);
         }
         if method == "equals"
             && let [arg] = &args[..]
@@ -10125,10 +10255,60 @@ impl LowerCtx {
                 _ => out,
             });
         }
+        if prop == "toUpper" && recv.ty.head_con() == Some("Char") {
+            let cv = self.fresh.fresh("_ch");
+            let is_lower = if_else(
+                prim(PrimOp::Ge, vec![var(&cv), int(b'a' as i64)]),
+                prim(PrimOp::Le, vec![var(&cv), int(b'z' as i64)]),
+                bool_lit(false), // default: non-lowercase char is unchanged
+            );
+            let expr = let_in(
+                &cv,
+                recv.expr,
+                if_else(
+                    is_lower,
+                    prim(PrimOp::Sub, vec![var(&cv), int(32)]),
+                    var(&cv),
+                ),
+            );
+            return Ok(TypedExpr::scalar(expr).with_ty(Ty::Con("Char".to_owned())));
+        }
+        if prop == "toLower" && recv.ty.head_con() == Some("Char") {
+            let cv = self.fresh.fresh("_ch");
+            let is_upper = if_else(
+                prim(PrimOp::Ge, vec![var(&cv), int(b'A' as i64)]),
+                prim(PrimOp::Le, vec![var(&cv), int(b'Z' as i64)]),
+                bool_lit(false), // default: non-uppercase char is unchanged
+            );
+            let expr = let_in(
+                &cv,
+                recv.expr,
+                if_else(
+                    is_upper,
+                    prim(PrimOp::Add, vec![var(&cv), int(32)]),
+                    var(&cv),
+                ),
+            );
+            return Ok(TypedExpr::scalar(expr).with_ty(Ty::Con("Char".to_owned())));
+        }
+        if prop == "isDigit" && recv.ty.head_con() == Some("Char") {
+            let cv = self.fresh.fresh("_ch");
+            let is_dig = if_else(
+                prim(PrimOp::Ge, vec![var(&cv), int(b'0' as i64)]),
+                prim(PrimOp::Le, vec![var(&cv), int(b'9' as i64)]),
+                bool_lit(false), // default: non-digit char is false
+            );
+            return Ok(TypedExpr::boolean(let_in(&cv, recv.expr, is_dig)));
+        }
         if prop == "toUpperCase" && recv.is_text() {
             let module = ModulePath::from_dotted("scala.runtime.StringOrder");
             let upper = app(qualified_symbol(&module, "toUpperCase"), vec![recv.expr]);
             return Ok(TypedExpr::text(upper));
+        }
+        if prop == "toLowerCase" && recv.is_text() {
+            let module = ModulePath::from_dotted("scala.runtime.StringOrder");
+            let lower = app(qualified_symbol(&module, "toLowerCase"), vec![recv.expr]);
+            return Ok(TypedExpr::text(lower));
         }
         if library.is_some() {
             return match self.try_lower_extension_call(&recv, prop, &[]) {
@@ -10716,6 +10896,34 @@ impl LowerCtx {
         self.lower_clauses(sv, &clauses, kind, env, scope)
     }
 
+    fn fill_ctor_defaults(
+        &mut self,
+        meta: &ScalaClassMeta,
+        args: Vec<FrontendExpr>,
+    ) -> (Vec<(String, FrontendExpr)>, Vec<FrontendExpr>) {
+        if args.len() >= meta.ctor_params.len()
+            || !meta.ctor_params[args.len()..].iter().all(|p| p.has_default)
+        {
+            return (Vec::new(), args);
+        }
+        let mut prelude = Vec::with_capacity(meta.ctor_params.len());
+        let mut vars = Vec::with_capacity(meta.ctor_params.len());
+        for a in args {
+            let v = self.fresh.fresh("_carg");
+            vars.push(v.clone());
+            prelude.push((v, a));
+        }
+        for i in vars.len()..meta.ctor_params.len() {
+            let dsym = format!("{}__default_{}", meta.symbol, i + 1);
+            let call = app(dsym, vars.iter().map(var).collect());
+            let v = self.fresh.fresh("_cdef");
+            vars.push(v.clone());
+            prelude.push((v, call));
+        }
+        let out_args = vars.into_iter().map(var).collect();
+        (prelude, out_args)
+    }
+
     fn lower_clauses(
         &mut self,
         sv: &str,
@@ -10734,6 +10942,81 @@ impl LowerCtx {
             },
             ..TypedExpr::scalar(var(sv))
         };
+        if kind != Clauses::Exceptions {
+            for (idx, cl) in clauses.iter().enumerate() {
+                if let Some((call_expr, inner_pat)) = self.value_extractor(cl, &scrutinee)? {
+                    let rest = if idx + 1 < clauses.len() {
+                        self.lower_clauses(sv, &clauses[idx + 1..], kind, env, scope)?
+                    } else {
+                        let Clauses::Values(is_written_tuple) = kind else {
+                            unreachable!()
+                        };
+                        let matched = Matched {
+                            var: sv,
+                            ty: self.matched_type(first),
+                            is_written_tuple,
+                            at: first,
+                        };
+                        self.match_error(&matched, scope)
+                    };
+                    let fail_v = self.fresh.fresh("_ufail");
+                    let fail_call = call_closure(var(&fail_v), vec![unit()]); // default: ADR 0316 zero-arg closure takes unit
+                    let fail_clo = self.lift_closure(Vec::new(), rest, scope);
+                    let arm = self.build_case_arm_with_pat(cl, inner_pat, env)?;
+                    let uv = self.fresh.fresh("_uval");
+                    let mut inner_scope = scope.clone();
+                    inner_scope.insert(uv.clone());
+                    inner_scope.insert(fail_v.clone());
+                    let empty_pat_env = BTreeMap::new();
+                    let inner_body = compile_pat_arms_or(
+                        &uv,
+                        vec![arm],
+                        fail_call.clone(),
+                        &empty_pat_env,
+                        &inner_scope,
+                        &mut self.fresh,
+                    );
+                    self.drain_arms()?;
+                    let ext_expr = case_expr(
+                        call_expr,
+                        vec![
+                            FrontendAlt {
+                                tag: TAG_SOME,
+                                ctor_name: "Some".to_owned(),
+                                bindings: vec![uv],
+                                body: inner_body,
+                            },
+                            FrontendAlt {
+                                tag: TAG_NONE,
+                                ctor_name: "None".to_owned(),
+                                bindings: Vec::new(),
+                                body: fail_call,
+                            },
+                        ],
+                        None,
+                    );
+                    let ext_with_fail = let_in(fail_v, fail_clo, ext_expr);
+                    if idx == 0 {
+                        return Ok(ext_with_fail);
+                    }
+                    let mut prefix_arms = Vec::with_capacity(idx);
+                    for pcl in &clauses[..idx] {
+                        let bex = self.boolean_extractor(pcl, &scrutinee)?;
+                        prefix_arms.push(self.build_case_arm(pcl, false, env, bex)?);
+                    }
+                    let e = compile_pat_arms_or(
+                        sv,
+                        prefix_arms,
+                        ext_with_fail,
+                        &empty_pat_env,
+                        scope,
+                        &mut self.fresh,
+                    );
+                    self.drain_arms()?;
+                    return Ok(e);
+                }
+            }
+        }
         let mut arms = Vec::with_capacity(clauses.len());
         for cl in clauses {
             let extractor = if kind == Clauses::Exceptions {
@@ -10760,6 +11043,196 @@ impl LowerCtx {
         let e = compile_pat_arms_or(sv, arms, fail, &empty_pat_env, scope, &mut self.fresh);
         self.drain_arms()?;
         Ok(e)
+    }
+
+    fn value_extractor(
+        &mut self,
+        clause: &CstNode,
+        scrutinee: &TypedExpr,
+    ) -> Result<Option<(FrontendExpr, Pat)>, String> {
+        let Some(ip) = clause.child_rule("Pattern").and_then(|p| {
+            let alternatives = p.child_rules("Pattern1");
+            let [alternative] = alternatives.as_slice() else {
+                return None;
+            };
+            let p2 = alternative.child_rule("Pattern2")?;
+            if p2.has_token("@") {
+                return None;
+            }
+            p2.child_rule("InfixPattern")
+        }) else {
+            return Ok(None);
+        };
+        let patterns = ip.child_rules("SimplePattern");
+        let [simple] = patterns.as_slice() else {
+            return Ok(None);
+        };
+        let Some(arguments) = simple.child_rule("ArgumentPatterns") else {
+            return Ok(None);
+        };
+        let Some(ps) = arguments.child_rule("Patterns") else {
+            return Ok(None);
+        };
+        let Some(reference) = simple.child_rule("SimplePattern1") else {
+            return Ok(None);
+        };
+        let Some(id) = reference
+            .child_rule("SimpleRef")
+            .and_then(|r| r.child_rule("Id"))
+        else {
+            return Ok(None);
+        };
+        let mut parts = vec![node_id_text(id)];
+        parts.extend(reference.child_rules("Id").into_iter().map(node_id_text));
+        if parts.len() == 1 && parts[0] == "Some" {
+            return Ok(None);
+        }
+        if self.resolve_ctor(&parts, reference)?.is_some() {
+            return Ok(None);
+        }
+        let mut unapply_parts = parts;
+        unapply_parts.push("unapply".to_owned());
+        let Some((first, used)) = self.resolve_qualified(&unapply_parts, any_kind) else {
+            return Ok(None);
+        };
+        if used != unapply_parts.len() {
+            return Ok(None);
+        }
+        let args = [scrutinee.clone()];
+        let selected = self.select_module_overload(&first, &args, reference)?;
+        let selected = selected.as_ref().unwrap_or(&first);
+        let is_option_ret = self.def_sigs.get(&selected.symbol).is_some_and(|sig| {
+            sig.explicit_params.len() == 1
+                && matches!(
+                    sig.return_ty.head_con(),
+                    Some("Some" | "scala.Some" | "Option" | "scala.Option")
+                )
+        });
+        if !is_option_ret {
+            return Ok(None);
+        }
+        let arg_pats: Vec<Pat> = ps
+            .child_rules("PatternItem")
+            .into_iter()
+            .map(|pi| self.lower_pattern_item(pi))
+            .collect::<Result<Vec<_>, _>>()?;
+        let inner_pat = match arg_pats.len() {
+            0 => Pat::Wild, // default: empty pattern list discards extracted value
+            1 => arg_pats.into_iter().next().unwrap(),
+            n => {
+                let (tag, cname) = match n {
+                    2 => (TAG_TUPLE2, "_Tuple2"),
+                    3 => (TAG_TUPLE3, "_Tuple3"),
+                    4 => (TAG_TUPLE4, "_Tuple4"),
+                    k => {
+                        let nm = format!("_Tuple{k}");
+                        let t = self.ctors.get_or_register(&nm, k);
+                        let call = self.apply_resolved_checked(
+                            selected,
+                            args.to_vec(),
+                            false,
+                            Some(reference),
+                        )?;
+                        return Ok(Some((
+                            call.expr,
+                            Pat::Con {
+                                ctor: nm,
+                                tag: t,
+                                args: arg_pats,
+                            },
+                        )));
+                    }
+                };
+                Pat::Con {
+                    ctor: cname.to_owned(),
+                    tag,
+                    args: arg_pats,
+                }
+            }
+        };
+        let call = self.apply_resolved_checked(selected, args.to_vec(), false, Some(reference))?;
+        Ok(Some((call.expr, inner_pat)))
+    }
+
+    fn build_case_arm_with_pat(
+        &mut self,
+        cl: &CstNode,
+        pat: Pat,
+        env: &BTreeMap<String, Binding>,
+    ) -> Result<PatArm<'static>, String> {
+        let mut classes = Vec::new();
+        if let Some(pn) = cl.child_rule("Pattern") {
+            self.typed_pattern_vars(pn, &mut classes);
+        }
+        let clause = cl.clone();
+        let cb_cloned = cl.child_rule("CaseBody").cloned();
+        let body_cloned = cl.child_rule("Body").cloned();
+        let outer_env = env.clone();
+        let tmpl = self.snapshot();
+        let guard_node = cl
+            .child_rule("Guard")
+            .and_then(|g| g.child_rule("PostfixExpr"))
+            .cloned();
+        let guard_cb = guard_node.map(|gn| {
+            let oe = outer_env.clone();
+            let classes = classes.clone();
+            let tmpl2 = tmpl.snapshot();
+            Box::new(
+                move |p_env: &BTreeMap<String, String>,
+                      p_scope: &BTreeSet<String>,
+                      fr: &mut Fresh| {
+                    let mut sub = LowerCtx {
+                        fresh: fr.clone(),
+                        ..tmpl2
+                    };
+                    let env2 = with_pattern_vars(oe, p_env);
+                    sub.note_pattern_classes(&classes, p_env);
+                    let res = sub.lower_postfix_expr(&gn, &env2, p_scope).map(|t| t.expr);
+                    sub.finish_arm(fr, res, bool_lit(false)) // default: after an error
+                },
+            )
+                as Box<
+                    dyn FnOnce(
+                        &BTreeMap<String, String>,
+                        &BTreeSet<String>,
+                        &mut Fresh,
+                    ) -> FrontendExpr,
+                >
+        });
+        Ok((
+            pat,
+            guard_cb,
+            Box::new(move |p_env, p_scope, fr| {
+                let mut sub = LowerCtx {
+                    fresh: fr.clone(),
+                    ..tmpl
+                };
+                let env2 = with_pattern_vars(outer_env, p_env);
+                sub.note_pattern_classes(&classes, p_env);
+                let res = if let Some(ref cb) = cb_cloned {
+                    let mut all_stats = Vec::new();
+                    if let Some(ib) = cb.child_rule("IndentBlock")
+                        && let Some(blk) = ib.child_rule("Block")
+                    {
+                        collect_list_nodes(blk, "BlockStat", "BlockMore", "Block", &mut all_stats);
+                    }
+                    if let Some(blk) = cb.child_rule("Block") {
+                        collect_list_nodes(blk, "BlockStat", "BlockMore", "Block", &mut all_stats);
+                    }
+                    if all_stats.is_empty() {
+                        Ok(TypedExpr::scalar(unit())) // default: `case p =>`
+                    } else {
+                        sub.lower_block_stats(&all_stats, &env2, p_scope)
+                    }
+                    .map(|t| sub.changed_at(cb, t).expr)
+                } else if let Some(ref bn) = body_cloned {
+                    sub.lower_body(bn, &env2, p_scope).map(|t| t.expr)
+                } else {
+                    sub.reject_expr(&clause).map(|t| t.expr)
+                };
+                sub.finish_arm(fr, res, unit()) // default: after an error
+            }),
+        ))
     }
 
     fn boolean_extractor(

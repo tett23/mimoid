@@ -25,8 +25,22 @@ package scala.runtime {
       } else upperFrom(s, start, i + 1, acc)
     }
 
+  private def lowerFrom(s: String, start: Int, i: Int, acc: String): String =
+    if i == s.length then
+      if start == 0 then s
+      else if start < i then acc + s.substring(start, i)
+      else acc
+    else {
+      val b = s.charAt(i).toInt
+      if b >= 65 && b <= 90 then {
+        val prefix = if start < i then acc + s.substring(start, i) else acc
+        lowerFrom(s, i + 1, i + 1, prefix + (b + 32).toChar.toString)
+      } else lowerFrom(s, start, i + 1, acc)
+    }
+
   object StringOrder {
     def compare(a: String, b: String): Int = compareFrom(a, b, 0)
     def toUpperCase(s: String): String = upperFrom(s, 0, 0, "")
+    def toLowerCase(s: String): String = lowerFrom(s, 0, 0, "")
   }
 }

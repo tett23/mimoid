@@ -485,7 +485,7 @@ impl Infer {
             let mut class = Class::new(kind, params, self.parents(node));
             let own = class.own_type(&symbol);
             class.ctor = constructor(&class.params, &lists, own.clone());
-            class.ctor.has_default = constr.is_some_and(has_default);
+            class.ctor.has_default = kind != ClassKind::Class && constr.is_some_and(has_default);
             if class.ctor.has_by_name() {
                 self.decls.by_name.insert(name.clone());
             }
