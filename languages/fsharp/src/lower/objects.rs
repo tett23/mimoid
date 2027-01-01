@@ -335,6 +335,18 @@ impl LowerCtx {
             };
             return self.new_exception(node, name, args);
         }
+        if !self.is_stdlib_unit && self.is_regex_path(&path) && self.resolve_name(&path).is_none() {
+            let args = match node.child_rule("Atomic") {
+                Some(arg) if !arg.child_rules("PostFix").is_empty() => {
+                    return Err(unsupported_expression(node));
+                }
+                Some(arg) if arg.collect_text().trim() != "()" => {
+                    vec![self.lower_atomic(arg, env, scope)?]
+                }
+                _ => Vec::new(),
+            };
+            return self.new_regex(node, args);
+        }
         if !self.is_stdlib_unit && is_string_builder(&path) && self.resolve_name(&path).is_none() {
             let args = match node.child_rule("Atomic") {
                 Some(arg) if !arg.child_rules("PostFix").is_empty() => {

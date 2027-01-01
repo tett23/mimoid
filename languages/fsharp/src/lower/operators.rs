@@ -171,7 +171,7 @@ impl LowerCtx {
             },
         };
         let rest = args.split_off(arity.min(args.len()));
-        let e = self.lower_fsharp_call(node, &path, args, env, scope)?;
+        let e = self.lower_fsharp_call(node, &path, args, None, env, scope)?;
         if rest.is_empty() {
             return Ok(e);
         }

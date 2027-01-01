@@ -6,11 +6,11 @@ use super::syntax::{
 };
 use super::{
     ARRAY, BIGINT, BOOL, CHAR, EXN, Expected, FLOAT, FLOAT32, INT, Infer, Kind, LAZY, LIST, OBJ,
-    OPTION, REF, REF_TYPE, SEQ, STRING, STRING_BUILDER, STRING_COMPARISON, Scheme, UNIT,
-    VALUE_OPTION, argument_of, changes_to_sequence, char_change_case, char_predicate,
-    double_predicate, is_boolean_try_parse, is_integer, is_lazy_create, is_string_builder,
-    is_string_concat, is_string_equals, is_string_join, is_unchecked_defaultof, of, tuple,
-    tuple_items,
+    OPTION, REF, REF_TYPE, REGEX, REGEX_MATCH, SEQ, STRING, STRING_BUILDER, STRING_COMPARISON,
+    Scheme, UNIT, VALUE_OPTION, argument_of, changes_to_sequence, char_change_case, char_predicate,
+    double_predicate, is_integer, is_lazy_create, is_string_builder, is_string_concat,
+    is_string_equals, is_string_join, is_unchecked_defaultof, numeric_bound_value, of,
+    try_parse_target, tuple, tuple_items,
 };
 use crate::lower::{
     atomic_base_ident, atomic_simple_path, class_path, dot_target_name, exception_type,
@@ -1276,6 +1276,12 @@ impl Infer<'_> {
                     self.expr(arg, Expected::Nothing);
                     return Ty::con(STRING_BUILDER);
                 }
+                if let Some(path) = class_path(new)
+                    && self.is_regex_path(&path)
+                {
+                    self.expr(arg, Expected::Nothing);
+                    return Ty::con(REGEX);
+                }
                 self.expr(arg, Expected::Nothing);
                 return ty;
             };
@@ -1483,6 +1489,19 @@ impl Infer<'_> {
             self.table.record(place, t.clone());
             return (t, &postfixes[after..]);
         }
+        if let Some(end) = (1..=path.len()).find(|&end| self.is_regex_path(&path[..end]))
+            && self.path_type(&path[..end]).is_none()
+            && !self.locals.iter().rev().any(|(n, _)| n == &path[0])
+        {
+            let after = taken[end - 1];
+            let t = Ty::arrow(self.s.fresh(), Ty::con(REGEX));
+            let place = match after {
+                0 => place_of(n),
+                _ => (place_of(n).0, place_of(names[after - 1]).1),
+            };
+            self.table.record(place, t.clone());
+            return (t, &postfixes[after..]);
+        }
         if let Some(end) = (1..=path.len()).find(|&end| is_string_builder(&path[..end]))
             && self.path_type(&path[..end]).is_none()
         {
@@ -1558,11 +1577,22 @@ impl Infer<'_> {
             self.table.record(place, t.clone());
             return (t, &postfixes[after..]);
         }
-        if let Some(end) = (1..=path.len()).find(|&end| is_boolean_try_parse(&path[..end]))
+        if let Some(end) = (1..=path.len()).find(|&end| numeric_bound_value(&path[..end]).is_some())
             && self.path_type(&path[..end]).is_none()
+            && let Some((ty, _)) = numeric_bound_value(&path[..end])
         {
             let after = taken[end - 1];
-            let t = Ty::arrow(Ty::con(STRING), tuple(vec![Ty::con(BOOL), Ty::con(BOOL)]));
+            let t = Ty::con(ty);
+            let place = (place_of(n).0, place_of(names[after - 1]).1);
+            self.table.record(place, t.clone());
+            return (t, &postfixes[after..]);
+        }
+        if let Some(end) = (1..=path.len()).find(|&end| try_parse_target(&path[..end]).is_some())
+            && self.path_type(&path[..end]).is_none()
+            && let Some(target) = try_parse_target(&path[..end])
+        {
+            let after = taken[end - 1];
+            let t = Ty::arrow(Ty::con(STRING), tuple(vec![Ty::con(BOOL), Ty::con(target)]));
             let place = (place_of(n).0, place_of(names[after - 1]).1);
             self.table.record(place, t.clone());
             return (t, &postfixes[after..]);
@@ -1757,6 +1787,17 @@ impl Infer<'_> {
             ("Append" | "AppendLine", ..) if t == Ty::con(STRING_BUILDER) => {
                 Ty::arrow(self.s.fresh(), Ty::con(STRING_BUILDER))
             }
+            ("IsMatch", ..) if t == Ty::con(REGEX) => Ty::arrow(Ty::con(STRING), Ty::con(BOOL)),
+            ("Match", ..) if t == Ty::con(REGEX) => {
+                Ty::arrow(Ty::con(STRING), Ty::con(REGEX_MATCH))
+            }
+            ("Replace", ..) if t == Ty::con(REGEX) => Ty::arrow(
+                tuple(vec![Ty::con(STRING), Ty::con(STRING)]),
+                Ty::con(STRING),
+            ),
+            ("Success", ..) if t == Ty::con(REGEX_MATCH) => Ty::con(BOOL),
+            ("Index" | "Length", ..) if t == Ty::con(REGEX_MATCH) => Ty::con(INT),
+            ("Value", ..) if t == Ty::con(REGEX_MATCH) => Ty::con(STRING),
             ("Head", Some(item), _) => item.clone(),
             ("Tail", Some(_), _) => t.clone(),
             ("IsEmpty", Some(_), _) | ("IsSome" | "IsNone", _, Some(_)) => Ty::con(BOOL),
@@ -1869,6 +1910,51 @@ impl Infer<'_> {
                 Some(t) => t,
                 None => self.undetermined(n, format!("the name `{name}`")),
             };
+        }
+        if n.child_rule("ConstraintTypars").is_some() {
+            let member = n
+                .child_rule("IdentOrOp")
+                .map(|m| m.collect_text().trim().to_owned())
+                .unwrap_or_default();
+            let is_static = n
+                .children
+                .iter()
+                .take_while(|c| c.kind != "IdentOrOp")
+                .any(|c| {
+                    c.collect_text()
+                        .split_whitespace()
+                        .any(|w| w.trim_start_matches('(') == "static")
+                });
+            if is_static
+                && member == "TryParse"
+                && let Some(arg_expr) = n.child_rule("TypedExpr")
+                && let Some((str_node, out_node)) = super::syntax::unwrap_srtp_tuple_pair(arg_expr)
+            {
+                self.want(str_node, &Ty::con(STRING));
+                let out_ty = if let Some(ct) = n.child_rule("ConstraintTypars")
+                    && let Some(tp) = ct.child_rule("Typar")
+                {
+                    self.type_variable(tp.collect_text().trim())
+                } else {
+                    self.s.fresh()
+                };
+                if let Some(name) = out_node
+                    .collect_text()
+                    .trim()
+                    .strip_prefix('&')
+                    .map(str::trim)
+                    && let Some(scheme) = self.local(name).cloned()
+                {
+                    let var_ty = scheme.instantiate(&mut self.s);
+                    self.same(out_node, &var_ty, &out_ty);
+                } else {
+                    self.expr(out_node, Expected::Nothing);
+                }
+                self.table.record(place_of(out_node), out_ty.clone());
+                self.table.record(place_of(n), out_ty);
+                return Ty::con(BOOL);
+            }
+            return self.s.fresh();
         }
         if is_unit_form(n) {
             return Ty::con(UNIT);
