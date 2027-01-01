@@ -165,6 +165,11 @@ theorem CallStops.enter (hf : P.find f = some fn) (hp : bindAll fn.params vs [] 
     (h : Stops P ρ .nil fn.body Q) : CallStops P f vs Q :=
   let ⟨w, hb, q⟩ := h; ⟨w, .mk hf hp hb, q⟩
 
+/-- `CallStops.enter` for a function of `Q`, in any program that has the functions of `Q`. -/
+theorem CallStops.enterOf (h : P.Has Q) (hf : Q.find f = some fn)
+    (hp : bindAll fn.params vs [] = some ρ) (hs : Stops P ρ .nil fn.body R) : CallStops P f vs R :=
+  CallStops.enter (h _ _ hf) hp hs
+
 theorem ForceStops.done (h : v.delayed = false) (q : Q v) : ForceStops P v Q := ⟨v, .done h, q⟩
 theorem ForceStops.of (h : Forces P v w) (q : Q w) : ForceStops P v Q := ⟨w, h, q⟩
 theorem ForceStops.thunk (h : Stops P ρ .nil e fun v => ForceStops P v Q) :
@@ -541,13 +546,21 @@ about values, and it stops at a call of a function, where the goal is `CallStops
 condition that it does not know, which it splits. -/
 macro "mcore" : tactic => `(tactic| repeat' mcore_step)
 
-/-- Goes into the function of a goal `CallStops`, and then does what `mcore` does. -/
-macro "mcore_call" : tactic => `(tactic| (refine CallStops.enter rfl rfl ?_; mcore))
+/-- Goes into the function of a goal `CallStops`, and then does what `mcore` does. The program is
+a known one, or a hypothesis `P.Has Q` says that it has the functions of a known one. -/
+macro "mcore_call" : tactic => `(tactic| (
+  first
+  | refine CallStops.enter rfl rfl ?_
+  | (apply CallStops.enterOf; assumption; exact rfl; exact rfl)
+  mcore))
 
 /-- One step of `mcore_run`. Put the lemmas about the functions that it must not enter before it:
 `repeat' first | (my lemma) | mcore_run_step`. -/
 macro "mcore_run_step" : tactic => `(tactic| first
-  | (guard_target =~ CallStops _ _ _ _; refine CallStops.enter rfl rfl ?_)
+  | (guard_target =~ CallStops _ _ _ _
+     first
+     | refine CallStops.enter rfl rfl ?_
+     | (apply CallStops.enterOf; assumption; exact rfl; exact rfl))
   | mcore_step)
 
 /-- Does what `mcore` does, and goes into every function. It does not end for a function that

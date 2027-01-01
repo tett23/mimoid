@@ -6,6 +6,11 @@ Read `pre` with care: a proposition whose `pre` no argument meets holds for ever
 -/
 namespace Mimoid
 
+/-- `P` has every function of `Q`, with the same number. `mimoid-proof` asks for each proposition
+for all programs that have the functions of `Prog.program`, so that a proof does not depend on
+which other functions there are. -/
+def Program.Has (P Q : Program) : Prop := ∀ k fn, Q.find k = some fn → P.find k = some fn
+
 /-- For all arguments that meet `pre args x`, `f` stops with a value that meets `post x`. -/
 def Computes (P : Program) (f : FnName) (pre : List Val → ι → Prop) (post : ι → Val → Prop) :
     Prop :=

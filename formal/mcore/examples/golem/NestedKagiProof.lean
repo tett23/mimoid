@@ -4,18 +4,22 @@ import NestedKagiSpec
 namespace NestedKagiProof
 open Mimoid NestedKagiSpec Prog
 
+-- `P` is a whole program. `program` is the part of it that `shortKagi` reaches.
+variable {P : Program}
+
 /-! ## `mapAccumL`, which goes through the applicative functor of a state -/
 
 /-- `traverse` for the actions on a state. -/
-theorem traverse_ok {σ α β : Type} {S : Val → σ → Prop} {A : Val → α → Prop} {B : Val → β → Prop}
-    [Lazy program S] [Lazy program A] [Lazy program B] {d f u : Val} {g : σ → α → σ × β}
+theorem traverse_ok (hP : P.Has program) {σ α β : Type} {S : Val → σ → Prop}
+    {A : Val → α → Prop} {B : Val → β → Prop} [Lazy P S] [Lazy P A] [Lazy P B] {d f u : Val}
+    {g : σ → α → σ × β}
     {xs : List α}
-    (hd : IsConst program Data__List__inst_Prelude__Applicative_Data__List__StateL_a__1inner d)
+    (hd : IsConst P Data__List__inst_Prelude__Applicative_Data__List__StateL_a__1inner d)
     (hf : ∀ h x, A h x →
-      ApplyStops program f [h] (IsAction program 105 S B · fun s => g s x))
-    (hx : IsList program A u xs) :
-    CallStops program Prelude__inst_Prelude__Traversable_ListList__traverse__1inner [d, f, u]
-      (IsAction program 105 S (IsList program B) · fun s => mapAccumL g s xs) := by
+      ApplyStops P f [h] (IsAction P 105 S B · fun s => g s x))
+    (hx : IsList P A u xs) :
+    CallStops P Prelude__inst_Prelude__Traversable_ListList__traverse__1inner [d, f, u]
+      (IsAction P 105 S (IsList P B) · fun s => mapAccumL g s xs) := by
   induction hx with
   | nil h =>
     mcore_call
@@ -37,14 +41,15 @@ theorem traverse_ok {σ α β : Type} {S : Val → σ → Prop} {A : Val → α 
       | intro _ _ _ _ _ _
       | mcore_run_step
 
-theorem mapAccumL_ok : IsMapAccumL program Data__List__mapAccumL__1inner
+theorem mapAccumL_ok (hP : P.Has program) :
+    IsMapAccumL P Data__List__mapAccumL__1inner
     Prelude__inst_Prelude__Traversable_ListList__1inner 105 := by
   intro σ α β S A B _ _ _ d f v u g s xs hd hf hs hx
   mcore_call
   mcore_call
   refine hd _ ?_
   repeat' first
-    | refine CallStops.mono (traverse_ok (S := S) (B := B) (g := g) .thunk ?_ hx) fun _ _ => ?_
+    | refine CallStops.mono (traverse_ok hP (S := S) (B := B) (g := g) .thunk ?_ hx) fun _ _ => ?_
     | exact hf _ _ _ _ (by assumption) (by assumption)
     | apply IsAction.run (by assumption)
     | intro _
@@ -67,35 +72,36 @@ theorem compare_ne {c d : Char} (n : Int) (h : ¬ c = d)
 
 -- The step has many cases, and each of them runs through many calls.
 set_option maxHeartbeats 1000000 in
-theorem shortKagi_ok : ShortKagi program Golem__Layout__NestedKagi__shortKagi := by
+theorem shortKagi_ok (P : Program) (hP : P.Has program) :
+    ShortKagi P Golem__Layout__NestedKagi__shortKagi := by
   rintro _ cs ⟨v, rfl, hx⟩
   mcore_call
   refine hx.force.mono fun w hw => ?_
   mcore
   repeat' first
-    | refine CallStops.mono 
-        (mapAccumL_ok (S := IsList program (IsChar program)) (B := IsBool program) (g := step)
+    | refine CallStops.mono
+        (mapAccumL_ok hP (S := IsList P (IsChar P)) (B := IsBool P) (g := step)
           (s := []) .thunk ?_ .con_nil hw) fun _ _ => ?_
     | mcore_run_step
   · intro u stack h c hs hc
     have hs' := hs
     by_cases h1 : c = '「'
     · subst h1
-      have hc' : Forces program h (.raw 0x300C) := hc
+      have hc' : Forces P h (.raw 0x300C) := hc
       cases hs <;> mcore_run
     by_cases h2 : c = '『'
     · subst h2
-      have hc' : Forces program h (.raw 0x300E) := hc
+      have hc' : Forces P h (.raw 0x300E) := hc
       cases hs <;> mcore_run
     by_cases h3 : c = '」'
     · subst h3
-      have hc' : Forces program h (.raw 0x300D) := hc
+      have hc' : Forces P h (.raw 0x300D) := hc
       cases hs with
       | nil hs => mcore_run
       | @cons _ _ _ top rest hs ht hr =>
         by_cases h : top = '「'
         · subst h
-          have ht' : Forces program _ (.raw 0x300C) := ht
+          have ht' : Forces P _ (.raw 0x300C) := ht
           have hr' := hr
           cases hr <;> mcore_run
         · have k := compare_ne 0x300C h
@@ -103,13 +109,13 @@ theorem shortKagi_ok : ShortKagi program Golem__Layout__NestedKagi__shortKagi :=
           mcore_run
     by_cases h4 : c = '』'
     · subst h4
-      have hc' : Forces program h (.raw 0x300F) := hc
+      have hc' : Forces P h (.raw 0x300F) := hc
       cases hs with
       | nil hs => mcore_run
       | @cons _ _ _ top rest hs ht hr =>
         by_cases h : top = '『'
         · subst h
-          have ht' : Forces program _ (.raw 0x300E) := ht
+          have ht' : Forces P _ (.raw 0x300E) := ht
           have hr' := hr
           cases hr <;> mcore_run
         · have k := compare_ne 0x300E h
@@ -151,7 +157,8 @@ theorem shortFrom_only_kagi (stack cs) : (shortFrom stack cs).length = cs.length
     · exact short_is_kagi stack c
     · exact (ih _).2 p hp
 
-theorem onlyKagi_ok : OnlyKagi program Golem__Layout__NestedKagi__shortKagi := fun args cs h =>
-  CallStops.mono (shortKagi_ok args cs h) fun _ hr => ⟨_, hr, shortFrom_only_kagi [] cs⟩
+theorem onlyKagi_ok (P : Program) (hP : P.Has program) :
+    OnlyKagi P Golem__Layout__NestedKagi__shortKagi := fun args cs h =>
+  CallStops.mono (shortKagi_ok P hP args cs h) fun _ hr => ⟨_, hr, shortFrom_only_kagi [] cs⟩
 
 end NestedKagiProof
