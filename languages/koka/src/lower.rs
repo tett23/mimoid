@@ -1229,11 +1229,11 @@ impl LowerCtx {
                 let_in(
                     &seq,
                     rt_putstr(prim(PrimOp::Append, vec![var(&result), str_lit("\n")])),
-                    int(0),
+                    int(0), // checked: process exit status 0 after main prints result
                 ),
             )
         } else {
-            let_in(&seq, call, int(0))
+            let_in(&seq, call, int(0)) // checked: process exit status 0 after main completes
         };
         entry.body = try_catch(success, &x, case_expr(var(&x), vec![report], None));
         entry
