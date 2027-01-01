@@ -12,9 +12,16 @@ use mimoid_lang_common::peghs::CstNode;
 
 const NEGATIVE: char = '\u{1}';
 const HASH: char = '\u{2}';
+const IMPLICIT: char = '\u{3}';
 
 /// Marks the literals of `src`, a file with `MagicHash`.
-pub fn mark(src: &str) -> String {
+#[cfg(test)]
+fn mark(src: &str) -> String {
+    mark_tokens(src, true, false)
+}
+
+/// Marks extension-dependent lexical items without changing source offsets.
+pub(crate) fn mark_tokens(src: &str, magic_hash: bool, implicit_params: bool) -> String {
     let bytes = src.as_bytes();
     let mut out = String::with_capacity(src.len());
     let mut i = 0;
@@ -47,13 +54,23 @@ pub fn mark(src: &str) -> String {
             after_term = true;
         } else if is_op_char(bytes[i]) {
             end = i + bytes[i..].iter().take_while(|b| is_op_char(**b)).count();
+            if implicit_params
+                && &src[i..end] == "?"
+                && bytes
+                    .get(end)
+                    .is_some_and(|b| b.is_ascii_lowercase() || *b == b'_')
+            {
+                out.push(IMPLICIT);
+                i = end;
+                continue;
+            }
             let number = scan_number(&src[end..]);
             let is_literal = if number.is_fraction {
                 number.hashes > 0
             } else {
                 number.hashes == 1
             };
-            if &src[i..end] == "-" && !was_after_term && is_literal {
+            if magic_hash && &src[i..end] == "-" && !was_after_term && is_literal {
                 out.push(NEGATIVE);
                 i = end;
                 continue;
@@ -68,6 +85,9 @@ pub fn mark(src: &str) -> String {
             } else {
                 after_term = matches!(first, ')' | ']' | '}');
             }
+        }
+        if !magic_hash {
+            hashes = 0;
         }
         out.push_str(&src[i..end]);
         out.extend(std::iter::repeat_n(HASH, hashes));
@@ -145,7 +165,10 @@ fn scan_exponent(s: &str, at: usize) -> Option<usize> {
 
 /// Puts the characters back in the literals of a tree of marked text.
 pub fn unmark(node: &mut CstNode) {
-    if matches!(node.kind.as_str(), "IntLit" | "FloatLit" | "CharLit") {
+    if matches!(
+        node.kind.as_str(),
+        "IntLit" | "FloatLit" | "CharLit" | "ImplicitName"
+    ) {
         unmark_tokens(node);
     } else {
         node.children.iter_mut().for_each(unmark);
@@ -153,7 +176,7 @@ pub fn unmark(node: &mut CstNode) {
 }
 
 fn unmark_tokens(node: &mut CstNode) {
-    if node.text.contains([NEGATIVE, HASH]) {
+    if node.text.contains([NEGATIVE, HASH, IMPLICIT]) {
         node.text = unmark_text(&node.text);
     }
     node.children.iter_mut().for_each(unmark_tokens);
@@ -161,7 +184,9 @@ fn unmark_tokens(node: &mut CstNode) {
 
 /// Puts the characters back in a message about marked text.
 pub fn unmark_text(s: &str) -> String {
-    s.replace(NEGATIVE, "-").replace(HASH, "#")
+    s.replace(NEGATIVE, "-")
+        .replace(HASH, "#")
+        .replace(IMPLICIT, "?")
 }
 
 #[cfg(test)]

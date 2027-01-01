@@ -1077,8 +1077,12 @@ fn shape(core: &FrontendCoreModule) -> (usize, u64, u64) {
 }
 
 /// The output contains the base library, so the expected values change with it. ADR 0180 kept those
-/// of the commit before it; the present one adds `MaskingState` and `BlockedIndefinitelyOnSTM` in
-/// `GHC.Internal.Exception` (root ADR 0250 and 0251) on top of the modules of containers
+/// of the commit before it; the present one reflects `f24b7c08`, which replaced `IOException`
+/// (5 fields) with GHC 9.10.3's `IOError` (6 fields) and added `GHC.Internal.CInt` to
+/// `BEFORE_EXCEPTIONS`, (for `Data.Map`) `c3751fb9` (ADR 0353), which expanded
+/// `_Dict_Foreign.Storable.Storable` from 6 to 8 fields (`peekElemOff`, `pokeElemOff`), and root
+/// ADR 0250 and 0251, which added `MaskingState` and `BlockedIndefinitelyOnSTM` in
+/// `GHC.Internal.Exception`, on top of the modules of containers
 /// (ADR 0199), on top of root ADR 0281, which changed the spelling of
 /// symbols, on top of ADR 0200, which adds `sconcat`
 /// to the dictionaries of `Semigroup`, on top of ADR 0186, which removes
@@ -1161,8 +1165,8 @@ main = do
     assert_eq!(
         [classes, monads].map(|main| shape(&compile(main, &[]).core)),
         [
-            (458, 12_003_383_628_221_187_002, 17_751_964_540_456_581_896),
-            (398, 5_049_082_325_557_453_165, 3_083_224_964_092_906_661),
+            (458, 1_110_079_194_055_788_331, 15_471_769_527_029_437_612),
+            (398, 7_387_421_951_001_560_702, 4_695_751_648_751_298_787),
         ]
     );
 }

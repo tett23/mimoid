@@ -13,7 +13,7 @@ import GHC.Internal.IO (hPutStrLn)
 
 exitWith :: ExitCode -> IO a
 exitWith code = case code of
-  ExitFailure 0 -> ioError (IOException InvalidArgument "exitWith" "ExitFailure 0" Nothing Nothing)
+  ExitFailure 0 -> ioError (IOError Nothing InvalidArgument "exitWith" "ExitFailure 0" Nothing Nothing)
   _ -> throwIO code
 
 exitFailure :: IO a

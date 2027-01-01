@@ -18,9 +18,9 @@ use crate::lower::{
     COPY_NAME, CtorDecl, DefKind, Import, Rest, RestBody, Scope, ambiguous_name, atom_literal,
     clause_block, collect_stmt_seqs, ctor_decls, ctor_symbol, declaration, default_pub, field_name,
     find_token_kind, group_suffixes, handler_ops, ill_formed_context, included_modules,
-    is_context_hole, is_list_pattern, is_pub_in, is_return_clause, is_stdlib_module, op_key,
-    op_of_key, op_prec, runs_the_rest, shared_fields, signature_imports, split_qualified,
-    top_decls, top_defs, with_binder, with_callee, with_handler,
+    is_context_hole, is_dotted_applier, is_list_pattern, is_pub_in, is_return_clause,
+    is_stdlib_module, op_key, op_of_key, op_prec, runs_the_rest, shared_fields, signature_imports,
+    split_qualified, top_decls, top_defs, with_binder, with_callee, with_handler,
 };
 use mimoid_lang_common::ast_kit::fold_infix;
 use mimoid_lang_common::names::{ExportedName, ModulePath, NameKind};
@@ -49,6 +49,26 @@ const VAL_PREFIX: &str = "%val:";
 /// The constructor that marks the type of a local function, whose type variables each use
 /// instantiates.
 const LOCAL_SCHEME: &str = "%scheme";
+
+const LOCAL_MONO_FUN: &str = "%local-fun";
+
+fn matches_callable_stem(a: &str, b: &str) -> bool {
+    let (aq, a) = a.rsplit_once('/').unwrap_or(("", a));
+    let (bq, b) = b.rsplit_once('/').unwrap_or(("", b));
+    aq == bq && a.eq_ignore_ascii_case(b)
+}
+
+fn matches_callable_or_suffix(raw: &str, name: &str) -> bool {
+    if matches_callable_stem(raw, name) {
+        return true;
+    }
+    raw.match_indices('/')
+        .any(|(i, _)| matches_callable_stem(&raw[i + 1..], name))
+}
+
+fn is_local_fun(ty: &Ty) -> bool {
+    matches!(ty, Ty::App(mark, _) if **mark == Ty::con(LOCAL_SCHEME) || **mark == Ty::con(LOCAL_MONO_FUN))
+}
 
 /// Maximum depth when transitively expanding nested type aliases (ADR 0074).
 const MAX_ALIAS_DEPTH: usize = 32;
@@ -577,7 +597,7 @@ fn param_raw_name(name: &Option<String>) -> Option<&str> {
 }
 
 /// The parameters (with the name of each implicit one) and the result of a function type.
-fn split_fun(t: &Ty) -> Option<(Vec<Param>, Ty)> {
+pub(crate) fn split_fun(t: &Ty) -> Option<(Vec<Param>, Ty)> {
     let (head, args) = t.spine();
     let Ty::Con(c) = head else { return None };
     let n: usize = c.strip_prefix("->")?.parse().ok()?;
@@ -691,17 +711,21 @@ fn is_type_var(name: &str) -> bool {
 
 /// Read a type: `PType`, `TArrow`, `TResult`, `TAtom` or `ParameterType`.
 fn read_type(n: &CstNode) -> Ty {
+    read_type_with(n, &mut || Ty::Undetermined)
+}
+
+fn read_type_with(n: &CstNode, some_type: &mut impl FnMut() -> Ty) -> Ty {
     match n.kind.as_str() {
         "PTypeScheme" | "PType" | "ParameterType" | "AnnTypeK" | "TypeAnnotPar" | "TypeAnnot" => {
             if n.has_token("?") && n.kind != "AnnTypeK" {
                 return Ty::Undetermined;
             }
             let inner = if let Some(ta) = n.child_rule("TArrow") {
-                read_type(ta)
+                read_type_with(ta, some_type)
             } else if let Some(p) = n.child_rule("PType") {
-                read_type(p)
+                read_type_with(p, some_type)
             } else if let Some(r) = n.child_rule("TResult") {
-                read_type(r)
+                read_type_with(r, some_type)
             } else {
                 Ty::Undetermined
             };
@@ -711,7 +735,7 @@ fn read_type(n: &CstNode) -> Ty {
                 let names = tbinder_names(tbs);
                 // `some<a>` leaves `a` to the inference.
                 if n.has_token("some") {
-                    let map = names.into_iter().map(|n| (n, Ty::Undetermined)).collect();
+                    let map = names.into_iter().map(|n| (n, some_type())).collect();
                     return bind_type_vars_in(&inner, &map);
                 }
                 return bind_type_vars(&inner, &names);
@@ -723,7 +747,7 @@ fn read_type(n: &CstNode) -> Ty {
                 return Ty::Undetermined;
             };
             match n.child_rule("TResult") {
-                None => read_type(atom),
+                None => read_type_with(atom, some_type),
                 Some(res) => {
                     let params = if atom.child_rule("TId").is_none()
                         && atom.child_rule("TEffect").is_none()
@@ -731,18 +755,20 @@ fn read_type(n: &CstNode) -> Ty {
                     {
                         atom.child_rules("ParamTypeX")
                             .into_iter()
-                            .map(read_param_type_x)
+                            .map(|arg| read_param_type_x(arg, some_type))
                             .collect()
                     } else {
-                        vec![read_type(atom)]
+                        vec![read_type_with(atom, some_type)]
                     };
-                    fun_ty(params, read_type(res))
+                    fun_ty(params, read_type_with(res, some_type))
                 }
             }
         }
         "TResult" => {
             let atoms = n.child_rules("TAtom");
-            atoms.last().map_or(Ty::Undetermined, |a| read_type(a))
+            atoms
+                .last()
+                .map_or(Ty::Undetermined, |a| read_type_with(a, some_type))
         }
         "TAtom" => {
             if let Some(tid) = n.child_rule("TId") {
@@ -755,7 +781,7 @@ fn read_type(n: &CstNode) -> Ty {
                     .map(|ta| {
                         ta.child_rules("AnnTypeK")
                             .into_iter()
-                            .map(read_type)
+                            .map(|arg| read_type_with(arg, some_type))
                             .collect()
                     })
                     .unwrap_or_default();
@@ -779,7 +805,7 @@ fn read_type(n: &CstNode) -> Ty {
                 let args: Vec<Ty> = ta
                     .child_rules("AnnTypeK")
                     .into_iter()
-                    .map(read_type)
+                    .map(|arg| read_type_with(arg, some_type))
                     .collect();
                 if args.len() >= 2 {
                     return tuple_ty(args);
@@ -789,7 +815,7 @@ fn read_type(n: &CstNode) -> Ty {
             let items: Vec<Ty> = n
                 .child_rules("ParamTypeX")
                 .into_iter()
-                .map(read_param_type_x)
+                .map(|arg| read_param_type_x(arg, some_type))
                 .collect();
             match items.len() {
                 0 => unit_ty(),
@@ -801,9 +827,9 @@ fn read_type(n: &CstNode) -> Ty {
     }
 }
 
-fn read_param_type_x(p: &CstNode) -> Ty {
+fn read_param_type_x(p: &CstNode, some_type: &mut impl FnMut() -> Ty) -> Ty {
     p.child_rule("ParameterType")
-        .map_or(Ty::Undetermined, read_type)
+        .map_or(Ty::Undetermined, |t| read_type_with(t, some_type))
 }
 
 /// One parameter of a function definition: its name, whether it is implicit and its
@@ -820,6 +846,13 @@ pub(crate) struct ParamInfo {
 }
 
 pub(crate) fn read_params(params: &CstNode) -> Vec<ParamInfo> {
+    read_params_with(params, read_type)
+}
+
+fn read_params_with(
+    params: &CstNode,
+    mut annotation: impl FnMut(&CstNode) -> Ty,
+) -> Vec<ParamInfo> {
     let mut out = Vec::new();
     for p in params.child_rules("Parameter") {
         if let Some(pn) = p.child_rule("ParNormal") {
@@ -830,7 +863,7 @@ pub(crate) fn read_params(params: &CstNode) -> Vec<ParamInfo> {
             out.push(ParamInfo {
                 name,
                 implicit: false,
-                annot: pn.child_rule("TypeAnnotPar").map(read_type),
+                annot: pn.child_rule("TypeAnnotPar").map(&mut annotation),
                 names: pn
                     .child_rule("TypeAnnotPar")
                     .and_then(written_names)
@@ -845,7 +878,7 @@ pub(crate) fn read_params(params: &CstNode) -> Vec<ParamInfo> {
             out.push(ParamInfo {
                 name: text.trim_start_matches('?').to_owned(),
                 implicit: true,
-                annot: pi.child_rule("TypeAnnotPar").map(read_type),
+                annot: pi.child_rule("TypeAnnotPar").map(&mut annotation),
                 names: Vec::new(),
                 optional: false,
             });
@@ -869,11 +902,15 @@ fn fun_type_params(fd: &CstNode) -> Vec<String> {
 }
 
 fn fun_params(fd: &CstNode) -> Vec<ParamInfo> {
+    fun_params_with(fd, read_type)
+}
+
+fn fun_params_with(fd: &CstNode, annotation: impl FnMut(&CstNode) -> Ty) -> Vec<ParamInfo> {
     let tp = fun_type_params(fd);
     let mut ps = fd
         .child_rule("FunDef")
         .and_then(|d| d.child_rule("Parameters"))
-        .map(read_params)
+        .map(|params| read_params_with(params, annotation))
         .unwrap_or_default();
     if !tp.is_empty() {
         for p in &mut ps {
@@ -1436,6 +1473,7 @@ impl<'a> Checker<'a> {
         let t = self.s.apply(&t);
         match &t {
             Ty::App(m, scheme) if **m == Ty::con(LOCAL_SCHEME) => instantiate(scheme, &mut self.s),
+            Ty::App(m, fun) if **m == Ty::con(LOCAL_MONO_FUN) => (**fun).clone(),
             _ => t,
         }
     }
@@ -1789,6 +1827,22 @@ impl<'a> Checker<'a> {
     }
 
     fn check_all(&mut self) {
+        let mut names = BTreeMap::new();
+        let mut collisions = Vec::new();
+        for f in self
+            .fns
+            .iter()
+            .filter(|f| !f.is_value() && f.body.is_some() && !f.raw.contains('/'))
+        {
+            if let Some(previous) = names.insert(f.raw.to_ascii_lowercase(), f.raw.as_str())
+                && previous != f.raw
+            {
+                collisions.push(format!("duplicate spelling `{}` for `{previous}`", f.raw));
+            }
+        }
+        for message in collisions {
+            self.fail(message);
+        }
         // The undeclared functions, by strongly connected components of their references.
         let undeclared: Vec<usize> = (0..self.fns.len())
             .filter(|&i| self.fns[i].declared.is_none())
@@ -1974,9 +2028,17 @@ impl<'a> Checker<'a> {
         module: &ModulePath,
         name: &str,
         public_only: bool,
+        direct_call: bool,
         out: &mut Vec<Cand>,
     ) {
-        self.module_funcs_in(module, name, public_only, out, &mut BTreeSet::new());
+        self.module_funcs_in(
+            module,
+            name,
+            public_only,
+            direct_call,
+            out,
+            &mut BTreeSet::new(),
+        );
     }
 
     /// The functions of `module` and, for `pub import`, of the modules it re-exports: the
@@ -1987,6 +2049,7 @@ impl<'a> Checker<'a> {
         module: &ModulePath,
         name: &str,
         public_only: bool,
+        direct_call: bool,
         out: &mut Vec<Cand>,
         seen: &mut BTreeSet<ModulePath>,
     ) {
@@ -1995,13 +2058,17 @@ impl<'a> Checker<'a> {
         }
         if let Some(entry) = self.scope.env.modules.get(module) {
             for inc in entry.includes.clone() {
-                self.module_funcs_in(&inc, name, true, out, seen);
+                self.module_funcs_in(&inc, name, true, direct_call, out, seen);
             }
         }
         let suffix = format!("/{name}");
-        let matches = |raw: &str| raw == name || raw.ends_with(&suffix);
+        let matches = |raw: &str, is_val: bool| {
+            raw == name
+                || raw.ends_with(&suffix)
+                || (direct_call && !is_val && matches_callable_or_suffix(raw, name))
+        };
         if *module == self.scope.module {
-            for f in self.fns.iter().filter(|f| matches(&f.raw)) {
+            for f in self.fns.iter().filter(|f| matches(&f.raw, f.is_value())) {
                 push_cand(
                     out,
                     Cand {
@@ -2020,25 +2087,34 @@ impl<'a> Checker<'a> {
             return;
         };
         for n in names {
-            if matches!(n.kind, NameKind::Function { .. })
-                && (n.public || !public_only)
-                && matches(&n.name)
-            {
-                push_cand(
-                    out,
-                    Cand {
-                        sym: n.symbol.clone(),
-                        module: module.dotted(),
-                        name: n.name.clone(),
-                        ty: self.cand_type(module, &n.symbol),
-                        local: *module == self.scope.module,
-                        in_env: false,
-                        is_val: (self.scope.env)
-                            .lookup(module, &format!("{VAL_PREFIX}{}", n.symbol))
-                            .is_some(),
-                    },
-                );
+            if !matches!(n.kind, NameKind::Function { .. }) || (public_only && !n.public) {
+                continue;
             }
+            let exact = n.name == name || n.name.ends_with(&suffix);
+            let ci = !exact && direct_call && matches_callable_or_suffix(&n.name, name);
+            if !exact && !ci {
+                continue;
+            }
+            let is_val = self
+                .scope
+                .env
+                .lookup(module, &format!("{VAL_PREFIX}{}", n.symbol))
+                .is_some();
+            if !exact && is_val {
+                continue;
+            }
+            push_cand(
+                out,
+                Cand {
+                    sym: n.symbol.clone(),
+                    module: module.dotted(),
+                    name: n.name.clone(),
+                    ty: self.cand_type(module, &n.symbol),
+                    local: *module == self.scope.module,
+                    in_env: false,
+                    is_val,
+                },
+            );
         }
     }
 
@@ -2111,28 +2187,32 @@ impl<'a> Checker<'a> {
     }
 
     fn resolve(&self, raw: &str, env: &Env) -> Found {
+        self.resolve_mode(raw, env, false)
+    }
+
+    fn resolve_mode(&self, raw: &str, env: &Env, direct_call: bool) -> Found {
         if let Some(t) = env.get(raw) {
             return Found::Local(t.clone());
         }
         match split_qualified(raw) {
-            None => self.resolve_unqualified(raw, env),
-            Some((qual, base)) => self.resolve_qualified(raw, qual, base, env),
+            None => self.resolve_unqualified(raw, env, direct_call),
+            Some((qual, base)) => self.resolve_qualified(raw, qual, base, env, direct_call),
         }
     }
 
-    fn resolve_unqualified(&self, raw: &str, env: &Env) -> Found {
+    fn resolve_unqualified(&self, raw: &str, env: &Env, direct_call: bool) -> Found {
         if let Some(t) = env.get(raw) {
             return Found::Local(t.clone());
         }
         let scope = self.scope;
         let mut funcs = self.env_cands(raw, env, false);
         let has_env = !funcs.is_empty();
-        self.module_funcs(&scope.module, raw, false, &mut funcs);
+        self.module_funcs(&scope.module, raw, false, direct_call, &mut funcs);
         if !funcs.is_empty() {
             // The imported definitions are overloads too, when no definition of the module
             // fits (`join` of `std/core/string` in `std/core/list`, ADR 0058).
             for imp in scope.imports.iter().filter(|i| !i.skipped) {
-                self.module_funcs(&imp.module, raw, true, &mut funcs);
+                self.module_funcs(&imp.module, raw, true, direct_call, &mut funcs);
             }
             if let Some(sym) = self.effect_ops.get(raw)
                 && !funcs.iter().any(|c| c.sym == *sym)
@@ -2187,7 +2267,7 @@ impl<'a> Checker<'a> {
             return Found::Other;
         }
         for imp in scope.imports.iter().filter(|i| !i.skipped) {
-            self.module_funcs(&imp.module, raw, true, &mut funcs);
+            self.module_funcs(&imp.module, raw, true, direct_call, &mut funcs);
         }
         if !funcs.is_empty() {
             return Found::Funcs(funcs);
@@ -2207,7 +2287,14 @@ impl<'a> Checker<'a> {
         Found::Other
     }
 
-    fn resolve_qualified(&self, raw: &str, qual: &str, base: &str, env: &Env) -> Found {
+    fn resolve_qualified(
+        &self,
+        raw: &str,
+        qual: &str,
+        base: &str,
+        env: &Env,
+        direct_call: bool,
+    ) -> Found {
         let scope = self.scope;
         let qpath = ModulePath::from_dotted(qual);
         let ends_with = |m: &ModulePath| m.0.ends_with(&qpath.0);
@@ -2238,20 +2325,20 @@ impl<'a> Checker<'a> {
             }
             for (m, _) in cands {
                 let public_only = m != scope.module;
-                self.module_funcs(&m, base, public_only, &mut funcs);
+                self.module_funcs(&m, base, public_only, direct_call, &mut funcs);
             }
         } else if is_stdlib_module(&qpath) && funcs.is_empty() {
             return Found::Other;
         }
         // Locally qualified definitions (`fun int/show`) of this module and the imports.
-        self.module_funcs(&scope.module, raw, false, &mut funcs);
+        self.module_funcs(&scope.module, raw, false, direct_call, &mut funcs);
         for imp in scope.imports.iter().filter(|i| !i.skipped) {
-            self.module_funcs(&imp.module, raw, true, &mut funcs);
+            self.module_funcs(&imp.module, raw, true, direct_call, &mut funcs);
         }
         if funcs.is_empty() {
             for inc in included_modules(&scope.env, &scope.imports) {
                 if ends_with(&inc) {
-                    self.module_funcs(&inc, base, true, &mut funcs);
+                    self.module_funcs(&inc, base, true, direct_call, &mut funcs);
                 }
             }
         }
@@ -2284,7 +2371,7 @@ impl<'a> Checker<'a> {
             ];
             if let Some(mcands) = m_stages.into_iter().find(|c| !c.is_empty()) {
                 for m in mcands {
-                    self.module_funcs(&m, &local_full, m != scope.module, &mut funcs);
+                    self.module_funcs(&m, &local_full, m != scope.module, direct_call, &mut funcs);
                 }
             }
         }
@@ -2339,7 +2426,25 @@ impl<'a> Checker<'a> {
         env: &Env,
         pending: &mut Vec<Pending<'n>>,
     ) -> Ty {
-        match self.resolve(raw, env) {
+        if !env.contains_key(raw)
+            && !matches!(self.resolve(raw, env), Found::Ctor(..))
+            && let Some((name, ty)) = env
+                .iter()
+                .find(|(name, ty)| matches_callable_stem(name, raw) && is_local_fun(ty))
+        {
+            let ty = self.local_type(ty.clone());
+            let result = self.call_local(node, name, &ty, &args, env, pending);
+            self.plans
+                .entry(key(node))
+                .or_insert_with(|| Plan::Value(ImplicitVal::Local(name.clone())));
+            return result;
+        }
+        let resolution = self.resolve(raw, env);
+        let resolution = match resolution {
+            Found::Other => self.resolve_mode(raw, env, true),
+            found => found,
+        };
+        match resolution {
             Found::Local(t) => {
                 let t = self.local_type(t);
                 if let (Ty::Con(c), &[_, f]) = (t.spine().0, &t.spine().1[..])
@@ -2481,6 +2586,13 @@ impl<'a> Checker<'a> {
             None => return Some((c.sym.clone(), Ty::Undetermined)),
         };
         Some((c.sym.clone(), split_fun(&t).map_or(t, |(_, value)| value)))
+    }
+
+    fn call_function_value(&mut self, node: &CstNode, callee: Ty, args: &[Actual]) -> Ty {
+        let callee = split_fun(&self.s.apply(&callee))
+            .map(|(params, result)| explicit_fun(&params, &result))
+            .unwrap_or(callee);
+        self.call_type(node, &callee, args)
     }
 
     /// A call of a value of type `t`, whose arguments are those of `t` in their order.
@@ -2667,6 +2779,7 @@ impl<'a> Checker<'a> {
             };
             let t = match scheme {
                 Ty::App(m, local) if **m == Ty::con(LOCAL_SCHEME) => instantiate(local, &mut s),
+                Ty::App(m, fun) if **m == Ty::con(LOCAL_MONO_FUN) => (**fun).clone(),
                 _ if c.in_env => scheme.clone(),
                 _ => instantiate(scheme, &mut s),
             };
@@ -2886,6 +2999,7 @@ impl<'a> Checker<'a> {
                     if c.in_env {
                         let t = match scheme {
                             Ty::App(m, t) if **m == Ty::con(LOCAL_SCHEME) => instantiate(t, &mut s),
+                            Ty::App(m, fun) if **m == Ty::con(LOCAL_MONO_FUN) => (**fun).clone(),
                             _ => scheme.clone(),
                         };
                         let (params, sig) = match split_fun(&t) {
@@ -3082,6 +3196,23 @@ impl<'a> Checker<'a> {
         };
         let mut seqs = Vec::new();
         collect_stmt_seqs(sts, &mut seqs);
+        let mut names = BTreeMap::new();
+        for pattern in seqs.iter().filter_map(|statement| {
+            declaration(statement)?
+                .child_rule("LocalValDecl")?
+                .child_rule("Pattern")
+        }) {
+            if let Some(name) = pattern_name(pattern)
+                && let Some(previous) = names.insert(name.to_ascii_lowercase(), name.clone())
+                && previous != name
+            {
+                let pos = pattern.span.start;
+                self.fail(format!(
+                    "{}:{}: duplicate spelling `{name}` for `{previous}`",
+                    pos.line, pos.column
+                ));
+            }
+        }
         self.stmts(&seqs, env, exp)
     }
 
@@ -3103,7 +3234,13 @@ impl<'a> Checker<'a> {
                     {
                         let raw = qi.collect_text().trim().to_owned();
                         let (params, ret) = self.local_signature(fd);
-                        env2.insert(raw.clone(), fun_ty(params.clone(), ret.clone()));
+                        env2.insert(
+                            raw.clone(),
+                            Ty::App(
+                                Box::new(Ty::con(LOCAL_MONO_FUN)),
+                                Box::new(fun_ty(params.clone(), ret.clone())),
+                            ),
+                        );
                         locals.push((raw, fd, params, ret));
                     }
                 }
@@ -3132,8 +3269,8 @@ impl<'a> Checker<'a> {
                     .child_rule("Pattern")
                     .and_then(|pn| pn.child_rule("TypeAnnot"))
                     .map(|ta| {
-                        let t = read_type(ta);
-                        self.expand_ty_checked(&t)
+                        let ty = read_type_with(ta, &mut || self.s.fresh());
+                        self.expand_ty_checked(&ty)
                     });
                 let rhs = match lvd.child_rule("BlockExpr") {
                     Some(ble) => self.block_expr(ble, env, annot.as_ref()),
@@ -3149,7 +3286,10 @@ impl<'a> Checker<'a> {
                 }
                 let mut env2 = env.clone();
                 if let Some(pn) = lvd.child_rule("Pattern") {
-                    self.bind_pattern(pn, &rhs, &mut env2);
+                    let binding = annot.as_ref().unwrap_or(&rhs);
+                    if let Some(pa) = pn.child_rule("PatAtom") {
+                        self.bind_pat_atom(pa, binding, &mut env2);
+                    }
                     // `val f = fn(a, b) ...`: a call may name the arguments.
                     if let Some(raw) = pattern_name(pn)
                         && let Some(names) = pn
@@ -3157,7 +3297,7 @@ impl<'a> Checker<'a> {
                             .and_then(written_names)
                             .or_else(|| lvd.child_rule("BlockExpr").and_then(lambda_names))
                     {
-                        let t = with_names(&self.s.apply(&rhs), &names);
+                        let t = with_names(&self.s.apply(binding), &names);
                         env2.insert(raw, t);
                     }
                 }
@@ -3415,7 +3555,8 @@ impl<'a> Checker<'a> {
     /// The parameters, with the names of a call, and the result of a local function.
     fn local_signature(&mut self, fd: &CstNode) -> (Vec<Ty>, Ty) {
         let mut params = Vec::new();
-        for p in fun_params(fd) {
+        let annotated = fun_params_with(fd, |n| read_type_with(n, &mut || self.s.fresh()));
+        for p in annotated {
             let t = match &p.annot {
                 Some(t) => self.expand_ty_checked(t),
                 None => self.s.fresh(),
@@ -4413,10 +4554,7 @@ impl<'a> Checker<'a> {
             self.finish(pending);
             return out;
         }
-        let callee = split_fun(&self.s.apply(&cur))
-            .map(|(ps, ret)| explicit_fun(&ps, &ret))
-            .unwrap_or(cur);
-        let out = self.call_type(ap, &callee, &args);
+        let out = self.call_function_value(ap, cur, &args);
         self.finish(pending);
         out
     }
@@ -4580,12 +4718,13 @@ impl<'a> Checker<'a> {
         exp: Option<&Ty>,
     ) -> Ty {
         let Some(method_node) = ds.child_rule("IdCon") else {
-            if let Some(ap) = ds.child_rule("Applier") {
+            if is_dotted_applier(ds)
+                && let Some(ap) = ds.child_rule("Applier")
+            {
                 return self.apply_applier(recv.ty, ap, trailing, with, env, exp);
             }
             return Ty::Undetermined;
         };
-        let method = method_node.collect_text().trim().to_owned();
         let mut args = vec![recv];
         let mut pending = Vec::new();
         if let Some(ap) = ds.child_rule("Applier") {
@@ -4598,6 +4737,7 @@ impl<'a> Checker<'a> {
                 self.defer_rest(rest, env, &mut pending),
             ));
         }
+        let method = method_node.collect_text().trim().to_owned();
         if let Some(action) = match method.as_str() {
             "resume" => Some(ResumeContextAction::Resume),
             "resume-shallow" => Some(ResumeContextAction::ResumeShallow),
@@ -4770,7 +4910,26 @@ impl<'a> Checker<'a> {
                         None => inst,
                     }
                 }
-                Found::Other => Ty::Undetermined,
+                Found::Other => {
+                    let declared = env
+                        .keys()
+                        .find(|name| matches_callable_stem(name, &raw))
+                        .cloned()
+                        .or_else(|| match self.resolve_mode(&raw, env, true) {
+                            Found::Funcs(candidates) => {
+                                candidates.into_iter().next().map(|c| c.name)
+                            }
+                            _ => None,
+                        });
+                    if let Some(declared) = declared {
+                        let pos = ic.span.start;
+                        self.fail(format!(
+                            "{}:{}: identifier `{raw}` should be cased as `{declared}`",
+                            pos.line, pos.column
+                        ));
+                    }
+                    Ty::Undetermined
+                }
                 Found::Funcs(cands) => {
                     // A name whose every definition takes arguments is a function value;
                     // otherwise the lowering calls it with no arguments.
