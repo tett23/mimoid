@@ -15,4 +15,6 @@ mimoid-lang-common = { path = "../common" }
 
 [[test]]
 name = "adr0471_lean"
+# Not in tests/, whose files CI passes to `--test` without the feature.
+path = "tests/lean/adr0471_lean.rs"
 required-features = ["lean-tests"]
