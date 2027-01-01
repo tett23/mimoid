@@ -130,7 +130,7 @@ Wasm は `crates/mimoid-wasm/src/wasm/codegen.rs`、aarch64 と x86-64 は `crat
 | `append` `strEq` `strSlice` | 空の文字列が null の場合と、そうでない場合がある。`__mimoid_str_eq` は両者を違う文字列とする (`crates/mimoid-wasm/src/wasm/runtime_emit.rs:4266-4315`)。null の文字列がどこから来るかは未確認 |
 | `charToStr` `intToStr` | 実行時の関数を読んでいない |
 | 浮動小数点の演算と変換 | 段階 1 の値に浮動小数点数が無い |
-| `ref*` `array*` `bytes*` | 可変の値は、ADR 0471 が段階 1 で意味なしと決めた |
+| `ref*` `array*` `bytes*` | 可変の値は、[ADR 0471](adr/0471-check-lean-proofs-about-mcore-at-compile-time.md) が段階 1 で意味なしと決めた |
 | `uMulHi`、正確な整数の語の操作、`closureArity` | フロントエンドが使えない操作である (`crates/mimoid-ir/src/mcore/ir.rs:143-166`) |
 | 真偽値どうしの `eq` などの比較 | 取り決めで、印のある演算は整数だけを受け取る |
 | 引数の無い `call` | 生成物は、関数を呼ばずにクロージャを返す (`codegen.rs:511`) |
@@ -338,7 +338,7 @@ flowchart TB
 
 ## examples/TotalsProof
 
-目的は、ADR 0471 の試作の定理を、新しい名前で書き直した例である。
+目的は、[ADR 0471](adr/0471-check-lean-proofs-about-mcore-at-compile-time.md) の試作の定理を、新しい名前で書き直した例である。
 命題は `examples/TotalsSpec.lean` に、プログラムは `examples/Totals.hs` にある。
 `languages/haskell/tests/adr0471_lean.rs` が、`mimoid-hs --proofs` でこのプログラムをビルドしながら検査する。
 
@@ -375,7 +375,7 @@ flowchart TB
 
 ## examples/golem/NestedKagiProof
 
-目的は、golem の実際の関数 `Golem.Layout.NestedKagi.shortKagi` についての証明である (ADR 0471 の A7)。
+目的は、golem の実際の関数 `Golem.Layout.NestedKagi.shortKagi` についての証明である ([ADR 0471](adr/0471-check-lean-proofs-about-mcore-at-compile-time.md) の A7)。
 命題は `examples/golem/NestedKagiSpec.lean` に、golem から写した `NestedKagi.hs` は `examples/golem/Golem/Layout/` にある。
 `languages/haskell/tests/adr0471_lean.rs` が、`shortKagi` を使うプログラムをビルドしながら検査する。
 `shortKagi` から到達する関数は 190 個である。
@@ -435,7 +435,7 @@ flowchart TB
 | `tests/Ops.lean` | 境界の入力での演算の値 (I7)、意味なしの式が値を持たないこと (I6)、値が一つであること (I13) |
 | `tests/Folds.lean` | Haskell の `foldr`、`Integer`、`Maybe`、組、条件を使う四つの関数の証明 |
 | `tests/Library.lean` | 知らない条件の場合分け、引数の足りない呼び出し、`assume` の証明 |
-| `tests/Totals.lean` | 定理は無い。ADR 0471 の六組の入力で、解釈器とモデルの結果が同じことを `#guard` で確かめる |
+| `tests/Totals.lean` | 定理は無い。[ADR 0471](adr/0471-check-lean-proofs-about-mcore-at-compile-time.md) の六組の入力で、解釈器とモデルの結果が同じことを `#guard` で確かめる |
 
 `Ops`、`Folds`、`Library` は `crates/mimoid-proof/src/formal.rs` が、`Totals` は `languages/haskell/tests/adr0471_lean.rs` が検査する。
 後者は、`solve` の足し算を引き算に変えたプログラムと、`shortKagi` の括弧の対を変えたプログラムで、証明が通らないことも確かめる。
