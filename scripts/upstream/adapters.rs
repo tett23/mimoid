@@ -1,20 +1,61 @@
 //! Static inspection of the supported build-definition slices in ADR 0358.
 //! Inspection produces discovered inputs and unresolved declarations, never a lock.
 
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{
+    collections::BTreeSet,
+    fs,
+    path::{Path, PathBuf},
+};
 
 type Records = Vec<(&'static str, String)>;
 
+pub(crate) const SCALACHECK_REPOSITORY: &str = "typelevel/scalacheck";
+pub(crate) const SCALACHECK_REVISION: &str = "0f4e6570eda0801b654f6bb55adf6ac9c1b86846";
+const SCALACHECK_AUDITED_INPUTS: [(&str, &str); 6] = [
+    (
+        "build.sbt",
+        "a439eec97cdb4ce74193582b641cfe12e61ec298e51d390bace40185c3a213ff",
+    ),
+    (
+        ".github/workflows/ci.yml",
+        "ebda4a84a86cf8bcd75236c25c6aef8abf2ae7e893d343826bf18c0ecaf4495e",
+    ),
+    (
+        "project/build.properties",
+        "ac2fd3084c04237403800632cb0d5da979bf0dfa9bf88a1b83eac7b50f08b6b2",
+    ),
+    (
+        "project/plugin.sbt",
+        "f6e64037ee5f1d921c83be2a399cd344d96fa9f8f419e4d3e83d181b2e5d16a4",
+    ),
+    (
+        "project/codegen.scala",
+        "40f5b5f55dbf60b3baa38ee9a9ec2fd9f6f3299136f3bbe2bbfe0a7f5e3d98e6",
+    ),
+    (
+        "project/CustomHeaderPlugin.scala",
+        "a4a7984e33f9eee4f792b3a9f8499beb29c91d29ab5a322f6146f469d3bdf51d",
+    ),
+];
+
 pub fn inspect(language: &str, definition: &Path, target: &str) -> Result<Records, String> {
-    let text = fs::read_to_string(definition)
-        .map_err(|error| format!("{}: {error}", definition.display()))?;
-    let mut records = match language {
-        "scala3" => scala(&text, target),
-        "ocaml" => dune(&text, target),
-        "fsharp" => fsharp(&text, target),
-        "koka" => koka(definition, target),
-        "idris2" => idris(&text, target),
-        _ => Err(format!("unsupported build adapter: {language}")),
+    let mut records = match (language, target) {
+        ("scala3", "rootJVM") => scalacheck_jvm_root(definition),
+        ("scala3", other) if other != "testsJVM" => Err(format!(
+            "unsupported sbt entry {other}: supported entries are testsJVM and rootJVM"
+        )),
+        _ => {
+            let text = fs::read_to_string(definition)
+                .map_err(|error| format!("{}: {error}", definition.display()))?;
+            match language {
+                "scala3" => scala(&text, target),
+                "ocaml" => dune(&text, target),
+                "fsharp" => fsharp(&text, target),
+                "koka" => koka(definition, target),
+                "idris2" => idris(&text, target),
+                _ => Err(format!("unsupported build adapter: {language}")),
+            }
+        }
     }?;
     records.insert(0, ("definition", definition.display().to_string()));
     if records
@@ -24,6 +65,221 @@ pub fn inspect(language: &str, definition: &Path, target: &str) -> Result<Record
         return Err("build metadata contains a control character".into());
     }
     Ok(records)
+}
+
+fn canonical_root_from_definition(definition: &Path) -> Result<PathBuf, String> {
+    if definition.file_name().and_then(|name| name.to_str()) != Some("build.sbt") {
+        return Err(format!(
+            "{}: rootJVM requires build.sbt",
+            definition.display()
+        ));
+    }
+    let parent = definition
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    fs::canonicalize(parent).map_err(|error| format!("{}: {error}", parent.display()))
+}
+
+fn resolve_contained_path(root: &Path, relative: &str) -> Result<PathBuf, String> {
+    let candidate = root.join(relative);
+    let real = fs::canonicalize(&candidate).map_err(|error| format!("{relative}: {error}"))?;
+    if !real.starts_with(root) {
+        return Err(format!("{relative}: path resolves outside source root"));
+    }
+    Ok(real)
+}
+
+fn resolve_contained_file(root: &Path, relative: &str) -> Result<PathBuf, String> {
+    let real = resolve_contained_path(root, relative)?;
+    let meta = fs::symlink_metadata(&real).map_err(|error| format!("{relative}: {error}"))?;
+    if !meta.file_type().is_file() {
+        return Err(format!("{relative}: expected regular file"));
+    }
+    Ok(real)
+}
+
+fn verify_scalacheck_revision(root: &Path, expected_revision: &str) -> Result<(), String> {
+    let marker = resolve_contained_file(root, ".fetched-rev")?;
+    let revision =
+        fs::read_to_string(&marker).map_err(|error| format!(".fetched-rev: {error}"))?;
+    if revision.trim() != expected_revision {
+        return Err(format!(
+            ".fetched-rev: expected pinned revision {expected_revision}"
+        ));
+    }
+    Ok(())
+}
+
+fn check_extra_root_inputs(root: &Path) -> Result<(), String> {
+    let mut names = Vec::new();
+    for entry in fs::read_dir(root).map_err(|error| format!("{}: {error}", root.display()))? {
+        let entry = entry.map_err(|error| error.to_string())?;
+        let name = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| "non-UTF-8 build input".to_owned())?;
+        names.push(name);
+    }
+    names.sort();
+    for name in names {
+        if name != "build.sbt"
+            && (name.ends_with(".sbt") || matches!(name.as_str(), ".jvmopts" | ".sbtopts"))
+        {
+            return Err(format!("{name}: unexpected build input"));
+        }
+    }
+    Ok(())
+}
+
+fn check_extra_project_inputs(root: &Path) -> Result<(), String> {
+    let project_dir = resolve_contained_path(root, "project")?;
+    if !fs::symlink_metadata(&project_dir)
+        .map_err(|error| format!("project: {error}"))?
+        .file_type()
+        .is_dir()
+    {
+        return Err("project: expected directory".into());
+    }
+    let allowed = [
+        "build.properties",
+        "plugin.sbt",
+        "codegen.scala",
+        "CustomHeaderPlugin.scala",
+    ];
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(&project_dir).map_err(|error| format!("project: {error}"))? {
+        let entry = entry.map_err(|error| format!("project: {error}"))?;
+        let name = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| "project: non-UTF-8 build input".to_owned())?;
+        let file_type = entry
+            .file_type()
+            .map_err(|error| format!("project/{name}: {error}"))?;
+        entries.push((name, file_type));
+    }
+    entries.sort_by(|(a, _), (b, _)| a.cmp(b));
+    for (name, file_type) in entries {
+        if allowed.contains(&name.as_str()) {
+            continue;
+        }
+        // Unevaluated build cache directory is tracked separately from static build definitions.
+        if name == "target" && file_type.is_dir() {
+            continue;
+        }
+        return Err(format!("project/{name}: unexpected build input"));
+    }
+    Ok(())
+}
+
+fn scalacheck_records() -> Records {
+    let mut records = Vec::with_capacity(28);
+    for (path, digest) in SCALACHECK_AUDITED_INPUTS {
+        records.push(("audited-input", format!("{path} sha256={digest}")));
+    }
+    records.extend([
+        ("entry", "rootJVM / Test / test".into()),
+        (
+            "selection",
+            "ubuntu-22.04 / Scala 3.3.9 / Temurin 8.0.514+1 / workers 1 or 4".into(),
+        ),
+        (
+            "selection-origin",
+            ".github/workflows/ci.yml:26-101; CI jobs 49312590722/151733881718 and 49312590722/151733881754; temurin8 jdk8u514-b01".into(),
+        ),
+        ("tool-version", "sbt 1.13.2".into()),
+        ("tool-origin", "project/build.properties".into()),
+        (
+            "aggregate-dependency",
+            "rootJVM / Test -> coreJVM / Test".into(),
+        ),
+        (
+            "aggregate-dependency",
+            "rootJVM / Test -> bench / Test".into(),
+        ),
+        (
+            "project-dependency",
+            "bench / Compile -> coreJVM / Compile".into(),
+        ),
+        (
+            "aggregate-origin",
+            "build.sbt:72,82,115-121; sbt-typelevel-ci 0.8.7 CrossRootProject.scala:101-118,136-142".into(),
+        ),
+        (
+            "aggregate-plugin-source",
+            "sbt-typelevel-ci_2.12_1.0-0.8.7-sources.jar sha256=60112be6e5b247bfbc5ee28945703bd07c6f01eb7008c04b6e49eb72f9e1c458".into(),
+        ),
+        (
+            "generated-input",
+            "coreJVM / Compile: project/codegen.scala".into(),
+        ),
+        (
+            "generated-output",
+            "coreJVM / Compile: org/scalacheck/ArbitraryArities.scala".into(),
+        ),
+        (
+            "generated-output",
+            "coreJVM / Compile: org/scalacheck/GenArities.scala".into(),
+        ),
+        (
+            "generated-output",
+            "coreJVM / Compile: org/scalacheck/CogenArities.scala".into(),
+        ),
+        ("external-declarations-origin", "build.sbt".into()),
+        ("source-layout-origin", "build.sbt".into()),
+        (
+            "test-process",
+            "coreJVM / Test forks a child JVM (build.sbt:97)".into(),
+        ),
+        (
+            "unresolved-setting",
+            "effective sbt classpath and conflict resolution / evictions".into(),
+        ),
+        (
+            "unresolved-setting",
+            "generated source contents for ArbitraryArities.scala, GenArities.scala, CogenArities.scala".into(),
+        ),
+        (
+            "unresolved-setting",
+            "guest JDK artifact placement and verification (Temurin 8.0.514+1 / jdk8u514-b01)".into(),
+        ),
+        (
+            "unresolved-setting",
+            "unevaluated build cache (excluded from static build-definition matching)".into(),
+        ),
+        (
+            "execution",
+            "not-run; complete closure, isolated guest, and child JVM approvals required".into(),
+        ),
+    ]);
+    records
+}
+
+fn scalacheck_jvm_root_with_pins(
+    definition: &Path,
+    expected_revision: &str,
+    audited_inputs: &[(&str, &str)],
+) -> Result<Records, String> {
+    let root = canonical_root_from_definition(definition)?;
+    verify_scalacheck_revision(&root, expected_revision)?;
+    resolve_contained_file(&root, "build.sbt")?;
+    check_extra_root_inputs(&root)?;
+    check_extra_project_inputs(&root)?;
+    for &(relative, expected_sha256) in audited_inputs {
+        let real = resolve_contained_file(&root, relative)?;
+        let actual = crate::graph::sha256(&real)?;
+        if !actual.eq_ignore_ascii_case(expected_sha256) {
+            return Err(format!("{relative}: SHA-256 mismatch"));
+        }
+    }
+    Ok(scalacheck_records())
+}
+
+/// Static profile for the pinned `typelevel/scalacheck` `rootJVM` entry (root ADR 0460).
+/// Verification checks canonical containment before reading any file or enumerating `project/`.
+fn scalacheck_jvm_root(definition: &Path) -> Result<Records, String> {
+    scalacheck_jvm_root_with_pins(definition, SCALACHECK_REVISION, &SCALACHECK_AUDITED_INPUTS)
 }
 
 fn scala(text: &str, target: &str) -> Result<Records, String> {
@@ -304,6 +560,462 @@ fn idris(text: &str, target: &str) -> Result<Records, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static UNIQUE: AtomicUsize = AtomicUsize::new(0);
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(label: &str) -> Self {
+            let root = std::env::temp_dir().join(format!(
+                "mimoid-0460-{label}-{}-{}",
+                std::process::id(),
+                UNIQUE.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&root).unwrap();
+            Self(root)
+        }
+
+        fn write(&self, relative: &str, text: &str) -> PathBuf {
+            let path = self.0.join(relative);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
+            fs::write(&path, text).unwrap();
+            path
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn write_synthetic_scalacheck(dir: &Scratch) -> (PathBuf, Vec<(&'static str, String)>) {
+        let files = [
+            ("build.sbt", "lazy val root = project.aggregate(core, bench)\n"),
+            (".github/workflows/ci.yml", "name: CI\n"),
+            ("project/build.properties", "sbt.version=1.13.2\n"),
+            ("project/plugin.sbt", "// sbt-typelevel 0.8.7\n"),
+            ("project/codegen.scala", "// codegen\n"),
+            ("project/CustomHeaderPlugin.scala", "// header\n"),
+        ];
+        dir.write(".fetched-rev", &format!("{SCALACHECK_REVISION}\n"));
+        let mut pins = Vec::with_capacity(files.len());
+        for (relative, body) in files {
+            let path = dir.write(relative, body);
+            let digest = crate::graph::sha256(&path).unwrap();
+            pins.push((relative, digest));
+        }
+        (dir.0.join("build.sbt"), pins)
+    }
+
+    #[test]
+    fn root_adr0460_a1_discovers_pinned_scalacheck_root() {
+        assert_eq!(
+            SCALACHECK_REVISION,
+            "0f4e6570eda0801b654f6bb55adf6ac9c1b86846"
+        );
+        assert_eq!(
+            SCALACHECK_AUDITED_INPUTS,
+            [
+                (
+                    "build.sbt",
+                    "a439eec97cdb4ce74193582b641cfe12e61ec298e51d390bace40185c3a213ff",
+                ),
+                (
+                    ".github/workflows/ci.yml",
+                    "ebda4a84a86cf8bcd75236c25c6aef8abf2ae7e893d343826bf18c0ecaf4495e",
+                ),
+                (
+                    "project/build.properties",
+                    "ac2fd3084c04237403800632cb0d5da979bf0dfa9bf88a1b83eac7b50f08b6b2",
+                ),
+                (
+                    "project/plugin.sbt",
+                    "f6e64037ee5f1d921c83be2a399cd344d96fa9f8f419e4d3e83d181b2e5d16a4",
+                ),
+                (
+                    "project/codegen.scala",
+                    "40f5b5f55dbf60b3baa38ee9a9ec2fd9f6f3299136f3bbe2bbfe0a7f5e3d98e6",
+                ),
+                (
+                    "project/CustomHeaderPlugin.scala",
+                    "a4a7984e33f9eee4f792b3a9f8499beb29c91d29ab5a322f6146f469d3bdf51d",
+                ),
+            ]
+        );
+
+        let dir = Scratch::new("a1");
+        let (definition, pins) = write_synthetic_scalacheck(&dir);
+        let borrowed: Vec<(&str, &str)> = pins.iter().map(|(k, v)| (*k, v.as_str())).collect();
+
+        let first =
+            scalacheck_jvm_root_with_pins(&definition, SCALACHECK_REVISION, &borrowed).unwrap();
+        let second =
+            scalacheck_jvm_root_with_pins(&definition, SCALACHECK_REVISION, &borrowed).unwrap();
+        assert_eq!(first, second);
+
+        // An unevaluated project/target build cache directory does not alter static metadata.
+        fs::create_dir(dir.0.join("project/target")).unwrap();
+        let with_cache =
+            scalacheck_jvm_root_with_pins(&definition, SCALACHECK_REVISION, &borrowed).unwrap();
+        assert_eq!(first, with_cache);
+
+        assert!(first.contains(&("entry", "rootJVM / Test / test".into())));
+        assert_eq!(
+            first
+                .iter()
+                .filter(|(kind, _)| *kind == "aggregate-dependency")
+                .map(|(_, value)| value.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "rootJVM / Test -> coreJVM / Test",
+                "rootJVM / Test -> bench / Test",
+            ]
+        );
+        assert!(first.contains(&(
+            "project-dependency",
+            "bench / Compile -> coreJVM / Compile".into()
+        )));
+        assert!(first.iter().any(|(kind, value)| {
+            *kind == "aggregate-plugin-source"
+                && value.contains("sbt-typelevel-ci_2.12_1.0-0.8.7-sources.jar")
+                && value.contains("60112be6e5b247bfbc5ee28945703bd07c6f01eb7008c04b6e49eb72f9e1c458")
+        }));
+        assert!(first.contains(&(
+            "generated-input",
+            "coreJVM / Compile: project/codegen.scala".into()
+        )));
+        assert_eq!(
+            first
+                .iter()
+                .filter(|(kind, _)| *kind == "generated-output")
+                .map(|(_, value)| value.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "coreJVM / Compile: org/scalacheck/ArbitraryArities.scala",
+                "coreJVM / Compile: org/scalacheck/GenArities.scala",
+                "coreJVM / Compile: org/scalacheck/CogenArities.scala",
+            ]
+        );
+        assert!(
+            first
+                .iter()
+                .any(|(kind, value)| *kind == "test-process" && value.contains("forks a child JVM"))
+        );
+        assert!(
+            first
+                .iter()
+                .filter(|(kind, _)| *kind == "unresolved-setting")
+                .count()
+                >= 3
+        );
+        assert!(
+            first
+                .iter()
+                .any(|(kind, value)| *kind == "execution" && value.starts_with("not-run;"))
+        );
+
+        // The real entry point must enforce the hardcoded ADR 0460 digests, rejecting synthetic bytes.
+        let error = inspect("scala3", &definition, "rootJVM").unwrap_err();
+        assert!(error.contains("SHA-256 mismatch"), "{error}");
+    }
+
+    #[test]
+    fn root_adr0460_a2_rejects_changed_or_external_build_input() {
+        let check = |name: &str,
+                     mutate: &dyn Fn(&Scratch, &Scratch),
+                     expected: &str,
+                     via_inspect: bool,
+                     target: &str| {
+            let dir = Scratch::new(&format!("a2-{name}"));
+            let outside = Scratch::new(&format!("a2-{name}-out"));
+            let (definition, pins) = write_synthetic_scalacheck(&dir);
+            let borrowed: Vec<(&str, &str)> = pins.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            mutate(&dir, &outside);
+            let result = if via_inspect {
+                inspect("scala3", &definition, target)
+            } else {
+                scalacheck_jvm_root_with_pins(&definition, SCALACHECK_REVISION, &borrowed)
+            };
+            let error = result.expect_err(&format!("expected rejection for case {name}"));
+            assert!(
+                error.contains(expected),
+                "case {name}: expected {expected:?}, got {error:?}"
+            );
+            assert!(
+                !error.contains("rootJVM / Test / test")
+                    && !error.contains("aggregate-dependency")
+                    && !error.contains("generated-output"),
+                "case {name}: static metadata leaked in error: {error:?}"
+            );
+        };
+
+        // Missing inputs and wrong filename.
+        check(
+            "missing-rev",
+            &|d, _| fs::remove_file(d.0.join(".fetched-rev")).unwrap(),
+            ".fetched-rev",
+            false,
+            "rootJVM",
+        );
+        check(
+            "missing-build-sbt",
+            &|d, _| fs::remove_file(d.0.join("build.sbt")).unwrap(),
+            "build.sbt",
+            false,
+            "rootJVM",
+        );
+        check(
+            "missing-plugin-sbt",
+            &|d, _| fs::remove_file(d.0.join("project/plugin.sbt")).unwrap(),
+            "project/plugin.sbt",
+            false,
+            "rootJVM",
+        );
+        check(
+            "missing-ci-yml",
+            &|d, _| fs::remove_file(d.0.join(".github/workflows/ci.yml")).unwrap(),
+            ".github/workflows/ci.yml",
+            false,
+            "rootJVM",
+        );
+        check(
+            "missing-project-dir",
+            &|d, _| fs::remove_dir_all(d.0.join("project")).unwrap(),
+            "project",
+            false,
+            "rootJVM",
+        );
+        {
+            let dir = Scratch::new("a2-wrong-filename");
+            let custom = dir.write("custom.sbt", "// not build.sbt\n");
+            let error = inspect("scala3", &custom, "rootJVM").unwrap_err();
+            assert!(
+                error.contains("custom.sbt") && error.contains("build.sbt"),
+                "{error}"
+            );
+        }
+
+        // Changed content / SHA-256 mismatch.
+        check(
+            "changed-build-sbt",
+            &|d, _| {
+                d.write("build.sbt", "lazy val root = project.aggregate(core)\n");
+            },
+            "build.sbt: SHA-256 mismatch",
+            false,
+            "rootJVM",
+        );
+        check(
+            "changed-ci-yml",
+            &|d, _| {
+                d.write(".github/workflows/ci.yml", "name: changed\n");
+            },
+            ".github/workflows/ci.yml: SHA-256 mismatch",
+            false,
+            "rootJVM",
+        );
+        check(
+            "changed-build-properties",
+            &|d, _| {
+                d.write("project/build.properties", "sbt.version=1.13.3\n");
+            },
+            "project/build.properties: SHA-256 mismatch",
+            false,
+            "rootJVM",
+        );
+        check(
+            "changed-codegen",
+            &|d, _| {
+                d.write("project/codegen.scala", "// altered\n");
+            },
+            "project/codegen.scala: SHA-256 mismatch",
+            false,
+            "rootJVM",
+        );
+
+        // Wrong revision.
+        check(
+            "wrong-revision",
+            &|d, _| {
+                d.write(".fetched-rev", "1111111111111111111111111111111111111111\n");
+            },
+            ".fetched-rev: expected pinned revision",
+            false,
+            "rootJVM",
+        );
+
+        // Extra build inputs in root and project/.
+        check(
+            "extra-root-sbt",
+            &|d, _| {
+                d.write("custom.sbt", "");
+            },
+            "custom.sbt: unexpected build input",
+            false,
+            "rootJVM",
+        );
+        check(
+            "extra-jvmopts",
+            &|d, _| {
+                d.write(".jvmopts", "-Xmx1G\n");
+            },
+            ".jvmopts: unexpected build input",
+            false,
+            "rootJVM",
+        );
+        check(
+            "extra-sbtopts",
+            &|d, _| {
+                d.write(".sbtopts", "-no-colors\n");
+            },
+            ".sbtopts: unexpected build input",
+            false,
+            "rootJVM",
+        );
+        check(
+            "extra-project-sbt",
+            &|d, _| {
+                d.write("project/custom.sbt", "");
+            },
+            "project/custom.sbt: unexpected build input",
+            false,
+            "rootJVM",
+        );
+        check(
+            "extra-project-hidden-sbt",
+            &|d, _| {
+                d.write("project/.custom.sbt", "");
+            },
+            "project/.custom.sbt: unexpected build input",
+            false,
+            "rootJVM",
+        );
+        check(
+            "extra-project-scala",
+            &|d, _| {
+                d.write("project/Extra.scala", "object Extra\n");
+            },
+            "project/Extra.scala: unexpected build input",
+            false,
+            "rootJVM",
+        );
+        check(
+            "nested-meta-build",
+            &|d, _| {
+                fs::create_dir(d.0.join("project/project")).unwrap();
+            },
+            "project/project: unexpected build input",
+            false,
+            "rootJVM",
+        );
+        check(
+            "project-target-file",
+            &|d, _| {
+                d.write("project/target", "not a dir");
+            },
+            "project/target: unexpected build input",
+            false,
+            "rootJVM",
+        );
+
+        // Non-JVM platforms via inspect().
+        check(
+            "platform-rootJS",
+            &|_, _| {},
+            "unsupported sbt entry rootJS",
+            true,
+            "rootJS",
+        );
+        check(
+            "platform-rootNative",
+            &|_, _| {},
+            "unsupported sbt entry rootNative",
+            true,
+            "rootNative",
+        );
+
+        // Symlinks escaping source root (must fail BEFORE reading or enumerating).
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+
+            check(
+                "symlink-build-sbt-outside",
+                &|d, out| {
+                    let ext = out.write("build.sbt", "different content outside root\n");
+                    fs::remove_file(d.0.join("build.sbt")).unwrap();
+                    symlink(ext, d.0.join("build.sbt")).unwrap();
+                },
+                "build.sbt: path resolves outside source root",
+                true,
+                "rootJVM",
+            );
+            check(
+                "symlink-fetched-rev-outside",
+                &|d, out| {
+                    let ext = out.write(".fetched-rev", "1111111111111111111111111111111111111111\n");
+                    fs::remove_file(d.0.join(".fetched-rev")).unwrap();
+                    symlink(ext, d.0.join(".fetched-rev")).unwrap();
+                },
+                ".fetched-rev: path resolves outside source root",
+                false,
+                "rootJVM",
+            );
+            check(
+                "symlink-project-dir-outside",
+                &|d, out| {
+                    let ext_project = out.0.join("project");
+                    fs::create_dir(&ext_project).unwrap();
+                    out.write("project/extra.sbt", "");
+                    fs::remove_dir_all(d.0.join("project")).unwrap();
+                    symlink(ext_project, d.0.join("project")).unwrap();
+                },
+                "project: path resolves outside source root",
+                false,
+                "rootJVM",
+            );
+            check(
+                "symlink-plugin-sbt-outside",
+                &|d, out| {
+                    let ext = out.write("plugin.sbt", "different outside\n");
+                    fs::remove_file(d.0.join("project/plugin.sbt")).unwrap();
+                    symlink(ext, d.0.join("project/plugin.sbt")).unwrap();
+                },
+                "project/plugin.sbt: path resolves outside source root",
+                false,
+                "rootJVM",
+            );
+            check(
+                "symlink-github-dir-outside",
+                &|d, out| {
+                    let ext_gh = out.0.join(".github");
+                    fs::create_dir_all(ext_gh.join("workflows")).unwrap();
+                    out.write(".github/workflows/ci.yml", "outside\n");
+                    fs::remove_dir_all(d.0.join(".github")).unwrap();
+                    symlink(ext_gh, d.0.join(".github")).unwrap();
+                },
+                ".github/workflows/ci.yml: path resolves outside source root",
+                false,
+                "rootJVM",
+            );
+            check(
+                "symlink-project-target-outside",
+                &|d, out| {
+                    let ext_target = out.0.join("target");
+                    fs::create_dir(&ext_target).unwrap();
+                    symlink(ext_target, d.0.join("project/target")).unwrap();
+                },
+                "project/target: unexpected build input",
+                false,
+                "rootJVM",
+            );
+        }
+    }
 
     #[test]
     fn root_adr0358_sbt_selects_jvm_test_dependencies() {

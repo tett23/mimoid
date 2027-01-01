@@ -27,6 +27,8 @@ const FATAL: &str = "ocaml_fatal";
 pub(crate) const FACTS: &str = "ending_facts";
 /// The channel of the standard error, in the library.
 const STDERR: &str = "Stdlib__stderr";
+/// The fallback formatter in `stdlib/printexc.ml` (replaces its `Obj.*`-based body).
+const PRINTEXC_TO_STRING_DEFAULT: &str = "Printexc__to_string_default";
 
 /// What the message of an exception shows (`runtime/printexc.c`).
 struct ExceptionShape {
@@ -95,6 +97,7 @@ pub(crate) fn add_functions(sources: &[SourceText], mods: &mut Vec<FrontendCoreM
         unit()
     };
     let shapes = shapes(&facts, mods);
+    patch_printexc(mods, &shapes);
     let body = if writes { to_stderr("s") } else { unit() };
     let put = simple_fn(PUT_STDERR, false, vec!["s".to_owned()], body);
     let mut output = make_module("ocaml", builtin_ctors(), vec![put]);
@@ -130,19 +133,15 @@ fn to_stderr(s: &str) -> FrontendExpr {
     let_in("_w", write, unit())
 }
 
-fn ending(shapes: &[ExceptionShape], at_exit: &FrontendExpr) -> Vec<FrontendFunc> {
-    let exit = |code: &str| prim(PrimOp::BitAnd, vec![var(code), int(255)]);
-    let exit_alt = |body: FrontendExpr| {
-        predef_exception(EXIT).map(|(ctor_name, tag, _)| FrontendAlt {
-            tag,
-            ctor_name,
-            bindings: vec!["n".to_owned()],
-            body,
-        })
-    };
+fn shape_case(
+    param: &str,
+    shapes: &[ExceptionShape],
+    mut format: impl FnMut(&ExceptionShape, &[String]) -> FrontendExpr,
+    fallback: FrontendExpr,
+    initial: Vec<FrontendAlt>,
+) -> FrontendExpr {
     let mut fresh = Fresh::with_prefix("_x");
-    let fatal = |text: FrontendExpr| app(FATAL, vec![text]);
-    let mut alts: Vec<FrontendAlt> = exit_alt(exit("n")).into_iter().collect();
+    let mut alts = initial;
     for shape in shapes {
         let bindings: Vec<String> = (0..if shape.tuple { 1 } else { shape.args.len() })
             .map(|_| fresh.fresh("a"))
@@ -153,12 +152,12 @@ fn ending(shapes: &[ExceptionShape], at_exit: &FrontendExpr) -> Vec<FrontendFunc
             let alt = FrontendAlt {
                 tag,
                 ctor_name,
-                body: fatal(shape.text(&fields)),
+                body: format(shape, &fields),
                 bindings: fields,
             };
             case_expr(var(&bindings[0]), vec![alt], None)
         } else {
-            fatal(shape.text(&bindings))
+            format(shape, &bindings)
         };
         alts.push(FrontendAlt {
             tag: shape.tag,
@@ -167,7 +166,81 @@ fn ending(shapes: &[ExceptionShape], at_exit: &FrontendExpr) -> Vec<FrontendFunc
             body,
         });
     }
-    let uncaught = case_expr(var("e"), alts, Some(fatal(str_lit("_"))));
+    case_expr(var(param), alts, Some(fallback))
+}
+
+fn loc_message(args: &[String], span: i64, message: &str) -> FrontendExpr {
+    let append = |a, b| prim(PrimOp::Append, vec![a, b]);
+    let line = prim(PrimOp::IntToStr, vec![var(&args[1])]);
+    let start = prim(PrimOp::IntToStr, vec![var(&args[2])]);
+    let end = prim(
+        PrimOp::IntToStr,
+        vec![prim(PrimOp::Add, vec![var(&args[2]), int(span)])],
+    );
+    [
+        str_lit("File \""),
+        var(&args[0]),
+        str_lit("\", line "),
+        line,
+        str_lit(", characters "),
+        start,
+        str_lit("-"),
+        end,
+        str_lit(format!(": {message}")),
+    ]
+    .into_iter()
+    .rev()
+    .reduce(|rest, part| append(part, rest))
+    .unwrap_or_else(|| str_lit(""))
+}
+
+fn printexc_text(shape: &ExceptionShape, args: &[String]) -> FrontendExpr {
+    match shape.symbol.as_str() {
+        "Out_of_memory" => str_lit("Out of memory"),
+        "Stack_overflow" => str_lit("Stack overflow"),
+        "Match_failure" if args.len() == 3 => loc_message(args, 5, "Pattern matching failed"),
+        "Assert_failure" if args.len() == 3 => loc_message(args, 6, "Assertion failed"),
+        "Undefined_recursive_module" if args.len() == 3 => {
+            loc_message(args, 6, "Undefined recursive module")
+        }
+        _ => shape.text(args),
+    }
+}
+
+/// Replace `Printexc.to_string_default` (which relies on `Obj.tag`/`Obj.size`/`Obj.field`)
+/// with the statically collected exception shapes, preserving `Printexc.register_printer`.
+fn patch_printexc(mods: &mut [FrontendCoreModule], shapes: &[ExceptionShape]) {
+    for m in mods {
+        if let Some(f) = m
+            .funcs
+            .iter_mut()
+            .find(|f| f.name == PRINTEXC_TO_STRING_DEFAULT)
+            && let Some(param) = f.params.first().cloned()
+        {
+            f.body = shape_case(&param, shapes, printexc_text, str_lit("_"), Vec::new());
+            return;
+        }
+    }
+}
+
+fn ending(shapes: &[ExceptionShape], at_exit: &FrontendExpr) -> Vec<FrontendFunc> {
+    let exit = |code: &str| prim(PrimOp::BitAnd, vec![var(code), int(255)]);
+    let exit_alt = |body: FrontendExpr| {
+        predef_exception(EXIT).map(|(ctor_name, tag, _)| FrontendAlt {
+            tag,
+            ctor_name,
+            bindings: vec!["n".to_owned()],
+            body,
+        })
+    };
+    let fatal = |text: FrontendExpr| app(FATAL, vec![text]);
+    let uncaught = shape_case(
+        "e",
+        shapes,
+        |shape, args| fatal(shape.text(args)),
+        fatal(str_lit("_")),
+        exit_alt(exit("n")).into_iter().collect(),
+    );
     // `exit` in a function of `at_exit` ends the program; another exception is ignored
     // (`runtime/printexc.c`, `default_fatal_uncaught_exception`).
     let run = try_catch(

@@ -127,6 +127,9 @@ pub struct ModuleEntry {
     /// F# `.fsi` signature visibility filter (ADR 0080): when `Some`, only listed names stay
     /// public outside the implementation module.
     pub signature_public: Option<BTreeSet<String>>,
+    /// Value names of a complete explicit OCaml interface. This records which functions
+    /// can be specialized inside the implementation without changing cross-module lookup.
+    pub interface_values: Option<BTreeSet<String>>,
     /// Literal constant values (`enum` cases and `[<Literal>]`) for expressions and patterns.
     pub literals: BTreeMap<String, LiteralValue>,
     /// Type member and interface metadata exported by this module.
@@ -149,6 +152,7 @@ impl ModuleEntry {
             includes: Vec::new(),
             auto_open: false,
             signature_public: None,
+            interface_values: None,
             literals: BTreeMap::new(),
             type_infos: BTreeMap::new(),
             ret_types: BTreeMap::new(),
@@ -202,6 +206,12 @@ impl NameEnv {
                         Some(ref mut cur) => cur.extend(sig.iter().cloned()),
                         None => entry.signature_public = Some(sig.clone()),
                     }
+                }
+                if let Some(values) = &m.interface_values {
+                    entry
+                        .interface_values
+                        .get_or_insert_with(BTreeSet::new)
+                        .extend(values.iter().cloned());
                 }
                 for (k, v) in &m.literals {
                     entry.literals.insert(k.clone(), v.clone());

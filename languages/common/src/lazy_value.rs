@@ -93,6 +93,8 @@ pub struct RecValues {
     /// What is computed before the group: the cells, and the `let`s around lazy values.
     before: Vec<(String, FrontendExpr)>,
     bindings: Vec<(String, CycleMode, FrontendExpr)>,
+    /// Mutable record field writes that run once the group is allocated.
+    after: Vec<(String, FrontendExpr)>,
     /// What the patterns do that do not match, by the name of the join point.
     failures: BTreeMap<String, FrontendExpr>,
 }
@@ -105,6 +107,7 @@ impl RecValues {
             names: names.into_iter().collect(),
             before: Vec::new(),
             bindings: Vec::new(),
+            after: Vec::new(),
             failures: BTreeMap::new(),
         }
     }
@@ -131,6 +134,9 @@ impl RecValues {
         if let Some(rest) = self.take_lazy(f, &value) {
             value = rest;
         }
+        if let Some(rest) = self.take_ref_cells(f, &value) {
+            value = rest;
+        }
         // Another name of a constructor of the group.
         if let FrontendExpr::Var(other) = &value
             && let Some((_, _, con @ FrontendExpr::MakeCon { .. })) =
@@ -149,10 +155,62 @@ impl RecValues {
     /// `body` with the bindings.
     #[must_use]
     pub fn around(self, body: FrontendExpr) -> FrontendExpr {
+        let body = self
+            .after
+            .into_iter()
+            .rev()
+            .fold(body, |b, (v, e)| let_in(v, e, b));
+        let body = if self.bindings.is_empty() {
+            body
+        } else {
+            let_rec(self.bindings, body)
+        };
         self.before
             .into_iter()
             .rev()
-            .fold(let_rec(self.bindings, body), |b, (v, e)| let_in(v, e, b))
+            .fold(body, |b, (v, e)| let_in(v, e, b))
+    }
+
+    /// Replace cyclic `RefNew` cells nested inside `MakeCon` with pre-allocated cells
+    /// patched after the group is constructed.
+    fn take_ref_cells(&mut self, f: &mut Fresh, e: &FrontendExpr) -> Option<FrontendExpr> {
+        let FrontendExpr::MakeCon {
+            tag,
+            ctor_name,
+            fields,
+        } = e
+        else {
+            return None;
+        };
+        let mut changed = false;
+        let mut out = Vec::with_capacity(fields.len());
+        for field in fields {
+            match field {
+                FrontendExpr::Prim {
+                    op: PrimOp::RefNew,
+                    args,
+                    ..
+                } if args.len() == 1 && self.needs_group(&args[0]) => {
+                    let cell = f.fresh("_lr");
+                    self.before
+                        .push((cell.clone(), p1(PrimOp::RefNew, FrontendExpr::IntLit(0))));
+                    self.after.push((
+                        f.fresh("_lrs"),
+                        p2(PrimOp::RefSet, var(&cell), args[0].clone()),
+                    ));
+                    changed = true;
+                    out.push(var(cell));
+                }
+                nested => match self.take_ref_cells(f, nested) {
+                    Some(replaced) => {
+                        changed = true;
+                        out.push(replaced);
+                    }
+                    None => out.push(nested.clone()),
+                },
+            }
+        }
+        changed.then(|| make_con(*tag, ctor_name.clone(), out))
     }
 
     /// The body of the `let` `e`, whose value is computed before it.

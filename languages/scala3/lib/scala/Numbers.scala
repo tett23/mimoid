@@ -73,6 +73,58 @@ package scala.runtime {
     private def invalid(s: String): Long =
       throw new NumberFormatException("For input string: \"" + s + "\"")
 
+    private def unsignedDigit(c: Int, radix: Int): Int = {
+      val d =
+        if c >= 48 && c <= 57 then c - 48
+        else if c >= 65 && c <= 90 then c - 55
+        else if c >= 97 && c <= 122 then c - 87
+        else -1
+      if d >= 0 && d < radix then d else -1
+    }
+
+    private def parseUnsignedLoop(s: String, i: Int, n: Int, radix: Long, acc: Long, limit: Long): Long =
+      if i >= n then acc
+      else {
+        val d = unsignedDigit(__mimoid_scala_byte(s, i), radix.toInt)
+        if d < 0 then invalid(s)
+        else {
+          val maxBefore = limit / radix
+          if acc > maxBefore || acc * radix > limit - d.toLong then
+            throw new NumberFormatException(
+              "String value " + s + " exceeds range of unsigned int.")
+          else parseUnsignedLoop(s, i + 1, n, radix, acc * radix + d.toLong, limit)
+        }
+      }
+
+    def parseUnsignedInt(s: String, radix: Int): Int = {
+      if s == null then throw new NumberFormatException("Cannot parse null string")
+      else if radix < 2 then
+        throw new NumberFormatException("radix " + radix + " less than Character.MIN_RADIX")
+      else if radix > 36 then
+        throw new NumberFormatException("radix " + radix + " greater than Character.MAX_RADIX")
+      else {
+        val n = s.length
+        if n == 0 then invalid(s)
+        else {
+          val first = __mimoid_scala_byte(s, 0)
+          if first == 45 then
+            throw new NumberFormatException("Illegal leading minus sign on unsigned string " + s + ".")
+          else {
+            val start = if first == 43 then 1 else 0
+            if start >= n then invalid(s)
+            else parseUnsignedLoop(s, start, n, radix.toLong, 0L, 4294967295L).toInt
+          }
+        }
+      }
+    }
+
+    def parseUnsignedInt10(s: String): Int = parseUnsignedInt(s, 10)
+
+    def rotateLeftLong(i: Long, distance: Int): Long = {
+      val d = distance & 63
+      if d == 0 then i else (i << d) | (i >>> (64 - d))
+    }
+
     private def small(s: String, min: Long): Long = read(s, -2147483648L) match {
       case Some(n) =>
         if n < min || n > -1L - min then

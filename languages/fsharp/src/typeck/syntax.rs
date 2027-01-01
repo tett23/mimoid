@@ -49,6 +49,28 @@ pub(crate) fn core_of(n: &CstNode) -> &CstNode {
         .unwrap_or(n)
 }
 
+/// Unwrap `arg_expr` through parenthesized wrappers to a 2-tuple `(first, second)`.
+pub(crate) fn unwrap_srtp_tuple_pair(mut node: &CstNode) -> Option<(&CstNode, &CstNode)> {
+    loop {
+        let c = core_of(node);
+        if c.kind == "TupleExpr" {
+            let items = c.child_rules("RangeExpr");
+            if let [a, b] = items.as_slice() {
+                return Some((a, b));
+            }
+            return None;
+        }
+        if c.kind == "AtomCore"
+            && let Some(pb) = c.child_rule("ParenBody")
+            && let Some(ba) = pb.child_rule("BlockAt")
+        {
+            node = ba;
+            continue;
+        }
+        return None;
+    }
+}
+
 /// Whether an item of a block is only an expression.
 pub(crate) fn is_plain(item: &CstNode) -> bool {
     item.child_rule("TypedExpr").is_some()

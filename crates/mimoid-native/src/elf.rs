@@ -34,6 +34,7 @@ const R_X86_64_PC32: u32 = 2;
 const R_X86_64_PLT32: u32 = 4;
 const R_AARCH64_ADR_PREL_PG_HI21: u32 = 275;
 const R_AARCH64_ADD_ABS_LO12_NC: u32 = 277;
+const R_AARCH64_LDST64_ABS_LO12_NC: u32 = 286;
 const R_AARCH64_JUMP26: u32 = 282;
 const R_AARCH64_CALL26: u32 = 283;
 
@@ -740,7 +741,7 @@ pub fn emit_elf_obj(obj: &NativeObject, machine: ElfMachine, os: NativeOsKind) -
                     }
                 }
             }
-            RelocKind::Aarch64AdrpAddPage21 => {
+            RelocKind::Aarch64AdrpAddPage21 | RelocKind::Aarch64AdrpLdrPage21 => {
                 let (sec_sym, addend) = match &r.target {
                     RelocTarget::Rodata(off) => (2u64, *off as i64),
                     RelocTarget::Data(off) => (3u64, *off as i64),
@@ -751,6 +752,11 @@ pub fn emit_elf_obj(obj: &NativeObject, machine: ElfMachine, os: NativeOsKind) -
                         (u64::from(sidx), 0i64)
                     }
                 };
+                let lo12 = if r.kind == RelocKind::Aarch64AdrpLdrPage21 {
+                    R_AARCH64_LDST64_ABS_LO12_NC
+                } else {
+                    R_AARCH64_ADD_ABS_LO12_NC
+                };
                 relas.push((
                     r.offset as u64,
                     (sec_sym << 32) | u64::from(R_AARCH64_ADR_PREL_PG_HI21),
@@ -758,7 +764,7 @@ pub fn emit_elf_obj(obj: &NativeObject, machine: ElfMachine, os: NativeOsKind) -
                 ));
                 relas.push((
                     (r.offset + 4) as u64,
-                    (sec_sym << 32) | u64::from(R_AARCH64_ADD_ABS_LO12_NC),
+                    (sec_sym << 32) | u64::from(lo12),
                     addend,
                 ));
             }
@@ -781,15 +787,20 @@ pub fn emit_elf_obj(obj: &NativeObject, machine: ElfMachine, os: NativeOsKind) -
                     }
                 }
             }
-            RelocKind::X86LeaRipRel32 => {
+            RelocKind::X86LeaRipRel32 | RelocKind::X86CmpRipRel32 => {
+                let adj = if r.kind == RelocKind::X86CmpRipRel32 {
+                    5i64
+                } else {
+                    4i64
+                };
                 let (sec_sym, addend) = match &r.target {
-                    RelocTarget::Rodata(off) => (2u64, *off as i64 - 4),
-                    RelocTarget::Data(off) => (3u64, *off as i64 - 4),
+                    RelocTarget::Rodata(off) => (2u64, *off as i64 - adj),
+                    RelocTarget::Data(off) => (3u64, *off as i64 - adj),
                     RelocTarget::Func(name) => {
                         let Some(&sidx) = sym_idx_map.get(name) else {
                             continue;
                         };
-                        (u64::from(sidx), -4i64)
+                        (u64::from(sidx), -adj)
                     }
                 };
                 relas.push((
@@ -1001,7 +1012,7 @@ fn patch_exec_reloc(
             let diff_words = (target_vm as i64 - insn_vm as i64) >> 2;
             patch_arm64_b26(text, offset, diff_words as i32);
         }
-        RelocKind::Aarch64AdrpAddPage21 => {
+        RelocKind::Aarch64AdrpAddPage21 | RelocKind::Aarch64AdrpLdrPage21 => {
             let page_diff = ((target_vm & !0xFFF) as i64 - (insn_vm & !0xFFF) as i64) >> 12;
             let immlo = ((page_diff as u32) & 0x3) << 29;
             let immhi = (((page_diff as u32) >> 2) & 0x7_FFFF) << 5;
@@ -1015,17 +1026,26 @@ fn patch_exec_reloc(
             text[offset..offset + 4].copy_from_slice(&adrp.to_le_bytes());
 
             let pageoff = (target_vm & 0xFFF) as u32;
-            let mut add = u32::from_le_bytes([
+            let lo12_imm = if kind == RelocKind::Aarch64AdrpLdrPage21 {
+                pageoff >> 3
+            } else {
+                pageoff
+            };
+            let mut second = u32::from_le_bytes([
                 text[offset + 4],
                 text[offset + 5],
                 text[offset + 6],
                 text[offset + 7],
             ]);
-            add = (add & 0xFFC0_03FF) | (pageoff << 10);
-            text[offset + 4..offset + 8].copy_from_slice(&add.to_le_bytes());
+            second = (second & 0xFFC0_03FF) | (lo12_imm << 10);
+            text[offset + 4..offset + 8].copy_from_slice(&second.to_le_bytes());
         }
         RelocKind::X86CallRel32 | RelocKind::X86JmpRel32 | RelocKind::X86LeaRipRel32 => {
             let disp = (target_vm as i64) - (insn_vm as i64 + 4);
+            text[offset..offset + 4].copy_from_slice(&(disp as i32).to_le_bytes());
+        }
+        RelocKind::X86CmpRipRel32 => {
+            let disp = (target_vm as i64) - (insn_vm as i64 + 5);
             text[offset..offset + 4].copy_from_slice(&(disp as i32).to_le_bytes());
         }
     }

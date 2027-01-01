@@ -2,9 +2,10 @@
 
 use super::syntax::constant;
 use super::{
-    ARRAY, BIGINT, BOOL, CHAR, EXN, FLOAT, FLOAT32, INT, Infer, Kind, LAZY, LIST, OBJ, OPTION, REF,
-    RESULT, SEQ, STRING, STRING_COMPARISON, STRING_SPLIT_OPTIONS, Scheme, TESTED, UNIT,
-    VALUE_OPTION, of, string_comparison_value, string_split_options_value, tuple,
+    ARRAY, BIGINT, BOOL, CHAR, EXN, FLOAT, FLOAT32, HASH_SET, INT, Infer, Kind, LAZY, LIST,
+    NUMBER_STYLES, OBJ, OPTION, REF, REGEX, REGEX_OPTIONS, RESULT, SEQ, STRING, STRING_COMPARISON,
+    STRING_SPLIT_OPTIONS, Scheme, TESTED, UNIT, VALUE_OPTION, builtin_enum_value, is_regex, of,
+    tuple,
 };
 use crate::lower::ActiveCase;
 use crate::lower::{
@@ -67,6 +68,10 @@ fn known_type(name: &str) -> Option<(&'static str, usize)> {
         "Lazy" => (LAZY, 1),
         "StringComparison" => (STRING_COMPARISON, 0),
         "StringSplitOptions" => (STRING_SPLIT_OPTIONS, 0),
+        "Regex" => (REGEX, 0),
+        "RegexOptions" => (REGEX_OPTIONS, 0),
+        "NumberStyles" => (NUMBER_STYLES, 0),
+        "HashSet" => (HASH_SET, 1),
         "Result" => (RESULT, 2),
         "Map" => ("Map", 2),
         "Set" => ("Set", 1),
@@ -229,7 +234,7 @@ impl Infer<'_> {
 
     /// A type variable of an annotation: the parameter of the declared type, or a type that
     /// the declaration determines.
-    fn type_variable(&mut self, name: &str) -> Ty {
+    pub(super) fn type_variable(&mut self, name: &str) -> Ty {
         let name = name.trim_start_matches(['\'', '^']);
         if name == "_" {
             return self.s.fresh();
@@ -542,14 +547,46 @@ impl Infer<'_> {
         }
     }
 
+    /// Expand a type abbreviation prefix for `System.Text.RegularExpressions.Regex`, e.g. `R`
+    /// where `type R = System.Text.RegularExpressions.Regex`.
+    pub(super) fn is_regex_path(&self, path: &[String]) -> bool {
+        if is_regex(path) {
+            return true;
+        }
+        let [alias] = path else {
+            return false;
+        };
+        let Some(p) = self.find_type(std::slice::from_ref(alias)) else {
+            return false;
+        };
+        let Some(Kind::Abbreviation(Ty::Con(target))) = self.type_def(&p).map(|d| &d.kind) else {
+            return false;
+        };
+        target == REGEX || is_regex(&target.split('.').map(str::to_owned).collect::<Vec<_>>())
+    }
+
+    /// Expand a type abbreviation prefix for a known .NET enum constant, e.g. `RO.Compiled`
+    /// where `type RO = System.Text.RegularExpressions.RegexOptions`.
+    pub(super) fn builtin_enum_member(&self, path: &[String]) -> Option<(&'static str, i64)> {
+        if let Some(found) = builtin_enum_value(path) {
+            return Some(found);
+        }
+        let [alias, member] = path else {
+            return None;
+        };
+        let p = self.find_type(std::slice::from_ref(alias))?;
+        let Kind::Abbreviation(Ty::Con(target)) = &self.type_def(&p)?.kind else {
+            return None;
+        };
+        let mut expanded: Vec<String> = target.split('.').map(str::to_owned).collect();
+        expanded.push(member.clone());
+        builtin_enum_value(&expanded)
+    }
+
     /// The type of the literal or the enumeration case `path`.
     pub(super) fn literal(&mut self, path: &[String]) -> Option<Ty> {
         let Some(value) = self.names.lookup_literal(path, true) else {
-            return string_comparison_value(path)
-                .map(|_| Ty::con(STRING_COMPARISON))
-                .or_else(|| {
-                    string_split_options_value(path).map(|_| Ty::con(STRING_SPLIT_OPTIONS))
-                });
+            return self.builtin_enum_member(path).map(|(ty, _)| Ty::con(ty));
         };
         if let Some((_, qualifier)) = path.split_last()
             && let Some(p) = self.find_type(qualifier)

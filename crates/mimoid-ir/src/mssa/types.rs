@@ -1891,7 +1891,8 @@ pub(super) fn infer_func_vreg_types(
                     | SsaInst::StoreField { .. }
                     | SsaInst::MakeImmortal { .. }
                     | SsaInst::MakeCyclic { .. }
-                    | SsaInst::ExcThrow { .. } => {}
+                    | SsaInst::ExcThrow { .. }
+                    | SsaInst::Safepoint => {}
                     SsaInst::ThunkYield { dst, .. } => {
                         changed |= update_vreg_type(&mut types, *dst, Some(ValType::Unknown));
                     }

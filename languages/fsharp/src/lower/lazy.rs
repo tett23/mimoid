@@ -74,7 +74,7 @@ impl LowerCtx {
                     return None;
                 }
                 let place = (place_of(atomic).0, place_of(pf).1);
-                let table = self.env.inference.tables.get(self.input_index);
+                let table = self.active_table();
                 let ty = table.and_then(|t| t.get(place)).cloned();
                 return Some((self.default_value(ty.as_ref()), i + 1));
             }
@@ -92,7 +92,7 @@ impl LowerCtx {
             return false;
         };
         let place = (place_of(atomic).0, place_of(receiver).1);
-        let table = self.env.inference.tables.get(self.input_index);
+        let table = self.active_table();
         last.child_rule("DotTarget")
             .is_some_and(|t| dot_target_name(t) == "Force")
             && table

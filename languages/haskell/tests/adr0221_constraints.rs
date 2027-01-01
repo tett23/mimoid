@@ -47,8 +47,9 @@ fn shape(core: &FrontendCoreModule) -> (usize, u64, u64) {
 /// ADR 0297 and the `sconcat` of ADR 0200 changed them with the base library, and root ADR 0281 with
 /// the spelling of symbols, and ADR 0199 with the modules of containers. `c3751fb9` (ADR 0353)
 /// expanded `_Dict_Foreign.Storable.Storable` from 6 to 8 fields (`peekElemOff`, `pokeElemOff`),
-/// and `f24b7c08` replaced `IOException` (5 fields) with `IOError` (6 fields) and added
-/// `GHC.Internal.CInt` to `BEFORE_EXCEPTIONS`. They change with both: take them again, then, at the commit before and after the change of the solver.
+/// `f24b7c08` replaced `IOException` (5 fields) with `IOError` (6 fields) and added
+/// `GHC.Internal.CInt` to `BEFORE_EXCEPTIONS`, and root ADR 0250 and 0251 added `MaskingState`
+/// and `BlockedIndefinitelyOnSTM` in `GHC.Internal.Exception`. They change with both: take them again, then, at the commit before and after the change of the solver.
 #[test]
 fn adr0221_i11_single_parameter_output_is_unchanged() {
     let program = r##"module Main where
@@ -118,7 +119,7 @@ main = do
     );
     assert_eq!(
         shape(&out.core),
-        (499, 1_588_928_927_895_424_311, 1_281_198_465_428_707_055)
+        (499, 1_588_928_927_895_424_311, 7_672_479_546_716_160_527)
     );
 }
 

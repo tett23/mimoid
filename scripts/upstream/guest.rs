@@ -1,4 +1,4 @@
-//! ADR 0373 host-side admission for fixed Linux guest materials.
+//! ADR 0373 / ADR 0455 host-side admission for fixed Linux guest materials.
 //!
 //! Static verification grants no authority to start a VM or execute a workload.
 //! Live enforcement must be verified by a trusted guest transport before that
@@ -8,7 +8,12 @@
 //! A separately approved SHA-256 pins the guest plan. Version 1 is TSV:
 //! `version 1`, `backend linux-selinux-cgroup2`, `arch aarch64|x86_64`,
 //! and one `artifact ROLE BUNDLE_RELATIVE_PATH SHA256` per required role.
+//! Version 2 keeps all version 1 roles and adds `qemu`, `qemu-img`,
+//! `initramfs`, `kernel-cmdline`, and `input-media`.
 //! The existing ADR 0368 closure and ADR 0370 approval remain separate records.
+
+#[path = "guest_qemu.rs"]
+pub(crate) mod qemu;
 
 use crate::{closure, graph, splice_manifest};
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,6 +24,22 @@ const ROLES: &[&str] = &[
     "launcher",
     "image",
     "kernel",
+    "selinux-policy",
+    "broker",
+    "adapter",
+    "reference-closure",
+    "mimoid-closure",
+    "approval",
+];
+pub(crate) const V2_ROLES: &[&str] = &[
+    "launcher",
+    "qemu",
+    "qemu-img",
+    "image",
+    "kernel",
+    "initramfs",
+    "kernel-cmdline",
+    "input-media",
     "selinux-policy",
     "broker",
     "adapter",
@@ -38,9 +59,11 @@ pub(crate) struct GuestArtifact {
 /// guest handle or a declaration about the running kernel or supervisor.
 #[derive(Debug)]
 pub(crate) struct GuestPlan {
+    pub(crate) version: u8,
     pub(crate) arch: String,
     pub(crate) sha256: String,
     pub(crate) artifacts: BTreeMap<String, GuestArtifact>,
+    pub(crate) kernel_cmdline: Option<String>,
 }
 
 impl GuestPlan {
@@ -105,9 +128,11 @@ pub(crate) fn preflight(plan: &Path, approved_plan_sha256: &str) -> Result<Guest
 
     let rows = std::str::from_utf8(&bytes).map_err(|_| "guest plan is not UTF-8")?;
     let mut rows = rows.lines().enumerate();
-    if rows.next().map(|(_, row)| row) != Some("version\t1") {
-        return Err("expected guest plan version 1".into());
-    }
+    let (version, required_roles) = match rows.next().map(|(_, row)| row) {
+        Some("version\t1") => (1u8, ROLES),
+        Some("version\t2") => (2u8, V2_ROLES),
+        _ => return Err("expected guest plan version 1 or 2".into()),
+    };
     let mut backend = false;
     let mut arch = None;
     let mut artifacts = BTreeMap::<String, GuestArtifact>::new();
@@ -130,7 +155,7 @@ pub(crate) fn preflight(plan: &Path, approved_plan_sha256: &str) -> Result<Guest
                 arch = Some((*value).to_owned());
             }
             ["artifact", role, relative, sha256]
-                if ROLES.contains(role) && graph::is_sha256(sha256) =>
+                if required_roles.contains(role) && graph::is_sha256(sha256) =>
             {
                 if artifacts.contains_key(*role) {
                     return Err(format!("duplicate guest artifact role {role}"));
@@ -156,23 +181,40 @@ pub(crate) fn preflight(plan: &Path, approved_plan_sha256: &str) -> Result<Guest
         return Err(format!("expected guest backend {BACKEND}"));
     }
     let arch = arch.ok_or("guest plan has no supported architecture")?;
-    for role in ROLES {
+    for role in required_roles {
         if !artifacts.contains_key(*role) {
             return Err(format!("guest plan is missing {role}"));
         }
     }
     let reference = &artifacts["reference-closure"];
     let mimoid = &artifacts["mimoid-closure"];
-    closure::verify_pair(&reference.path, &mimoid.path)
+    let (ref_norm, mimoid_norm) = closure::verify_pair(&reference.path, &mimoid.path)
         .map_err(|error| format!("guest closure pair: {error}"))?;
     // Static preflight does not hold or authorize a live snapshot. Recheck
     // the digests after the shared closure reader has inspected the files.
     graph::verify_digest(&reference.path, &reference.sha256)?;
     graph::verify_digest(&mimoid.path, &mimoid.sha256)?;
+    let kernel_cmdline = if version == 2 {
+        let cmdline_artifact = &artifacts["kernel-cmdline"];
+        let cmdline =
+            qemu::read_verified_kernel_cmdline(&cmdline_artifact.path, &cmdline_artifact.sha256)?;
+        let media = &artifacts["input-media"];
+        qemu::verify_input_media_against_closures(
+            &media.path,
+            &media.sha256,
+            &ref_norm,
+            &mimoid_norm,
+        )?;
+        Some(cmdline)
+    } else {
+        None
+    };
     Ok(GuestPlan {
+        version,
         arch,
         sha256: digest,
         artifacts,
+        kernel_cmdline,
     })
 }
 

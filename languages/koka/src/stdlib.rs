@@ -413,6 +413,7 @@ impl<'a> BinReader<'a> {
                 ret_types: BTreeMap::new(),
                 suffix_includes,
                 labels: BTreeMap::new(),
+                interface_values: None,
             });
         }
         Some(ModuleInterface {

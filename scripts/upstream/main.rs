@@ -1,10 +1,17 @@
 mod adapters;
 mod cabal;
 mod closure;
+mod dir_enum;
 mod discovery;
+#[allow(dead_code)]
+mod dream_cram;
+#[allow(dead_code)]
+mod dream_loopback;
 mod evidence;
 mod graph;
 mod guest;
+#[allow(dead_code)]
+mod guest_lifecycle;
 mod inventory;
 mod isolation;
 mod ocaml_expect;

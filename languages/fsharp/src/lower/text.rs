@@ -25,8 +25,8 @@ use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, PrimOp as P};
 use mimoid_lang_common::exact;
 use mimoid_lang_common::infer::{Display, is_determined};
 use mimoid_lang_common::ir::{
-    app, bool_lit, case_expr, if_else, int, let_in, make_con, p1, p2, simple_fn, str_lit,
-    unsupported, var,
+    app, bool_lit, case_expr, float_lit, if_else, int, let_in, make_con, p1, p2, simple_fn,
+    str_lit, unsupported, var,
 };
 use mimoid_lang_common::names::{ModulePath, qualified_symbol};
 use mimoid_lang_common::peghs::CstNode;
@@ -857,7 +857,7 @@ impl LowerCtx {
         })
     }
 
-    fn is_null_str(x: &str) -> FrontendExpr {
+    pub(super) fn is_null_str(x: &str) -> FrontendExpr {
         if_else(
             p1(P::ExactIsSmall, var(x)),
             p2(P::Eq, var(x), int(0)),
@@ -874,7 +874,7 @@ impl LowerCtx {
         if_else(is_upper, p2(P::Add, var(b), int(32)), var(b))
     }
 
-    fn string_equals_ordinal(&mut self) -> String {
+    pub(super) fn string_equals_ordinal(&mut self) -> String {
         self.runtime("string_equals_ordinal", |ctx, name| {
             let body = if_else(
                 Self::is_null_str("a"),
@@ -1458,6 +1458,131 @@ impl LowerCtx {
         Ok(TypedExpr::string(expr).of_type(&Ty::con(STRING)))
     }
 
+    /// `System.String(chars: char[])` or `System.String(chars: char[], startIndex: int, length: int)`.
+    pub(super) fn new_system_string(
+        &mut self,
+        node: &CstNode,
+        args: Vec<TypedExpr>,
+    ) -> Result<TypedExpr, String> {
+        let [arg] = args.as_slice() else {
+            return Err(error_at(node, "unsupported call of `System.String`"));
+        };
+        let loop_fn = self.runtime("string_from_chars_slice", |ctx, name| {
+            let loop_name = format!("{name}__loop");
+            ctx.define(
+                &loop_name,
+                &["arr", "i", "end", "acc"],
+                if_else(
+                    p2(P::Ge, var("i"), var("end")),
+                    var("acc"),
+                    app(
+                        &loop_name,
+                        vec![
+                            var("arr"),
+                            p2(P::Add, var("i"), int(1)),
+                            var("end"),
+                            append(
+                                var("acc"),
+                                p1(P::CharToStr, p2(P::ArrayGet, var("arr"), var("i"))),
+                            ),
+                        ],
+                    ),
+                ),
+            );
+            let is_null = if_else(
+                p1(P::ExactIsSmall, var("arr")),
+                p2(P::Eq, var("arr"), int(0)),
+                bool_lit(false),
+            );
+            let len = p1(P::ArrayLen, var("arr"));
+            let out_of_range = exceptions::raise(
+                "System.ArgumentOutOfRangeException",
+                str_lit("StartIndex and length must refer to a location within the string."),
+            );
+            let bad_bounds = if_else(
+                p2(P::Lt, var("start"), int(0)),
+                bool_lit(true),
+                if_else(
+                    p2(P::Lt, var("count"), int(0)),
+                    bool_lit(true),
+                    p2(P::Gt, var("start"), p2(P::Sub, var("n"), var("count"))),
+                ),
+            );
+            let body = if_else(
+                is_null,
+                exceptions::raise(
+                    "System.ArgumentNullException",
+                    str_lit("Value cannot be null. (Parameter 'value')"),
+                ),
+                let_in(
+                    "n",
+                    len,
+                    if_else(
+                        bad_bounds,
+                        out_of_range,
+                        app(
+                            &loop_name,
+                            vec![
+                                var("arr"),
+                                var("start"),
+                                p2(P::Add, var("start"), var("count")),
+                                str_lit(""),
+                            ],
+                        ),
+                    ),
+                ),
+            );
+            ctx.define(name, &["arr", "start", "count"], body);
+        });
+        let parts = arg.ty.as_ref().and_then(tuple_items).unwrap_or_default();
+        let expr = match (&arg.expr, parts.len()) {
+            (
+                FrontendExpr::MakeCon {
+                    tag: TAG_TUPLE3,
+                    fields,
+                    ..
+                },
+                _,
+            ) if fields.len() == 3 => app(&loop_fn, fields.clone()),
+            (_, 3) => {
+                let [arr, start, count] =
+                    ["_ssa", "_ssstart", "_sscount"].map(|n| self.fresh.fresh(n));
+                case_expr(
+                    arg.expr.clone(),
+                    vec![FrontendAlt {
+                        tag: TAG_TUPLE3,
+                        ctor_name: "_Tuple3".to_owned(),
+                        bindings: vec![arr.clone(), start.clone(), count.clone()],
+                        body: app(&loop_fn, vec![var(arr), var(start), var(count)]),
+                    }],
+                    None,
+                )
+            }
+            _ if arg.is_array
+                || arg
+                    .ty
+                    .as_ref()
+                    .and_then(|t| argument_of(t, ARRAY))
+                    .is_some() =>
+            {
+                let av = self.fresh.fresh("_ssa");
+                let is_null = if_else(
+                    p1(P::ExactIsSmall, var(&av)),
+                    p2(P::Eq, var(&av), int(0)),
+                    bool_lit(false),
+                );
+                let body = if_else(
+                    is_null,
+                    str_lit(""),
+                    app(&loop_fn, vec![var(&av), int(0), p1(P::ArrayLen, var(&av))]),
+                );
+                let_in(av, arg.expr.clone(), body)
+            }
+            _ => return Err(error_at(node, "unsupported call of `System.String`")),
+        };
+        Ok(TypedExpr::string(expr).of_type(&Ty::con(STRING)))
+    }
+
     /// `new StringBuilder(...)` or `Text.StringBuilder(...)`.
     pub(super) fn new_string_builder(
         &mut self,
@@ -1653,6 +1778,551 @@ impl LowerCtx {
             ctx.define(name, &["s"], body);
         });
         let ret_ty = tuple(vec![Ty::con(BOOL), Ty::con(BOOL)]);
+        TypedExpr::scalar(app(helper, vec![arg.expr])).of_type(&ret_ty)
+    }
+
+    /// Dispatch `<Primitive>.TryParse(s)` returning `(bool * <target>)`.
+    pub(super) fn try_parse_expr(&mut self, target: &'static str, arg: TypedExpr) -> TypedExpr {
+        match target {
+            BOOL => self.boolean_try_parse_expr(arg),
+            CHAR => self.char_try_parse_expr(arg),
+            FLOAT | FLOAT32 => self.float_try_parse_expr(target, arg),
+            _ => self.int_try_parse_expr(target, arg),
+        }
+    }
+
+    /// `Char.TryParse(s)` returning `(bool * char)`.
+    fn char_try_parse_expr(&mut self, arg: TypedExpr) -> TypedExpr {
+        let sv = self.fresh.fresh("_cps");
+        let ok = if_else(
+            Self::is_null_str(&sv),
+            bool_lit(false),
+            p2(P::Eq, p1(P::StrLen, var(&sv)), int(1)),
+        );
+        let body = if_else(
+            ok,
+            make_con(
+                TAG_TUPLE2,
+                "_Tuple2",
+                vec![bool_lit(true), p2(P::StrByteAt, var(&sv), int(0))],
+            ),
+            make_con(TAG_TUPLE2, "_Tuple2", vec![bool_lit(false), int(0)]),
+        );
+        let ret_ty = tuple(vec![Ty::con(BOOL), Ty::con(CHAR)]);
+        TypedExpr::scalar(let_in(sv, arg.expr, body)).of_type(&ret_ty)
+    }
+
+    /// `<IntType>.TryParse(s)` returning `(bool * <target>)`.
+    /// Accepts optional leading/trailing ASCII whitespace, optional `+`/`-`, and decimal digits.
+    fn int_try_parse_expr(&mut self, target: &'static str, arg: TypedExpr) -> TypedExpr {
+        let (bits, signed): (u32, bool) = match target {
+            "sbyte" => (8, true),
+            "byte" => (8, false),
+            "int16" => (16, true),
+            "uint16" => (16, false),
+            INT => (32, true),
+            "uint32" => (32, false),
+            "int64" => (64, true),
+            "uint64" => (64, false),
+            _ => unreachable!("unexpected integer TryParse target: {target}"),
+        };
+        let trim_name = self.split_trim_ascii();
+        let key = format!("int_try_parse_{target}");
+        let helper = self.runtime(&key, |ctx, name| {
+            let scan_name = format!("{name}__scan");
+            let fail = || make_con(TAG_TUPLE2, "_Tuple2", vec![bool_lit(false), int(0)]);
+            let ok = |v: FrontendExpr| make_con(TAG_TUPLE2, "_Tuple2", vec![bool_lit(true), v]);
+            let limit: i64 = 1_i64 << 32;
+            let scan_body = if_else(
+                p2(P::Ge, var("i"), var("n")),
+                make_con(TAG_TUPLE3, "_Tuple3", vec![var("i"), var("hi"), var("lo")]),
+                let_in(
+                    "b",
+                    p2(P::StrByteAt, var("t"), var("i")),
+                    if_else(
+                        if_else(
+                            p2(P::Ge, var("b"), int(48)),
+                            p2(P::Le, var("b"), int(57)),
+                            bool_lit(false),
+                        ),
+                        let_in(
+                            "d",
+                            p2(P::Sub, var("b"), int(48)),
+                            let_in(
+                                "l",
+                                p2(P::Add, p2(P::Mul, var("lo"), int(10)), var("d")),
+                                let_in(
+                                    "h",
+                                    p2(
+                                        P::Add,
+                                        p2(P::Mul, var("hi"), int(10)),
+                                        p2(P::Div, var("l"), int(limit)),
+                                    ),
+                                    let_in(
+                                        "nh",
+                                        if_else(
+                                            p2(P::Ge, var("h"), int(limit)),
+                                            int(limit),
+                                            var("h"),
+                                        ),
+                                        app(
+                                            &scan_name,
+                                            vec![
+                                                var("t"),
+                                                var("n"),
+                                                p2(P::Add, var("i"), int(1)),
+                                                var("nh"),
+                                                p2(P::Mod, var("l"), int(limit)),
+                                            ],
+                                        ),
+                                    ),
+                                ),
+                            ),
+                        ),
+                        make_con(TAG_TUPLE3, "_Tuple3", vec![var("i"), var("hi"), var("lo")]),
+                    ),
+                ),
+            );
+            ctx.define(&scan_name, &["t", "n", "i", "hi", "lo"], scan_body);
+
+            let bits_val = || p2(P::Add, p2(P::Mul, var("hi"), int(limit)), var("lo"));
+            let checked = if signed {
+                let (max_pos, max_neg): (i64, i64) = match bits {
+                    8 => (i64::from(i8::MAX), 128),
+                    16 => (i64::from(i16::MAX), 32_768),
+                    32 => (i64::from(i32::MAX), 2_147_483_648),
+                    _ => (0, 0),
+                };
+                if bits == 64 {
+                    let half: i64 = 1_i64 << 31;
+                    if_else(
+                        var("neg"),
+                        if_else(
+                            if_else(
+                                p2(P::Lt, var("hi"), int(half)),
+                                bool_lit(true),
+                                if_else(
+                                    p2(P::Eq, var("hi"), int(half)),
+                                    p2(P::Eq, var("lo"), int(0)),
+                                    bool_lit(false),
+                                ),
+                            ),
+                            ok(p2(P::Sub, int(0), bits_val())),
+                            fail(),
+                        ),
+                        if_else(p2(P::Lt, var("hi"), int(half)), ok(bits_val()), fail()),
+                    )
+                } else {
+                    if_else(
+                        var("neg"),
+                        if_else(
+                            if_else(
+                                p2(P::Eq, var("hi"), int(0)),
+                                p2(P::Le, var("lo"), int(max_neg)),
+                                bool_lit(false),
+                            ),
+                            ok(p2(P::Sub, int(0), var("lo"))),
+                            fail(),
+                        ),
+                        if_else(
+                            if_else(
+                                p2(P::Eq, var("hi"), int(0)),
+                                p2(P::Le, var("lo"), int(max_pos)),
+                                bool_lit(false),
+                            ),
+                            ok(var("lo")),
+                            fail(),
+                        ),
+                    )
+                }
+            } else if bits == 64 {
+                if_else(
+                    var("neg"),
+                    if_else(
+                        if_else(
+                            p2(P::Eq, var("hi"), int(0)),
+                            p2(P::Eq, var("lo"), int(0)),
+                            bool_lit(false),
+                        ),
+                        ok(int(0)),
+                        fail(),
+                    ),
+                    if_else(p2(P::Lt, var("hi"), int(limit)), ok(bits_val()), fail()),
+                )
+            } else {
+                let max_pos: i64 = (1_i64 << bits) - 1;
+                if_else(
+                    var("neg"),
+                    if_else(
+                        if_else(
+                            p2(P::Eq, var("hi"), int(0)),
+                            p2(P::Eq, var("lo"), int(0)),
+                            bool_lit(false),
+                        ),
+                        ok(int(0)),
+                        fail(),
+                    ),
+                    if_else(
+                        if_else(
+                            p2(P::Eq, var("hi"), int(0)),
+                            p2(P::Le, var("lo"), int(max_pos)),
+                            bool_lit(false),
+                        ),
+                        ok(var("lo")),
+                        fail(),
+                    ),
+                )
+            };
+
+            let parse_trimmed = let_in(
+                "n",
+                p1(P::StrLen, var("t")),
+                if_else(
+                    p2(P::Eq, var("n"), int(0)),
+                    fail(),
+                    let_in(
+                        "b0",
+                        p2(P::StrByteAt, var("t"), int(0)),
+                        let_in(
+                            "neg",
+                            p2(P::Eq, var("b0"), int(45)),
+                            let_in(
+                                "start",
+                                if_else(
+                                    if_else(
+                                        var("neg"),
+                                        bool_lit(true),
+                                        p2(P::Eq, var("b0"), int(43)),
+                                    ),
+                                    int(1),
+                                    int(0),
+                                ),
+                                if_else(
+                                    p2(P::Ge, var("start"), var("n")),
+                                    fail(),
+                                    case_expr(
+                                        app(
+                                            &scan_name,
+                                            vec![var("t"), var("n"), var("start"), int(0), int(0)],
+                                        ),
+                                        vec![FrontendAlt {
+                                            tag: TAG_TUPLE3,
+                                            ctor_name: "_Tuple3".to_owned(),
+                                            bindings: vec![
+                                                "last".to_owned(),
+                                                "hi".to_owned(),
+                                                "lo".to_owned(),
+                                            ],
+                                            body: if_else(
+                                                if_else(
+                                                    p2(P::Eq, var("last"), var("start")),
+                                                    bool_lit(true),
+                                                    p2(P::Ne, var("last"), var("n")),
+                                                ),
+                                                fail(),
+                                                checked,
+                                            ),
+                                        }],
+                                        None,
+                                    ),
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+            );
+            let body = if_else(
+                Self::is_null_str("s"),
+                fail(),
+                let_in("t", app(&trim_name, vec![var("s")]), parse_trimmed),
+            );
+            ctx.define(name, &["s"], body);
+        });
+        let ret_ty = tuple(vec![Ty::con(BOOL), Ty::con(target)]);
+        TypedExpr::scalar(app(helper, vec![arg.expr])).of_type(&ret_ty)
+    }
+
+    /// `Double.TryParse(s)` / `Single.TryParse(s)` returning `(bool * float|float32)`.
+    /// Strictly validates optional ASCII whitespace, optional sign, decimal/exponent syntax or
+    /// case-insensitive `Infinity`/`NaN` (no underscores), then decodes via `read_number`.
+    fn float_try_parse_expr(&mut self, target: &'static str, arg: TypedExpr) -> TypedExpr {
+        let trim_name = self.split_trim_ascii();
+        let eq_ci = self.string_equals_ignore_case();
+        let read_num = self.number_reader();
+        let is_single = target == FLOAT32;
+        let single_fn = if is_single {
+            Some(self.round_to_single(var("val")))
+        } else {
+            None
+        };
+        let key = if is_single {
+            "single_try_parse"
+        } else {
+            "double_try_parse"
+        };
+        let helper = self.runtime(key, |ctx, name| {
+            let digits_name = format!("{name}__digits");
+            let is_digit = |bv: &str| {
+                if_else(
+                    p2(P::Ge, var(bv), int(48)),
+                    p2(P::Le, var(bv), int(57)),
+                    bool_lit(false),
+                )
+            };
+            ctx.define(
+                &digits_name,
+                &["t", "n", "i"],
+                if_else(
+                    p2(P::Ge, var("i"), var("n")),
+                    var("i"),
+                    let_in(
+                        "b",
+                        p2(P::StrByteAt, var("t"), var("i")),
+                        if_else(
+                            is_digit("b"),
+                            app(&digits_name, vec![var("t"), var("n"), p2(P::Add, var("i"), int(1))]),
+                            var("i"),
+                        ),
+                    ),
+                ),
+            );
+            let fail = || {
+                make_con(
+                    TAG_TUPLE2,
+                    "_Tuple2",
+                    vec![bool_lit(false), float_lit(0.0)],
+                )
+            };
+            let decode = |norm: FrontendExpr| {
+                case_expr(
+                    app(&read_num, vec![norm]),
+                    vec![FrontendAlt {
+                        tag: TAG_TUPLE2,
+                        ctor_name: "_Tuple2".to_owned(),
+                        bindings: vec!["_fk".to_owned(), "val".to_owned()],
+                        body: make_con(
+                            TAG_TUPLE2,
+                            "_Tuple2",
+                            vec![
+                                bool_lit(true),
+                                single_fn.clone().unwrap_or_else(|| var("val")),
+                            ],
+                        ),
+                    }],
+                    None,
+                )
+            };
+            let at = |idx: FrontendExpr| {
+                if_else(
+                    p2(P::Lt, idx.clone(), var("n")),
+                    p2(P::StrByteAt, var("t"), idx),
+                    int(0),
+                )
+            };
+            let numeric = let_in(
+                "b0",
+                p2(P::StrByteAt, var("t"), int(0)),
+                let_in(
+                    "neg",
+                    p2(P::Eq, var("b0"), int(45)),
+                    let_in(
+                        "whole",
+                        if_else(
+                            if_else(
+                                var("neg"),
+                                bool_lit(true),
+                                p2(P::Eq, var("b0"), int(43)),
+                            ),
+                            int(1),
+                            int(0),
+                        ),
+                        let_in(
+                            "point",
+                            app(&digits_name, vec![var("t"), var("n"), var("whole")]),
+                            let_in(
+                                "has_dot",
+                                p2(P::Eq, at(var("point")), int(46)),
+                                let_in(
+                                    "frac",
+                                    if_else(
+                                        var("has_dot"),
+                                        app(
+                                            &digits_name,
+                                            vec![
+                                                var("t"),
+                                                var("n"),
+                                                p2(P::Add, var("point"), int(1)),
+                                            ],
+                                        ),
+                                        var("point"),
+                                    ),
+                                    let_in(
+                                        "ndigits",
+                                        if_else(
+                                            var("has_dot"),
+                                            p2(
+                                                P::Sub,
+                                                p2(P::Sub, var("frac"), var("whole")),
+                                                int(1),
+                                            ),
+                                            p2(P::Sub, var("frac"), var("whole")),
+                                        ),
+                                        let_in(
+                                            "ec",
+                                            at(var("frac")),
+                                            let_in(
+                                                "is_e",
+                                                if_else(
+                                                    p2(P::Eq, var("ec"), int(101)),
+                                                    bool_lit(true),
+                                                    p2(P::Eq, var("ec"), int(69)),
+                                                ),
+                                                let_in(
+                                                    "ec1",
+                                                    at(p2(P::Add, var("frac"), int(1))),
+                                                    let_in(
+                                                        "exp_start",
+                                                        if_else(
+                                                            if_else(
+                                                                var("is_e"),
+                                                                if_else(
+                                                                    p2(P::Eq, var("ec1"), int(43)),
+                                                                    bool_lit(true),
+                                                                    p2(P::Eq, var("ec1"), int(45)),
+                                                                ),
+                                                                bool_lit(false),
+                                                            ),
+                                                            p2(P::Add, var("frac"), int(2)),
+                                                            p2(P::Add, var("frac"), int(1)),
+                                                        ),
+                                                        let_in(
+                                                            "exp_end",
+                                                            if_else(
+                                                                var("is_e"),
+                                                                app(
+                                                                    &digits_name,
+                                                                    vec![
+                                                                        var("t"),
+                                                                        var("n"),
+                                                                        var("exp_start"),
+                                                                    ],
+                                                                ),
+                                                                var("frac"),
+                                                            ),
+                                                            let_in(
+                                                                "valid_exp",
+                                                                if_else(
+                                                                    var("is_e"),
+                                                                    p2(
+                                                                        P::Gt,
+                                                                        var("exp_end"),
+                                                                        var("exp_start"),
+                                                                    ),
+                                                                    bool_lit(true),
+                                                                ),
+                                                                if_else(
+                                                                    if_else(
+                                                                        p2(
+                                                                            P::Gt,
+                                                                            var("ndigits"),
+                                                                            int(0),
+                                                                        ),
+                                                                        if_else(
+                                                                            var("valid_exp"),
+                                                                            p2(
+                                                                                P::Eq,
+                                                                                var("exp_end"),
+                                                                                var("n"),
+                                                                            ),
+                                                                            bool_lit(false),
+                                                                        ),
+                                                                        bool_lit(false),
+                                                                    ),
+                                                                    decode(if_else(
+                                                                        var("is_e"),
+                                                                        var("t"),
+                                                                        p2(
+                                                                            P::Append,
+                                                                            var("t"),
+                                                                            str_lit("e0"),
+                                                                        ),
+                                                                    )),
+                                                                    let_in(
+                                                                        "word",
+                                                                        mimoid_lang_common::ir::prim(
+                                                                            P::StrSlice,
+                                                                            vec![
+                                                                                var("t"),
+                                                                                var("whole"),
+                                                                                p2(
+                                                                                    P::Sub,
+                                                                                    var("n"),
+                                                                                    var("whole"),
+                                                                                ),
+                                                                            ],
+                                                                        ),
+                                                                        if_else(
+                                                                            app(
+                                                                                &eq_ci,
+                                                                                vec![
+                                                                                    var("word"),
+                                                                                    str_lit(
+                                                                                        "infinity",
+                                                                                    ),
+                                                                                ],
+                                                                            ),
+                                                                            decode(if_else(
+                                                                                var("neg"),
+                                                                                str_lit("-inf.0"),
+                                                                                str_lit("+inf.0"),
+                                                                            )),
+                                                                            if_else(
+                                                                                app(
+                                                                                    &eq_ci,
+                                                                                    vec![
+                                                                                        var("word"),
+                                                                                        str_lit(
+                                                                                            "nan",
+                                                                                        ),
+                                                                                    ],
+                                                                                ),
+                                                                                decode(str_lit(
+                                                                                    "+nan.0",
+                                                                                )),
+                                                                                fail(),
+                                                                            ),
+                                                                        ),
+                                                                    ),
+                                                                ),
+                                                            ),
+                                                        ),
+                                                    ),
+                                                ),
+                                            ),
+                                        ),
+                                    ),
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+            );
+            let body = if_else(
+                Self::is_null_str("s"),
+                fail(),
+                let_in(
+                    "t",
+                    app(&trim_name, vec![var("s")]),
+                    let_in(
+                        "n",
+                        p1(P::StrLen, var("t")),
+                        if_else(p2(P::Eq, var("n"), int(0)), fail(), numeric),
+                    ),
+                ),
+            );
+            ctx.define(name, &["s"], body);
+        });
+        let ret_ty = tuple(vec![Ty::con(BOOL), Ty::con(target)]);
         TypedExpr::scalar(app(helper, vec![arg.expr])).of_type(&ret_ty)
     }
 

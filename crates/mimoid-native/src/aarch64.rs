@@ -29,7 +29,10 @@ use super::{
     DATA_OFF_RUN_STACK_BASE, DATA_OFF_RUN_STACK_KEY, DATA_OFF_RUN_STACK_KEY_STATE,
     RUN_STACK_BODY_SUFFIX, RUN_STACK_ENTRY_SYM, RUN_STACK_MT_IMPORTS, RunStackPlan,
 };
-use super::{THREAD_STATE_WORDS, initial_depth, swap_thread_state_sym, thread_state_words};
+use super::{
+    SAFEPOINT_REQUEST_OFF, THREAD_STATE_WORDS, initial_depth, swap_thread_state_sym,
+    thread_state_words,
+};
 use mimoid_ir::RUN_STACK_GUARD_BYTES;
 use mimoid_ir::builtins::ValType;
 use mimoid_ir::cycle_rt::{
@@ -732,6 +735,26 @@ impl ArmAsm {
             target,
         });
     }
+
+    /// Loads the 64-bit word at `target` into `rd` in two instructions (`adrp` + `ldr`).
+    fn adrp_ldr(&mut self, rd: u8, target: RelocTarget) {
+        let off = self.pos();
+        self.emit(0x9000_0000 | u32::from(rd)); // adrp rd, 0
+        self.emit(0xF940_0000 | (u32::from(rd) << 5) | u32::from(rd)); // ldr rd, [rd, #0]
+        self.relocs.push(NativeReloc {
+            offset: off,
+            kind: RelocKind::Aarch64AdrpLdrPage21,
+            target,
+        });
+    }
+
+    fn str_d_sp_off(&mut self, vd: u8, off: usize) {
+        self.emit(0xFD00_0000 | (((off / 8) as u32) << 10) | (31 << 5) | u32::from(vd));
+    }
+
+    fn ldr_d_sp_off(&mut self, vd: u8, off: usize) {
+        self.emit(0xFD40_0000 | (((off / 8) as u32) << 10) | (31 << 5) | u32::from(vd));
+    }
 }
 
 pub fn emit_aarch64_program(
@@ -852,6 +875,7 @@ pub fn emit_aarch64_program_with_options(
         rodata.bounce_slot.map(|(at, _)| at),
         rodata.thunk_wait,
         rodata.safepoint_state,
+        rodata.safepoint_fn,
         &user_sym,
     )?;
 
@@ -1108,6 +1132,7 @@ fn emit_rt_helpers<F>(
     bounce_slot: Option<usize>,
     thunk_wait: Option<usize>,
     safepoint_state: Option<usize>,
+    safepoint_fn: Option<usize>,
     user_sym: &F,
 ) -> Result<(), LowerError>
 where
@@ -2429,7 +2454,20 @@ where
             asm.cmp_imm12(T1, THUNK_STATE_BLACKHOLE);
             asm.b_cond_label(Cond::Ne, do_eval);
             if let Some(slot) = thunk_wait {
-                emit_thunk_wait_arm(asm, slot, 0, root_retry);
+                let exc_ret = if safepoint_state.is_some() {
+                    Some(asm.new_label())
+                } else {
+                    None
+                };
+                emit_thunk_wait_arm(asm, slot, 0, root_retry, exc_ret);
+                if let Some(lbl) = exc_ret {
+                    let do_report = asm.new_label();
+                    asm.b_label(do_report);
+                    asm.bind(lbl);
+                    asm.mov_imm64(0, 0);
+                    asm.ret();
+                    asm.bind(do_report);
+                }
             }
             emit_cyclic_report_call_arm(asm, 0);
             if opts.limits.trap_mode == TrapMode::WasmTrap {
@@ -2641,7 +2679,8 @@ where
             asm.cmp_imm12(T1, THUNK_STATE_BLACKHOLE);
             asm.b_cond_label(Cond::Ne, eval_cur);
             if let Some(slot) = thunk_wait {
-                emit_thunk_wait_arm(asm, slot, 19, force_loop);
+                let exc_unwind = safepoint_state.map(|_| unwind_error_pending);
+                emit_thunk_wait_arm(asm, slot, 19, force_loop, exc_unwind);
             }
             emit_cyclic_report_call_arm(asm, 19);
             if opts.limits.trap_mode == TrapMode::WasmTrap {
@@ -3073,6 +3112,23 @@ where
         asm.ret();
         push_rt(symbols, swap_thread_state_sym(safepoint_state), asm.pos());
         emit_swap_thread_state_arm(asm, initial_depth(opts), safepoint_state);
+    }
+    if let Some(base) = safepoint_state {
+        push_rt(symbols, "__mimoid_safepoint_flag", asm.pos());
+        asm.adrp_add(0, RelocTarget::Data(base + SAFEPOINT_REQUEST_OFF));
+        asm.ret();
+        push_rt(symbols, "__mimoid_set_safepoint", asm.pos());
+        if let Some(slot) = safepoint_fn {
+            asm.adrp_add(T0, RelocTarget::Data(slot));
+            asm.str_base(0, T0, 0);
+        }
+        asm.ret();
+        push_rt(symbols, "__mimoid_raise_exc", asm.pos());
+        asm.adrp_add(T0, RelocTarget::Data(0));
+        asm.str_base(0, T0, DATA_OFF_EXC_VAL);
+        asm.mov_imm64(T1, 1);
+        asm.str_base(T1, T0, DATA_OFF_EXC_ACTIVE);
+        asm.ret();
     }
 
     if is_library || metering_active {
@@ -5287,9 +5343,16 @@ fn emit_caf_cell_ref_arm(asm: &mut ArmAsm, data_off: usize, entry_sym: &str, is_
 /// other than 0 tells that another thread ran, and the code goes on at `retry` once the state
 /// has changed. Falls through, with `cell_reg` unchanged, when no function is set or the result
 /// is 0 (ADR 0216).
-fn emit_thunk_wait_arm(asm: &mut ArmAsm, slot: usize, cell_reg: u8, retry: usize) {
+fn emit_thunk_wait_arm(
+    asm: &mut ArmAsm,
+    slot: usize,
+    cell_reg: u8,
+    retry: usize,
+    exc_unwind: Option<usize>,
+) {
     let again = asm.new_label();
     let report = asm.new_label();
+    let exc_ret = exc_unwind.map(|_| asm.new_label());
     asm.stp_fp_lr_pre();
     asm.sub_sp_imm(16);
     asm.str_sp_off(cell_reg, 0);
@@ -5301,6 +5364,10 @@ fn emit_thunk_wait_arm(asm: &mut ArmAsm, slot: usize, cell_reg: u8, retry: usize
     asm.ldr_sp_off(0, 0);
     asm.blr_reg(T1);
     asm.cbz_label(0, report);
+    if let Some(lbl) = exc_ret {
+        asm.cmp_imm12(0, 1);
+        asm.b_cond_label(Cond::Ne, lbl);
+    }
     asm.mov_imm64(1, 1);
     asm.ldr_sp_off(T0, 0);
     asm.ldrw_base(T1, T0, 8);
@@ -5309,6 +5376,12 @@ fn emit_thunk_wait_arm(asm: &mut ArmAsm, slot: usize, cell_reg: u8, retry: usize
     asm.ldr_sp_off(cell_reg, 0);
     asm.ldp_fp_lr_post();
     asm.b_label(retry);
+    if let (Some(lbl), Some(target)) = (exc_ret, exc_unwind) {
+        asm.bind(lbl);
+        asm.ldr_sp_off(cell_reg, 0);
+        asm.ldp_fp_lr_post();
+        asm.b_label(target);
+    }
     asm.bind(report);
     asm.ldr_sp_off(cell_reg, 0);
     asm.ldp_fp_lr_post();
@@ -6449,8 +6522,33 @@ where
     }
 
     let unwound = results_of_unwound_calls(func);
+    let mut safepoint_stubs: Vec<(usize, usize, usize)> = Vec::new();
     for (bb_idx, bb) in func.blocks.iter().enumerate() {
         asm.bind(block_labels[bb_idx]);
+        if let (
+            [SsaInst::Safepoint, SsaInst::ExcCheck { dst }],
+            SsaTerm::CondBr {
+                cond,
+                then_target,
+                then_args,
+                else_target,
+                else_args,
+            },
+        ) = (bb.insts.as_slice(), &bb.term)
+            && *cond == *dst
+            && then_args.is_empty()
+            && else_args.is_empty()
+            && let Some(base) = env.rodata.safepoint_state
+        {
+            let slow = asm.new_label();
+            asm.adrp_ldr(T0, RelocTarget::Data(base + SAFEPOINT_REQUEST_OFF));
+            asm.cbnz_label(T0, slow);
+            if *else_target != bb_idx + 1 {
+                asm.b_label(block_labels[*else_target]);
+            }
+            safepoint_stubs.push((slow, block_labels[*then_target], block_labels[*else_target]));
+            continue;
+        }
         let fused_cmp = detect_fused_cmp(bb, &use_counts);
         let emit_len = if fused_cmp.is_some() {
             bb.insts.len() - 1
@@ -6458,6 +6556,17 @@ where
             bb.insts.len()
         };
         for inst in &bb.insts[..emit_len] {
+            if let SsaInst::Safepoint = inst {
+                if let Some(base) = env.rodata.safepoint_state {
+                    let slow = asm.new_label();
+                    let cont = asm.new_label();
+                    asm.adrp_ldr(T0, RelocTarget::Data(base + SAFEPOINT_REQUEST_OFF));
+                    asm.cbnz_label(T0, slow);
+                    asm.bind(cont);
+                    safepoint_stubs.push((slow, cont, cont));
+                }
+                continue;
+            }
             if let SsaInst::Drop { src } = inst
                 && unwound.get(&bb.id).is_some_and(|regs| regs.contains(src))
             {
@@ -6561,7 +6670,55 @@ where
         asm.ldp_fp_lr_post();
         asm.ret();
     }
+    for (slow, exc_lbl, ok_lbl) in safepoint_stubs {
+        asm.bind(slow);
+        emit_safepoint_slow_stub_arm(asm, env.rodata.safepoint_fn, exc_lbl, ok_lbl);
+    }
     Ok(())
+}
+
+/// Cold slow-path stub for a safepoint (root ADR 0250): saves caller-saved GPRs and argument
+/// FPRs (`x0..=x15`, `x17`, `x30`, `d0..=d7`), calls `rt_safepoint` if installed, restores all
+/// registers, and branches to `exc_lbl` when `rt_safepoint` returns non-zero or `ok_lbl` otherwise.
+fn emit_safepoint_slow_stub_arm(
+    asm: &mut ArmAsm,
+    safepoint_fn: Option<usize>,
+    exc_lbl: usize,
+    ok_lbl: usize,
+) {
+    const FRAME_BYTES: u32 = 224; // 18 GPRs (144) + 8 FPRs (64) + saved ret (8) + pad (8)
+    asm.sub_sp_imm(FRAME_BYTES);
+    for r in 0..=15u8 {
+        asm.str_sp_off(r, usize::from(r) * 8);
+    }
+    asm.str_sp_off(T1, 128); // x17
+    asm.str_sp_off(30, 136); // lr
+    for d in 0..=7u8 {
+        asm.str_d_sp_off(d, 144 + usize::from(d) * 8);
+    }
+    asm.str_sp_off(31, 208); // xzr -> saved ret = 0
+    if let Some(slot) = safepoint_fn {
+        let skip = asm.new_label();
+        asm.adrp_ldr(T0, RelocTarget::Data(slot));
+        asm.cbz_label(T0, skip);
+        asm.blr_reg(T0);
+        asm.str_sp_off(0, 208);
+        asm.bind(skip);
+    }
+    for d in 0..=7u8 {
+        asm.ldr_d_sp_off(d, 144 + usize::from(d) * 8);
+    }
+    asm.ldr_sp_off(30, 136);
+    asm.ldr_sp_off(T1, 128);
+    for r in 0..=15u8 {
+        asm.ldr_sp_off(r, usize::from(r) * 8);
+    }
+    asm.ldr_sp_off(T0, 208);
+    asm.add_sp_imm(FRAME_BYTES);
+    if exc_lbl != ok_lbl {
+        asm.cbnz_label(T0, exc_lbl);
+    }
+    asm.b_label(ok_lbl);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -7617,7 +7774,7 @@ where
                 emit_err_check(asm);
             }
         }
-        SsaInst::ThunkYield { .. } => {}
+        SsaInst::ThunkYield { .. } | SsaInst::Safepoint => {}
         SsaInst::ExcThrow { val } => {
             let rv = load_loc(asm, loc_of(*val), T0, slot_off);
             asm.adrp_add(T1, RelocTarget::Data(0));

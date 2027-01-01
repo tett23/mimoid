@@ -109,7 +109,7 @@ impl LowerCtx {
         if super::eval_literal_block(block).is_some() || is_lambda(core_of(block)) {
             return false;
         }
-        let table = self.env.inference.tables.get(self.input_index);
+        let table = self.active_table();
         let ty = block
             .child_rule("BlockAt")
             .and_then(|at| table?.get(place_of(at)));

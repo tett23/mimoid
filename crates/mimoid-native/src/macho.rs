@@ -156,7 +156,7 @@ pub fn emit_macho_obj(obj: &NativeObject) -> Vec<u8> {
                     macho_relocs.push((r.offset as u32, info));
                 }
             }
-            RelocKind::Aarch64AdrpAddPage21 => {
+            RelocKind::Aarch64AdrpAddPage21 | RelocKind::Aarch64AdrpLdrPage21 => {
                 let (sym_name, addend) = match &r.target {
                     RelocTarget::Rodata(off) => ("L__mimoid_rodata", *off as u64),
                     RelocTarget::Data(off) => ("L__mimoid_data", *off as u64),
@@ -420,6 +420,24 @@ fn emit_macho_image(obj: &NativeObject, as_dylib: bool) -> Vec<u8> {
                     RelocTarget::Func(name) => sym_vm.get(name).copied().unwrap_or(text_vm),
                 };
                 patch_arm64_adrp_add(&mut text, r.offset, insn_vm, target_vm);
+            }
+            RelocKind::Aarch64AdrpLdrPage21 => {
+                let target_vm = match &r.target {
+                    RelocTarget::Rodata(off) => rodata_vm + *off as u64,
+                    RelocTarget::Data(off) => data_vm + *off as u64,
+                    RelocTarget::Func(name) => sym_vm.get(name).copied().unwrap_or(text_vm),
+                };
+                let page_diff = ((target_vm & !0xFFF) as i64 - (insn_vm & !0xFFF) as i64) >> 12;
+                let immlo = ((page_diff as u32) & 0x3) << 29;
+                let immhi = (((page_diff as u32) >> 2) & 0x7_FFFF) << 5;
+                let mut adrp = u32::from_le_bytes(text[r.offset..r.offset + 4].try_into().unwrap());
+                adrp = (adrp & 0x9F00_001F) | immlo | immhi;
+                text[r.offset..r.offset + 4].copy_from_slice(&adrp.to_le_bytes());
+                let pageoff = (target_vm & 0xFFF) as u32;
+                let mut ldr =
+                    u32::from_le_bytes(text[r.offset + 4..r.offset + 8].try_into().unwrap());
+                ldr = (ldr & 0xFFC0_03FF) | ((pageoff >> 3) << 10);
+                text[r.offset + 4..r.offset + 8].copy_from_slice(&ldr.to_le_bytes());
             }
             _ => {}
         }
