@@ -1,6 +1,6 @@
 # ADR 0477: 作用サンクは、ハンドラの外で実際に操作を起こしたときだけ止める
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
