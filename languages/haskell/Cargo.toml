@@ -10,7 +10,7 @@ default = ["peghs"]
 peghs = ["mimoid-lang-common/peghs"]
 # The tests that run Lean v4.36.0, which scripts/ci/check-mcore-proofs.sh turns on.
 lean-tests = ["peghs"]
-# The tests that run TLC 2.19, which the same script turns on.
+# The tests that run TLC 2.19, which the same script and scripts/ci/check-threads-model.sh turn on.
 tla-tests = ["peghs"]
 
 [dependencies]
@@ -37,6 +37,11 @@ required-features = ["lean-tests"]
 [[test]]
 name = "adr0471_tla"
 path = "tests/lean/adr0471_tla.rs"
+required-features = ["tla-tests"]
+
+[[test]]
+name = "adr0475_tla"
+path = "tests/lean/adr0475_tla.rs"
 required-features = ["tla-tests"]
 
 [[test]]
