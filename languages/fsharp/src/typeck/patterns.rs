@@ -3,8 +3,8 @@
 use super::syntax::constant;
 use super::{
     ARRAY, BIGINT, BOOL, CHAR, EXN, FLOAT, FLOAT32, INT, Infer, Kind, LAZY, LIST, OBJ, OPTION, REF,
-    REGEX_OPTIONS, RESULT, SEQ, STRING, STRING_COMPARISON, STRING_SPLIT_OPTIONS, Scheme, TESTED,
-    UNIT, VALUE_OPTION, builtin_enum_value, of, tuple,
+    REGEX, REGEX_OPTIONS, RESULT, SEQ, STRING, STRING_COMPARISON, STRING_SPLIT_OPTIONS, Scheme,
+    TESTED, UNIT, VALUE_OPTION, builtin_enum_value, is_regex, of, tuple,
 };
 use crate::lower::ActiveCase;
 use crate::lower::{
@@ -67,6 +67,7 @@ fn known_type(name: &str) -> Option<(&'static str, usize)> {
         "Lazy" => (LAZY, 1),
         "StringComparison" => (STRING_COMPARISON, 0),
         "StringSplitOptions" => (STRING_SPLIT_OPTIONS, 0),
+        "Regex" => (REGEX, 0),
         "RegexOptions" => (REGEX_OPTIONS, 0),
         "Result" => (RESULT, 2),
         "Map" => ("Map", 2),
@@ -230,7 +231,7 @@ impl Infer<'_> {
 
     /// A type variable of an annotation: the parameter of the declared type, or a type that
     /// the declaration determines.
-    fn type_variable(&mut self, name: &str) -> Ty {
+    pub(super) fn type_variable(&mut self, name: &str) -> Ty {
         let name = name.trim_start_matches(['\'', '^']);
         if name == "_" {
             return self.s.fresh();
@@ -541,6 +542,24 @@ impl Infer<'_> {
         } else if path.len() == 1 {
             self.bind(name, t);
         }
+    }
+
+    /// Expand a type abbreviation prefix for `System.Text.RegularExpressions.Regex`, e.g. `R`
+    /// where `type R = System.Text.RegularExpressions.Regex`.
+    pub(super) fn is_regex_path(&self, path: &[String]) -> bool {
+        if is_regex(path) {
+            return true;
+        }
+        let [alias] = path else {
+            return false;
+        };
+        let Some(p) = self.find_type(std::slice::from_ref(alias)) else {
+            return false;
+        };
+        let Some(Kind::Abbreviation(Ty::Con(target))) = self.type_def(&p).map(|d| &d.kind) else {
+            return false;
+        };
+        target == REGEX || is_regex(&target.split('.').map(str::to_owned).collect::<Vec<_>>())
     }
 
     /// Expand a type abbreviation prefix for a known .NET enum constant, e.g. `RO.Compiled`

@@ -80,6 +80,18 @@ const PRINT_WRITER: &str = "scala__runtime__PrintWriter";
 const ATOMIC_LONG: &str = "scala__runtime__AtomicLong";
 const WRITER: &str = "scala__runtime__Writer";
 const BYTE_BUFFER: &str = "scala__runtime__ByteBuffer";
+const JITERATOR: &str = "scala__runtime__JIterator";
+const JITERABLE: &str = "scala__runtime__JIterable";
+const JLIST: &str = "scala__runtime__JList";
+const JSET: &str = "scala__runtime__JSet";
+const JENUMERATION: &str = "scala__runtime__JEnumeration";
+const IMMUT_MAP: &str = "scala__collection__immutable__Map";
+const IMMUT_SET: &str = "scala__collection__immutable__Set";
+const MUT_MAP: &str = "scala__collection__mutable__Map";
+const ITERATOR: &str = "scala__collection__Iterator";
+const ITERABLE: &str = "scala__collection__Iterable";
+const LAZY_LIST: &str = "scala__collection__immutable__LazyList";
+const ARRAY_SEQ: &str = "scala__collection__immutable__ArraySeq";
 const VIS_META_PREFIX: &str = "%vis:";
 
 fn stdlib_constant(path: &str) -> Option<TypedExpr> {
@@ -88,6 +100,9 @@ fn stdlib_constant(path: &str) -> Option<TypedExpr> {
             let ch = Ty::Con("Char".to_owned());
             let value = TypedExpr::scalar(int('/' as i64)).with_ty(ch.clone());
             Some(TypedExpr { full: ch, ..value })
+        }
+        "scala.compiletime.uninitialized" | "compiletime.uninitialized" => {
+            Some(TypedExpr::scalar(int(0))) // default: Scala 3 compiletime.uninitialized yields JVM zero/null value
         }
         _ => None,
     }
@@ -3326,6 +3341,9 @@ impl LowerCtx {
         match parts.join(".").as_str() {
             "java.lang.Math.PI" => return Ok(TypedExpr::float(float_lit(std::f64::consts::PI))),
             "java.lang.Math.E" => return Ok(TypedExpr::float(float_lit(std::f64::consts::E))),
+            "scala.compiletime.uninitialized" | "compiletime.uninitialized" => {
+                return Ok(TypedExpr::scalar(int(0))); // default: Scala 3 compiletime.uninitialized yields JVM zero/null value
+            }
             _ => {}
         }
         if self.resolve_module_ref(&parts[..1]).is_none() {
@@ -4188,6 +4206,20 @@ impl LowerCtx {
             "Either" | "scala.Either" | "scala.util.Either" => "scala__Either",
             "Range" | "scala.Range" | "scala.collection.immutable.Range" => RANGE,
             "Vector" | "scala.Vector" | "scala.collection.immutable.Vector" => VECTOR,
+            "Map" | "scala.Map" | "scala.collection.Map" | "scala.collection.immutable.Map" => {
+                IMMUT_MAP
+            }
+            "Set" | "scala.Set" | "scala.collection.Set" | "scala.collection.immutable.Set" => {
+                IMMUT_SET
+            }
+            "Iterator" | "scala.Iterator" | "scala.collection.Iterator" => ITERATOR,
+            "Iterable" | "scala.Iterable" | "scala.collection.Iterable" => ITERABLE,
+            "LazyList" | "scala.collection.immutable.LazyList" => LAZY_LIST,
+            "MapView" | "scala.collection.immutable.MapView" => {
+                "scala__collection__immutable__MapView"
+            }
+            "ArraySeq" | "scala.collection.immutable.ArraySeq" => ARRAY_SEQ,
+            "mutable.Map" | "scala.collection.mutable.Map" => MUT_MAP,
             _ => return None,
         };
         (self.class_metas.contains_key(class)).then(|| class.to_owned())
@@ -4208,6 +4240,11 @@ impl LowerCtx {
                 "java.io.PrintWriter" => PRINT_WRITER,
                 "java.util.concurrent.atomic.AtomicLong" => ATOMIC_LONG,
                 "java.nio.ByteBuffer" => BYTE_BUFFER,
+                "java.util.Iterator" => JITERATOR,
+                "java.lang.Iterable" => JITERABLE,
+                "java.util.List" => JLIST,
+                "java.util.Set" => JSET,
+                "java.util.Enumeration" => JENUMERATION,
                 _ => continue,
             };
             if self.class_metas.contains_key(sym) {
@@ -4944,6 +4981,54 @@ impl LowerCtx {
             .map(|(t, _)| *t)
             .unwrap_or_else(|| ctor_hash(&meta.symbol));
         let fields = cases::layout(meta).map_or_else(Vec::new, |l| l.fields);
+        let lin = linearized_ancestors(&meta.symbol, &self.class_metas);
+        let own_methods: BTreeSet<String> = meta.methods.iter().map(|m| m.name.clone()).collect();
+        let mut inherited: Vec<(String, ClassMethodMeta)> = Vec::new();
+        for anc_sym in lin.iter().rev() {
+            if anc_sym == &meta.symbol {
+                continue;
+            }
+            let Some(anc_meta) = self.class_metas.get(anc_sym) else {
+                continue;
+            };
+            for m in &anc_meta.methods {
+                if !m.is_abstract && !own_methods.contains(&m.name) {
+                    if let Some(slot) = inherited.iter_mut().find(|(_, em)| em.name == m.name) {
+                        *slot = (anc_sym.clone(), m.clone());
+                    } else {
+                        inherited.push((anc_sym.clone(), m.clone()));
+                    }
+                }
+            }
+        }
+        let as_inst_sym = format!("{}__as_inst", meta.symbol);
+        let mut inh_bindings: Vec<(String, String, bool, Vec<usize>)> = Vec::new();
+        if !inherited.is_empty() {
+            self.emit_case_class_as_inst(meta, tag, &fields, &lin, &as_inst_sym);
+            for (anc_sym, m) in &inherited {
+                let inh_sym = format!("{}__inh_{}", meta.symbol, m.name);
+                let c_this = self.fresh.fresh("_cthis");
+                let mut params = vec![c_this.clone()];
+                let mut call_args = vec![app(&as_inst_sym, vec![var(&c_this)])];
+                for i in 0..m.arity {
+                    let pv = self.fresh.fresh(&format!("_ia{i}"));
+                    params.push(pv.clone());
+                    call_args.push(var(&pv));
+                }
+                let body = app(format!("{anc_sym}__{}", m.name), call_args);
+                self.funcs.push(simple_fn(&inh_sym, true, params, body));
+                let plists = if m.param_lists.is_empty() {
+                    if m.arity == 0 {
+                        Vec::new()
+                    } else {
+                        vec![m.arity]
+                    }
+                } else {
+                    m.param_lists.clone()
+                };
+                inh_bindings.push((m.name.clone(), inh_sym, m.ret_float, plists));
+            }
+        }
         for ts in template_stats(cd) {
             let Some(def) = ts.child_rule("Def") else {
                 continue;
@@ -4982,6 +5067,18 @@ impl LowerCtx {
                 let binding = self.field_binding(f, *cell, &fv);
                 env.insert(f.name.clone(), binding);
                 fbinds.push(fv);
+            }
+            for (mname, inh_sym, ret_float, plists) in &inh_bindings {
+                env.insert(
+                    mname.clone(),
+                    Binding::LocalFn {
+                        sym: inh_sym.clone(),
+                        caps: vec![this_v.clone()],
+                        ret_float: *ret_float,
+                    },
+                );
+                self.local_param_lists
+                    .insert(inh_sym.clone(), plists.clone());
             }
             let params_info = dd
                 .child_rule("DefParamClauses")
@@ -5028,6 +5125,104 @@ impl LowerCtx {
             self.funcs.push(function);
         }
         Ok(())
+    }
+
+    /// Synthesize a runtime `_Inst` view of a `case class` so inherited concrete methods on
+    /// parent classes/traits can read its fields through the standard vtable protocol.
+    fn emit_case_class_as_inst(
+        &mut self,
+        meta: &ScalaClassMeta,
+        tag: u32,
+        fields: &[(ClassFieldMeta, bool)],
+        lin: &[String],
+        fn_sym: &str,
+    ) {
+        let this_v = self.fresh.fresh("_cc_this");
+        let mut fbinds = Vec::with_capacity(fields.len());
+        let mut by_name: BTreeMap<String, (String, bool)> = BTreeMap::new();
+        for (f, cell) in fields {
+            let fv = self.fresh.fresh(&format!("_cf_{}", clean_sym(&f.name)));
+            by_name.insert(f.name.clone(), (fv.clone(), *cell));
+            fbinds.push(fv);
+        }
+        let field_scope: BTreeSet<String> = fbinds.iter().cloned().collect();
+        let mut vt_entries: BTreeMap<u32, FrontendExpr> = BTreeMap::new();
+        let metas_rc = self.class_metas.clone();
+        for anc_sym in lin.iter().rev() {
+            let Some(anc_meta) = metas_rc.get(anc_sym) else {
+                continue;
+            };
+            for f in anc_meta
+                .ctor_params
+                .iter()
+                .chain(anc_meta.body_fields.iter())
+            {
+                if let Some((fv, is_cell)) = by_name.get(&f.name) {
+                    let t_p = self.fresh.fresh("_ft");
+                    let body = if *is_cell {
+                        prim(PrimOp::RefGet, vec![var(fv)])
+                    } else {
+                        var(fv)
+                    };
+                    let clo = self.lift_closure(vec![t_p], body, &field_scope);
+                    vt_entries.insert(vt_key_field_get(anc_sym, &f.name), clo);
+                }
+            }
+            for m in &anc_meta.methods {
+                if !m.is_abstract {
+                    let key = vt_key_method(&m.name);
+                    let m_fn = format!("{anc_sym}__{}", m.name);
+                    vt_entries.insert(key, mimoid_lang_common::ir::closure(m_fn, Vec::new()));
+                }
+            }
+        }
+        let is_target = self.fresh.fresh("_is_t");
+        let is_this = self.fresh.fresh("_is_self");
+        let no_match = bool_lit(false); // default: false when no ancestor hash matches
+        let is_body = lin.iter().fold(no_match, |acc, anc| {
+            if_else(
+                prim(
+                    PrimOp::Eq,
+                    vec![var(&is_target), int(ctor_hash(anc) as i64)],
+                ),
+                bool_lit(true),
+                acc,
+            )
+        });
+        vt_entries.insert(
+            VT_IS,
+            self.lift_closure(vec![is_this, is_target], is_body, &BTreeSet::new()),
+        );
+        let mid_v = self.fresh.fresh("_mid");
+        let vt_body = vt_entries.into_iter().fold(
+            FrontendExpr::BuiltinCall {
+                name: mimoid::builtins::UNSUPPORTED_BUILTIN.to_owned(),
+                args: Vec::new(),
+            },
+            |acc, (k, clo)| if_else(prim(PrimOp::Eq, vec![var(&mid_v), int(k as i64)]), clo, acc),
+        );
+        let vt_clo = self.lift_closure(vec![mid_v], vt_body, &field_scope);
+        let inst = make_con(
+            TAG_INST,
+            "_Inst",
+            vec![vt_clo, int(ctor_hash(&meta.symbol) as i64)],
+        );
+        let wrapped = if fbinds.is_empty() {
+            inst
+        } else {
+            case_expr(
+                var(&this_v),
+                vec![FrontendAlt {
+                    tag,
+                    ctor_name: meta.symbol.clone(),
+                    bindings: fbinds,
+                    body: inst,
+                }],
+                None,
+            )
+        };
+        self.funcs
+            .push(simple_fn(fn_sym, true, vec![this_v], wrapped));
     }
 
     /// Keep the types of the variables of `env` for the fields of `class` that capture them.
@@ -6827,8 +7022,42 @@ impl LowerCtx {
     /// `expr` with the type `ty` if it is one that no type parameter can stand for.
     fn with_known_ty(&self, expr: FrontendExpr, ty: Ty) -> TypedExpr {
         let known = match &ty {
-            Ty::App(head, elem) => head.head_con() == Some("Array") && is_primitive_type(elem),
-            ty => is_primitive_type(ty),
+            Ty::App(head, elem) => {
+                (head.head_con() == Some("Array") && is_primitive_type(elem))
+                    || matches!(
+                        head.head_con(),
+                        Some(
+                            "Option"
+                                | "Vector"
+                                | "Range"
+                                | "Map"
+                                | "MapView"
+                                | "Set"
+                                | "LazyList"
+                                | "ArraySeq"
+                                | "Iterator"
+                                | "Iterable"
+                        )
+                    )
+            }
+            ty => {
+                is_primitive_type(ty)
+                    || matches!(
+                        ty.head_con(),
+                        Some(
+                            "Option"
+                                | "Vector"
+                                | "Range"
+                                | "Map"
+                                | "MapView"
+                                | "Set"
+                                | "LazyList"
+                                | "ArraySeq"
+                                | "Iterator"
+                                | "Iterable"
+                        )
+                    )
+            }
         };
         if known {
             self.with_field_ty(expr, ty)
@@ -7668,6 +7897,13 @@ impl LowerCtx {
                 if j == i + 1
                     && (tails.get(j)).is_some_and(|t| t.child_rule("ArgumentExprs").is_some())
                     && self.is_typed(place)
+                    && !recv.class_sym.as_deref().is_some_and(|csym| {
+                        linearized_ancestors(csym, &self.class_metas)
+                            .iter()
+                            .filter_map(|s| self.class_metas.get(s))
+                            .flat_map(|m| &m.methods)
+                            .any(|d| d.name == member && d.arity == 0 && !d.param_lists.is_empty())
+                    })
                 {
                     // The member has no parameters: the arguments are those of its value.
                     cur = Some(self.called(name_at, &member, |ctx| {
@@ -7856,10 +8092,22 @@ impl LowerCtx {
                 {
                     return self.reject_expr(nb);
                 }
-                let ty_txt = ca
-                    .child_rule("SimpleType1")
-                    .map(|n| n.collect_text())
-                    .unwrap_or_default();
+                let st1 = ca.child_rule("SimpleType1");
+                let ty_txt = st1.map(|n| n.collect_text()).unwrap_or_default();
+                let mut trailing_props: Vec<String> = Vec::new();
+                if let Some(st1_n) = st1 {
+                    let mut seen_type_args = false;
+                    for st_tail in st1_n.child_rules("SimpleTypeTail") {
+                        if st_tail.child_rule("TypeArgs").is_some() {
+                            seen_type_args = true;
+                        } else if seen_type_args
+                            && st_tail.has_token(".")
+                            && let Some(id_n) = st_tail.child_rule("Id")
+                        {
+                            trailing_props.push(node_id_text(id_n));
+                        }
+                    }
+                }
                 let args = if let Some(pa) = ca.child_rule("ParArgumentExprs") {
                     self.extract_parens_exprs(pa, env, scope)?
                 } else {
@@ -7937,7 +8185,11 @@ impl LowerCtx {
                     } else {
                         self.call_constructor(&meta.clone(), meta.auxiliary.len(), args, nb)?
                     };
-                    return Ok(TypedExpr::inst(made, csym));
+                    let mut inst = TypedExpr::inst(made, csym);
+                    for prop in trailing_props {
+                        inst = self.lower_property(inst, &prop, nb)?;
+                    }
+                    return Ok(inst);
                 }
                 if let Some((cname, tag, _)) = self.resolve_ctor(&ty_parts, ca)? {
                     return Ok(TypedExpr::inst(
@@ -8683,10 +8935,18 @@ impl LowerCtx {
                 return self.call_resolved(&n, parts, ends, args, has_explicit_using, node);
             }
             if let Some(m) = self.resolve_module_ref(parts) {
+                if let Some(te) = self.try_lower_collection_ctor(&m.0.join("."), &args) {
+                    return Ok(te);
+                }
                 let private_ok = self.module_path.0.starts_with(&m.0);
                 if let Some(apply) = self.find_in(&m, "apply", !private_ok, any_kind) {
                     return self.call_resolved(&apply, parts, ends, args, has_explicit_using, node);
                 }
+            }
+            if let Some(csym) = self.resolve_class_by_parts(parts)
+                && let Some(te) = self.try_lower_collection_ctor_sym(&csym, &args)
+            {
+                return Ok(te);
             }
         } else if let Some((n, used)) = self.resolve_qualified(parts, any_kind) {
             if used == parts.len() {
@@ -8706,10 +8966,18 @@ impl LowerCtx {
             return self.lower_method_call(recv, &parts[parts.len() - 1], args, node);
         } else {
             if let Some(m) = self.resolve_module_ref(parts) {
+                if let Some(te) = self.try_lower_collection_ctor(&m.0.join("."), &args) {
+                    return Ok(te);
+                }
                 let private_ok = self.module_path.0.starts_with(&m.0);
                 if let Some(apply) = self.find_in(&m, "apply", !private_ok, any_kind) {
                     return self.call_resolved(&apply, parts, ends, args, has_explicit_using, node);
                 }
+            }
+            if let Some(csym) = self.resolve_class_by_parts(parts)
+                && let Some(te) = self.try_lower_collection_ctor_sym(&csym, &args)
+            {
+                return Ok(te);
             }
             // Check `Object.inheritedMethod(args)` for `object O extends T`
             for k in (1..parts.len()).rev() {
@@ -8763,6 +9031,64 @@ impl LowerCtx {
             return Err(err);
         }
         Err(unresolved_at(node, &joined))
+    }
+
+    /// Lower vararg calls to stdlib `Map`/`Set`/`LazyList` factories with runtime type tags.
+    fn try_lower_collection_ctor(&mut self, dotted: &str, args: &[TypedExpr]) -> Option<TypedExpr> {
+        let sym = match dotted {
+            "scala.collection.mutable.Map" => MUT_MAP,
+            "scala.collection.immutable.Map" | "scala.collection.Map" => IMMUT_MAP,
+            "scala.collection.immutable.Set" | "scala.collection.Set" => IMMUT_SET,
+            "scala.collection.immutable.LazyList" => LAZY_LIST,
+            _ => return None,
+        };
+        self.try_lower_collection_ctor_sym(sym, args)
+    }
+
+    fn try_lower_collection_ctor_sym(
+        &mut self,
+        sym: &str,
+        args: &[TypedExpr],
+    ) -> Option<TypedExpr> {
+        let is_map = matches!(sym, MUT_MAP | IMMUT_MAP);
+        if !matches!(sym, MUT_MAP | IMMUT_MAP | IMMUT_SET | LAZY_LIST)
+            || !self.class_metas.contains_key(sym)
+        {
+            return None;
+        }
+        let items: Vec<FrontendExpr> = args.iter().map(|a| a.expr.clone()).collect();
+        let from_list = format!("{sym}__fromList");
+        let needed = self.needed_types(&from_list).to_vec();
+        let made = if needed.is_empty() {
+            app(&from_list, vec![list_of(items)])
+        } else {
+            let (elem_ty, val_ty) = args
+                .first()
+                .map(|a| match (is_map, &a.ty) {
+                    (true, Ty::App(inner, v)) if inner.head_con() == Some("_Tuple2") => {
+                        match inner.as_ref() {
+                            Ty::App(_, k) => ((**k).clone(), (**v).clone()),
+                            _ => (Ty::Undetermined, (**v).clone()),
+                        }
+                    }
+                    _ => (a.ty.clone(), Ty::Undetermined),
+                })
+                .unwrap_or((Ty::Undetermined, Ty::Undetermined));
+            let mut call_args: Vec<FrontendExpr> = needed
+                .iter()
+                .enumerate()
+                .map(|(idx, name)| {
+                    if is_map && (name == "V" || idx == 1) {
+                        self.type_value(&val_ty)
+                    } else {
+                        self.type_value(&elem_ty)
+                    }
+                })
+                .collect();
+            call_args.push(list_of(items));
+            app(format!("{from_list}__1types"), call_args)
+        };
+        Some(TypedExpr::inst(made, sym))
     }
 
     /// The builtin functions and constructors the lowering knows by name, or `None`.
@@ -8830,7 +9156,13 @@ impl LowerCtx {
                 let made = app(format!("{BYTE_BUFFER}__new"), vec![args[0].expr.clone()]);
                 Some(TypedExpr::inst(made, BYTE_BUFFER.to_owned()))
             }
-            "List" | "scala.List" | "scala.collection.immutable.List" => {
+            "List"
+            | "scala.List"
+            | "scala.collection.immutable.List"
+            | "Seq"
+            | "scala.Seq"
+            | "scala.collection.Seq"
+            | "scala.collection.immutable.Seq" => {
                 let elem_ty = args
                     .first()
                     .map(|a| a.ty.clone())
