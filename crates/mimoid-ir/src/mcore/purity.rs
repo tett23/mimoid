@@ -144,6 +144,7 @@ pub(super) fn infer_expr_purity_with_funcs(expr: &CoreExpr, ctx: PurityEnv<'_>) 
         | CoreExpr::FloatLit(_)
         | CoreExpr::UnitLit
         | CoreExpr::Erased
+        | CoreExpr::MakeEffectWitness { .. }
         | CoreExpr::Closure { .. } => Purity::TotalPure,
         CoreExpr::Prim { op, args } => {
             let mut p = if matches!(
@@ -195,6 +196,10 @@ pub(super) fn infer_expr_purity_with_funcs(expr: &CoreExpr, ctx: PurityEnv<'_>) 
                 p = p.max(infer_expr_purity_with_funcs(&b.value, ctx));
             }
             p.max(infer_expr_purity_with_funcs(body, ctx))
+        }
+        // A request evaluates the thunk, which may stop (root ADR 0473).
+        CoreExpr::Force(e) if !is_whnf_expr(e) => {
+            Purity::PartialPure.max(infer_expr_purity_with_funcs(e, ctx))
         }
         CoreExpr::Force(e) | CoreExpr::Resume(e) => infer_expr_purity_with_funcs(e, ctx),
         CoreExpr::While { .. } | CoreExpr::Throw(_) | CoreExpr::TryCatch { .. } => {

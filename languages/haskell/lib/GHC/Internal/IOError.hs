@@ -20,7 +20,7 @@ handleError loc h = failure loc (Just h) (Just (handleName h))
 failure :: String -> Maybe Handle -> Maybe String -> Int -> IOException
 failure loc h file rc = case kindOf rc of
   !kind -> case unpackStr (descriptionOf rc) of
-    !description -> IOException kind loc description h file
+    !description -> IOError h kind loc description Nothing file
 
 kindOf :: Int -> IOErrorType
 kindOf rc = case negate rc of

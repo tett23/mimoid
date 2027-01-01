@@ -97,12 +97,25 @@ pub(super) struct Infer {
 }
 
 /// Infer the types of the program `csts`.
-pub(crate) fn infer(_: &[SourceText], csts: &[CstNode], env: &NameEnv) -> Inference {
-    let Some(library) = crate::stdlib::library_csts().filter(|_| !csts.is_empty()) else {
+pub(crate) fn infer(sources: &[SourceText], csts: &[CstNode], env: &NameEnv) -> Inference {
+    let Some(library) = crate::stdlib::library_csts() else {
         return Inference::default();
     };
     let env = Rc::new(crate::stdlib::merge_env(env));
-    infer_files(library, csts, 0, &env, library_needs())
+    if !csts.is_empty() {
+        return infer_files(library, csts, 0, &env, library_needs());
+    }
+    if sources.is_empty() {
+        return Inference::default();
+    }
+    let Ok(parsed): Result<Vec<CstNode>, String> = sources
+        .iter()
+        .map(|s| crate::lower::parse(&s.text))
+        .collect()
+    else {
+        return Inference::default();
+    };
+    infer_files(library, &parsed, 0, &env, library_needs())
 }
 
 /// Infer the types of the embedded library, whose names `env` has.
@@ -271,6 +284,7 @@ fn builtin_type(name: &str) -> Option<&'static str> {
     ];
     match name {
         "Array" => Some("Array"),
+        "Seq" => Some("List"),
         "Any" | "AnyRef" | "AnyVal" | "Matchable" | "Object" | "Product" | "Serializable" => {
             Some("Any")
         }
@@ -981,7 +995,94 @@ impl Infer {
             (_, "hashCode") => return value(con("Int")),
             (_, "equals") => return Some(Sig::function(vec![Ty::Undetermined], con("Boolean"))),
             ("String" | "Array", "length") => return value(con("Int")),
+            ("String", "isEmpty") => return value(con("Boolean")),
+            ("String", "last") => return value(con("Char")),
             ("String", "charAt") => return Some(Sig::function(vec![con("Int")], con("Char"))),
+            ("String", "compareTo") => {
+                return Some(Sig::function(vec![con("String")], con("Int")));
+            }
+            ("String", "toUpperCase") => return value(con("String")),
+            ("ByteArrayOutputStream" | "java.io.ByteArrayOutputStream", "write") => {
+                return Some(Sig::function(vec![Ty::Undetermined], con("Unit")));
+            }
+            ("ByteArrayOutputStream" | "java.io.ByteArrayOutputStream", "toByteArray") => {
+                return value(Ty::app(con("Array"), con("Byte")));
+            }
+            ("ByteArrayOutputStream" | "java.io.ByteArrayOutputStream", "size") => {
+                return value(con("Int"));
+            }
+            ("ByteArrayOutputStream" | "java.io.ByteArrayOutputStream", "reset") => {
+                return Some(Sig::function(Vec::new(), con("Unit")));
+            }
+            (
+                "OutputStreamWriter"
+                | "java.io.OutputStreamWriter"
+                | "BufferedWriter"
+                | "java.io.BufferedWriter"
+                | "PrintWriter"
+                | "java.io.PrintWriter"
+                | "Writer"
+                | "java.io.Writer",
+                "flush" | "close" | "newLine",
+            ) => {
+                return Some(Sig::function(Vec::new(), con("Unit")));
+            }
+            (
+                "OutputStreamWriter"
+                | "java.io.OutputStreamWriter"
+                | "BufferedWriter"
+                | "java.io.BufferedWriter"
+                | "PrintWriter"
+                | "java.io.PrintWriter"
+                | "Writer"
+                | "java.io.Writer",
+                "write" | "print" | "println",
+            ) => {
+                return Some(Sig::function(vec![Ty::Undetermined], con("Unit")));
+            }
+            (
+                "AtomicLong" | "java.util.concurrent.atomic.AtomicLong",
+                "get" | "getAndIncrement" | "incrementAndGet" | "getAndDecrement"
+                | "decrementAndGet" | "longValue",
+            ) => {
+                return Some(Sig::function(Vec::new(), con("Long")));
+            }
+            ("AtomicLong" | "java.util.concurrent.atomic.AtomicLong", "intValue") => {
+                return Some(Sig::function(Vec::new(), con("Int")));
+            }
+            ("AtomicLong" | "java.util.concurrent.atomic.AtomicLong", "set" | "lazySet") => {
+                return Some(Sig::function(vec![con("Long")], con("Unit")));
+            }
+            (
+                "AtomicLong" | "java.util.concurrent.atomic.AtomicLong",
+                "getAndSet" | "getAndAdd" | "addAndGet",
+            ) => {
+                return Some(Sig::function(vec![con("Long")], con("Long")));
+            }
+            ("AtomicLong" | "java.util.concurrent.atomic.AtomicLong", "compareAndSet") => {
+                return Some(Sig::function(
+                    vec![con("Long"), con("Long")],
+                    con("Boolean"),
+                ));
+            }
+            ("ByteBuffer" | "java.nio.ByteBuffer", "getLong") => {
+                return Some(Sig::function(Vec::new(), con("Long")));
+            }
+            ("ByteBuffer" | "java.nio.ByteBuffer", "position" | "remaining") => {
+                return Some(Sig::function(Vec::new(), con("Int")));
+            }
+            ("JList" | "java.util.List" | "JSet" | "java.util.Set", "size") => {
+                return Some(Sig::function(Vec::new(), con("Int")));
+            }
+            ("JList" | "java.util.List" | "JSet" | "java.util.Set", "isEmpty") => {
+                return Some(Sig::function(Vec::new(), con("Boolean")));
+            }
+            ("JIterator" | "java.util.Iterator", "hasNext") => {
+                return Some(Sig::function(Vec::new(), con("Boolean")));
+            }
+            ("JEnumeration" | "java.util.Enumeration", "hasMoreElements") => {
+                return Some(Sig::function(Vec::new(), con("Boolean")));
+            }
             (_, "toByte" | "toShort" | "toInt" | "toLong" | "toChar" | "toDouble" | "toFloat")
                 if rank(ty).is_some() =>
             {
@@ -1082,7 +1183,9 @@ impl Infer {
                 None => Callee::value(Ty::Undetermined),
             },
         };
-        if let Ok(Some(n)) = self.ctx.resolve_name(&parts[0], any_kind, node) {
+        if parts.len() == 1
+            && let Ok(Some(n)) = self.ctx.resolve_name(&parts[0], any_kind, node)
+        {
             return (definition(&n.symbol), 1);
         }
         if let Some((n, used)) = self.ctx.resolve_qualified(parts, any_kind) {
@@ -1093,16 +1196,39 @@ impl Infer {
                 let symbol = qualified_symbol(&module, "");
                 let own = object_type(symbol.strip_suffix("__").unwrap_or(&symbol));
                 if self.decls.classes.contains_key(&own) {
-                    // `List(1)` is a call of the object, which the lowering makes itself.
+                    // `List(1)` and `Option(x)` are calls of the object, which the lowering makes itself.
                     if own == "scala__collection__immutable__List$" {
                         return (Callee::Builtin("List".to_owned()), used);
+                    }
+                    if own == "scala__Option$" {
+                        return (Callee::Builtin("Option".to_owned()), used);
                     }
                     return (Callee::value(Ty::Con(own)), used);
                 }
             }
         }
+        if parts.len() > 1
+            && let Ok(Some(n)) = self.ctx.resolve_name(&parts[0], any_kind, node)
+        {
+            return (definition(&n.symbol), 1);
+        }
+        if parts.len() == 1
+            && let Some(ty) = self
+                .ctx
+                .expand_stdlib_candidates(parts)
+                .into_iter()
+                .find_map(|c| crate::lower::stdlib_constant_type(&c.join(".")))
+        {
+            return (Callee::value(ty), 1);
+        }
         for used in 2..parts.len() {
-            if let Some(ty) = crate::lower::constant_type(&parts[..used].join(".")) {
+            let found = crate::lower::constant_type(&parts[..used].join(".")).or_else(|| {
+                self.ctx
+                    .expand_stdlib_candidates(&parts[..used])
+                    .into_iter()
+                    .find_map(|c| crate::lower::stdlib_constant_type(&c.join(".")))
+            });
+            if let Some(ty) = found {
                 return (Callee::value(ty), used);
             }
         }
@@ -2125,6 +2251,14 @@ impl Infer {
                 };
                 return Ty::app(con("List"), self.shared(l.clone(), element));
             }
+            ":+" => {
+                let element = match l.spine() {
+                    (Ty::Con(list), args) if list == "List" && args.len() == 1 => args[0].clone(),
+                    _ => return Ty::Undetermined,
+                };
+                return Ty::app(con("List"), self.shared(element, r.clone()));
+            }
+            "->" => return tuple(vec![l.clone(), r.clone()]),
             "==" | "!=" | "&&" | "||" | "eq" | "ne" => return con("Boolean"),
             "+" if is(l, "String") || is(r, "String") => return con("String"),
             _ => {}
@@ -2405,13 +2539,15 @@ impl Infer {
         match name {
             "Nil" => return Ty::app(con("List"), con("Nothing")),
             "None" => return Ty::app(con("Option"), con("Nothing")),
-            "Some" => {
+            "Some" | "Option" | "scala.Option" | "Option.apply" | "scala.Option.apply" => {
                 let wanted = element("Option");
                 let found: Vec<Ty> = items
                     .iter()
                     .map(|i| self.argument(i, wanted.as_ref()))
                     .collect();
-                let value = wanted.or_else(|| found.into_iter().next());
+                let value = wanted
+                    .filter(is_determined)
+                    .or_else(|| found.into_iter().next());
                 return Ty::app(con("Option"), value.unwrap_or(Ty::Undetermined));
             }
             "BigInt" => {
@@ -2453,21 +2589,69 @@ impl Infer {
             .iter()
             .map(|i| self.argument(i, Some(&wanted)))
             .collect();
-        match (name, function, &found[..]) {
-            (
+        let parts: Vec<String> = name.split('.').map(str::to_owned).collect();
+        let expanded = self.ctx.expand_stdlib_candidates(&parts);
+        let is_println = expanded.iter().any(|p| {
+            matches!(
+                p.join(".").as_str(),
                 "println"
-                | "Console.println"
-                | "Predef.println"
-                | "scala.Console.println"
-                | "scala.Predef.println",
-                _,
-                _,
-            ) => {
-                for ty in &found {
-                    self.operation(node, "println", ty);
-                }
-                con("Unit")
+                    | "Console.println"
+                    | "Console.out.println"
+                    | "Predef.println"
+                    | "scala.Console.println"
+                    | "scala.Console.out.println"
+                    | "scala.Predef.println"
+            )
+        });
+        let is_sys_error = expanded
+            .iter()
+            .any(|p| matches!(p.join(".").as_str(), "sys.error" | "scala.sys.error"));
+        let is_parse_unsigned_int = expanded.iter().any(|p| {
+            matches!(
+                p.join(".").as_str(),
+                "Integer.parseUnsignedInt" | "java.lang.Integer.parseUnsignedInt"
+            )
+        });
+        let is_quote_replacement = expanded.iter().any(|p| {
+            matches!(
+                p.join(".").as_str(),
+                "Matcher.quoteReplacement" | "java.util.regex.Matcher.quoteReplacement"
+            )
+        });
+        let is_long_rotate_left = expanded.iter().any(|p| {
+            matches!(
+                p.join(".").as_str(),
+                "Long.rotateLeft" | "java.lang.Long.rotateLeft"
+            )
+        });
+        let is_byte_buffer_wrap = expanded.iter().any(|p| {
+            matches!(
+                p.join(".").as_str(),
+                "ByteBuffer.wrap" | "java.nio.ByteBuffer.wrap"
+            )
+        });
+        if is_println {
+            for ty in &found {
+                self.operation(node, "println", ty);
             }
+            return con("Unit");
+        }
+        if is_sys_error && found.len() == 1 {
+            return con("Nothing");
+        }
+        if is_parse_unsigned_int && (found.len() == 1 || found.len() == 2) {
+            return con("Int");
+        }
+        if is_quote_replacement && found.len() == 1 {
+            return con("String");
+        }
+        if is_long_rotate_left && found.len() == 2 {
+            return con("Long");
+        }
+        if is_byte_buffer_wrap && found.len() == 1 {
+            return con("ByteBuffer");
+        }
+        match (name, function, &found[..]) {
             (_, "abs" | "max" | "min", [first, rest @ ..]) if of_math => rest
                 .iter()
                 .try_fold(first.clone(), |a, b| promoted(&a, b))
@@ -2476,7 +2660,13 @@ impl Infer {
             (_, "round", [x]) if of_math => con(if *x == con("Float") { "Int" } else { "Long" }),
             (_, "PI" | "E" | "Pi", []) if of_math => double,
             (_, _, [_]) if of_math && real => double,
-            _ => crate::lower::constant_type(name).unwrap_or(Ty::Undetermined),
+            _ => crate::lower::constant_type(name)
+                .or_else(|| {
+                    expanded
+                        .iter()
+                        .find_map(|p| crate::lower::stdlib_constant_type(&p.join(".")))
+                })
+                .unwrap_or(Ty::Undetermined),
         }
     }
 

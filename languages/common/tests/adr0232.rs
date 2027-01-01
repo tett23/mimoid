@@ -44,6 +44,7 @@ fn adr0232_i1_operations_in_host_call_arguments_reach_their_handler() {
         for (argument, written) in &arguments {
             let handler = FrontendHandler {
                 op: "ask".to_owned(),
+                effect_match: None,
                 params: vec!["n".to_owned()],
                 kind: *kind,
                 body: clause.clone(),
@@ -107,6 +108,7 @@ fn adr0232_i1_closures_take_their_arguments_in_any_number_of_calls() {
             .fold(ask(int(1)), add);
             let handler = FrontendHandler {
                 op: "ask".to_owned(),
+                effect_match: None,
                 params: names(&["n"]),
                 kind: *kind,
                 body: clause.clone(),

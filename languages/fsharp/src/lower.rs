@@ -1,7 +1,13 @@
 //! CST -> `FrontendCoreModule` lowering for F# via `libpeghs` (`FSharp.hpeg`).
 
 use crate::number::{Number, Value};
-use crate::typeck::{BIGINT, EXN, LAZY, LIST, STRING, argument_of, is_plain, whole_type_test};
+use crate::typeck::{
+    BIGINT, EXN, FLOAT, FLOAT32, HASH_SET, InlineTypeck, LAZY, LIST, NumericBound, REGEX,
+    REGEX_MATCH, STRING, STRING_BUILDER, argument_of, builtin_enum_value, char_change_case,
+    char_predicate, double_predicate, is_hash_set, is_object_reference_equals, is_plain, is_regex,
+    is_string_builder, is_string_concat, is_string_equals, is_string_join, is_system_string_ctor,
+    numeric_bound_value, try_parse_target, whole_type_test,
+};
 use mimoid::frontend_ir::{FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, PrimOp};
 use mimoid_lang_common::ast_kit::{
     Pat, PatArm, collect_free_vars, compile_pat_arms_or, resolve_group_captures,
@@ -9,7 +15,7 @@ use mimoid_lang_common::ast_kit::{
 use mimoid_lang_common::cli::ModuleFrontend;
 use mimoid_lang_common::escape;
 use mimoid_lang_common::exact;
-use mimoid_lang_common::infer::place_of;
+use mimoid_lang_common::infer::{TypeTable, is_determined, place_of};
 use mimoid_lang_common::ir::{
     CtorRegistry, Fresh, app, bool_lit, case_expr, clean_sym, float_lit, if_else, int, let_in,
     make_con, make_module, prim, simple_fn, str_lit, throw_expr, try_catch, unit, var, while_loop,
@@ -34,12 +40,14 @@ mod classes;
 mod computation;
 mod exceptions;
 mod format;
+mod hash_set;
 mod integer;
 mod iterate;
 mod lazy;
 mod library;
 mod objects;
 mod operators;
+mod regex;
 mod scopes;
 mod single;
 mod text;
@@ -396,7 +404,8 @@ fn collect_expr_refs(e: &FrontendExpr, out: &mut Vec<String>) {
             | FrontendExpr::BigIntLit { .. }
             | FrontendExpr::FloatLit(_)
             | FrontendExpr::UnitLit
-            | FrontendExpr::Erased => {}
+            | FrontendExpr::MakeEffectWitness { .. } => {}
+            FrontendExpr::Erased => {}
             FrontendExpr::Let { value, body, .. } | FrontendExpr::LetThunk { value, body, .. } => {
                 stack.push(value);
                 stack.push(body);
@@ -757,16 +766,30 @@ fn lower_source(
         return Ok(make_module("fsharp", CtorRegistry::new(), Vec::new()));
     }
     let chunks = needed_fsharp_core_chunks_for_cst(cst);
-    let full_env = with_fsharp_core_env_for_chunks(env, chunks)?;
+    let full_env = with_fsharp_core_env_for_chunks(env, chunks.iter().copied())?;
     let scopes = file_scopes(path, cst);
     let module = scopes
         .first()
         .map_or_else(|| module_path_from_path(path), |s| s.path.clone());
-    let mut ctx = LowerCtx::new(module, input_index, Rc::new(full_env));
+    let mut ctx = LowerCtx::new(module, input_index, Rc::new(full_env.clone()));
     ctx.file = path.display().to_string();
     let table = ctx.env.inference.tables.get(input_index);
     if let Some(error) = table.and_then(|table| table.errors.first()) {
         return Err(error.clone());
+    }
+    let chunks_vec: Vec<&'static str> = chunks.iter().copied().collect();
+    if cst
+        .find_all("Binding")
+        .iter()
+        .any(|b| b.has_token("inline"))
+    {
+        ctx.inline_typeck = Some(Rc::new(InlineTypeck::new(
+            path,
+            cst,
+            input_index,
+            &full_env,
+            &chunks_vec,
+        )));
     }
     ctx.lower_file(cst, &scopes, is_entry)?;
     let ctors = ctx.ctors.borrow().clone();
@@ -1030,6 +1053,7 @@ enum Binding {
         ret_float: bool,
         arity: usize,
     },
+    InlineVal(TypedExpr),
 }
 
 impl Binding {
@@ -1188,7 +1212,10 @@ impl TypeMemberInfo {
     fn to_export(&self) -> TypeMemberExport {
         let mut methods = self.methods.clone();
         for (index, parent) in self.interface_parents.iter().enumerate() {
-            methods.insert(format!("#interface:{index:08}"), (parent.clone(), 0, false, false));
+            methods.insert(
+                format!("#interface:{index:08}"),
+                (parent.clone(), 0, false, false),
+            );
         }
         TypeMemberExport {
             type_name: self.type_name.clone(),
@@ -1296,6 +1323,18 @@ pub(crate) struct SavedNames {
     opens: usize,
 }
 
+type InlineKey = (String, Vec<Ty>, Option<Ty>);
+type InlineSpecMap = BTreeMap<InlineKey, (String, Ty)>;
+
+#[derive(Clone)]
+struct InlineDef {
+    binding: CstNode,
+    module_path: ModulePath,
+    namespace_len: usize,
+    opens: Vec<ModulePath>,
+    arity: usize,
+}
+
 #[derive(Clone)]
 pub(crate) struct LowerCtx {
     /// Shared with match-arm sub-contexts so that the constructors they register are kept.
@@ -1351,6 +1390,21 @@ pub(crate) struct LowerCtx {
     /// The first error raised while lowering a match arm or guard, whose callbacks cannot
     /// return one.
     error: Rc<RefCell<Option<String>>>,
+    /// Top-level `let inline` functions with simple identifier params for call-site specialization.
+    inline_fns: BTreeMap<String, (Vec<String>, CstNode)>,
+    /// All top-level `let inline` bindings for `typeck`-guided monomorphization (ADR 0470).
+    inline_defs: BTreeMap<String, InlineDef>,
+    /// Memoized monomorphized inline functions: `(origin_sym, arg_tys) -> (spec_sym, ret_ty)`.
+    inline_specs: Rc<RefCell<InlineSpecMap>>,
+    /// Currently expanding inline specializations (cycle guard).
+    inline_active: Rc<RefCell<BTreeSet<InlineKey>>>,
+    /// Active specialized `TypeTable` while lowering a monomorphized `let inline` body.
+    table_override: Option<Rc<TypeTable>>,
+    /// Cached `typeck` context for specializing `let inline` functions in this file.
+    inline_typeck: Option<Rc<InlineTypeck>>,
+    inline_depth: usize,
+    /// Type abbreviations mapping a local type alias name to its target path.
+    type_abbrevs: BTreeMap<String, Vec<String>>,
 }
 
 impl LowerCtx {
@@ -1402,6 +1456,14 @@ impl LowerCtx {
             is_stdlib_unit: false,
             file: String::new(),
             error: Rc::new(RefCell::new(None)),
+            inline_fns: BTreeMap::new(),
+            inline_defs: BTreeMap::new(),
+            inline_specs: Rc::default(),
+            inline_active: Rc::default(),
+            table_override: None,
+            inline_typeck: None,
+            inline_depth: 0,
+            type_abbrevs: BTreeMap::new(),
         }
     }
 
@@ -1743,6 +1805,22 @@ impl LowerCtx {
                         }
                     }
                 }
+            } else if let Some(ty_node) = tr.child_rule("Type")
+                && !tr.has_token("delegate")
+            {
+                let target: Vec<String> = ty_node
+                    .collect_text()
+                    .split('.')
+                    .map(|p| p.trim().to_owned())
+                    .filter(|p| !p.is_empty())
+                    .collect();
+                if !target.is_empty()
+                    && target
+                        .iter()
+                        .all(|s| s.chars().all(|c| c.is_alphanumeric() || c == '_'))
+                {
+                    self.type_abbrevs.insert(tname.clone(), target);
+                }
             } else if let Some(rr) = tr.child_rule("RecordRepr")
                 && let Some(rfa) = rr.child_rule("RecordFieldsAt")
             {
@@ -1832,7 +1910,10 @@ impl LowerCtx {
                 Some(inherit.child_rule("Type")?.collect_text())
             })
             .collect::<Vec<_>>();
-        if (has_abstract || !interface_parents.is_empty()) && !has_primary_ctor && !has_concrete_body {
+        if (has_abstract || !interface_parents.is_empty())
+            && !has_primary_ctor
+            && !has_concrete_body
+        {
             info.is_interface = true;
             info.interface_parents = interface_parents;
             let vsym = self.top_sym(&format!("__VTable_{tname}"));
@@ -1847,7 +1928,8 @@ impl LowerCtx {
                         .child_rule("TypeWithConstraints")
                         .and_then(|t| t.child_rule("Type"))
                         .is_some_and(|t| !t.has_token("->"));
-                    info.methods.insert(mname.clone(), (String::new(), 0, getter, false));
+                    info.methods
+                        .insert(mname.clone(), (String::new(), 0, getter, false));
                     if !slots.contains(&mname) {
                         slots.push(mname);
                     }
@@ -1931,7 +2013,8 @@ impl LowerCtx {
                     };
                     let key = format!("{interface}.{}", parsed.mname);
                     let symbol = self.top_sym(&format!("{tname}.{key}"));
-                    info.methods.insert(key, (symbol, parsed.extra_arity, parsed.is_prop, false));
+                    info.methods
+                        .insert(key, (symbol, parsed.extra_arity, parsed.is_prop, false));
                 }
                 continue;
             }
@@ -2018,15 +2101,20 @@ impl LowerCtx {
             visited: &mut BTreeSet<String>,
             slots: &mut Vec<(String, bool)>,
         ) -> Result<(), String> {
-            let symbol = info.vtable_sym.as_ref().ok_or_else(|| {
-                format!("unsupported interface `{}`", info.type_name)
-            })?;
+            let symbol = info
+                .vtable_sym
+                .as_ref()
+                .ok_or_else(|| format!("unsupported interface `{}`", info.type_name))?;
             if !visiting.insert(symbol.clone()) {
-                return Err(format!("cyclic interface inheritance of `{}`", info.type_name));
+                return Err(format!(
+                    "cyclic interface inheritance of `{}`",
+                    info.type_name
+                ));
             }
             if visited.insert(symbol.clone()) {
                 for parent in &info.interface_parents {
-                    let base = ctx.lookup_type_info(&written_key(parent))
+                    let base = ctx
+                        .lookup_type_info(&written_key(parent))
                         .filter(|i| i.is_interface)
                         .ok_or_else(|| format!("unsupported interface `{parent}`"))?;
                     visit(ctx, &base, visiting, visited, slots)?;
@@ -2043,11 +2131,18 @@ impl LowerCtx {
             Ok(())
         }
         let mut slots = Vec::new();
-        visit(self, &info, &mut BTreeSet::new(), &mut BTreeSet::new(), &mut slots)?;
+        visit(
+            self,
+            &info,
+            &mut BTreeSet::new(),
+            &mut BTreeSet::new(),
+            &mut slots,
+        )?;
         info.vtable_slots = slots.iter().map(|(name, _)| name.clone()).collect();
         info.methods.clear();
         for (name, property) in slots {
-            info.methods.insert(name, (String::new(), 0, property, false));
+            info.methods
+                .insert(name, (String::new(), 0, property, false));
         }
         Ok(info)
     }
@@ -2062,8 +2157,12 @@ impl LowerCtx {
             if !seen.insert(current.vtable_sym.or(current.ctor_sym)) {
                 continue;
             }
-            work.extend(current.interface_parents.iter()
-                .filter_map(|name| self.lookup_type_info(&written_key(name))));
+            work.extend(
+                current
+                    .interface_parents
+                    .iter()
+                    .filter_map(|name| self.lookup_type_info(&written_key(name))),
+            );
         }
         false
     }
@@ -2075,55 +2174,100 @@ impl LowerCtx {
         scope: &BTreeSet<String>,
     ) -> Result<Option<TypedExpr>, String> {
         let target_name = written_key(&target.collect_text());
-        let Some(target_info) = self.lookup_type_info(&target_name).filter(|i| i.is_interface) else {
+        let Some(target_info) = self
+            .lookup_type_info(&target_name)
+            .filter(|i| i.is_interface)
+        else {
             return Ok(None);
         };
-        let Some(source) = value.type_name.as_deref().and_then(|name| self.lookup_type_info(name)) else {
+        let Some(source) = value
+            .type_name
+            .as_deref()
+            .and_then(|name| self.lookup_type_info(name))
+        else {
             return Ok(None);
         };
-        let target_info = self.interface_layout(target_info).map_err(|why| error_at(target, &why))?;
-        let target_symbol = target_info.vtable_sym.as_deref().ok_or_else(|| unsupported_expression(target))?;
+        let target_info = self
+            .interface_layout(target_info)
+            .map_err(|why| error_at(target, &why))?;
+        let target_symbol = target_info
+            .vtable_sym
+            .as_deref()
+            .ok_or_else(|| unsupported_expression(target))?;
         if source.vtable_sym.as_deref() == Some(target_symbol) {
             return Ok(None);
         }
         if !self.interface_inherits(&source, target_symbol) {
             return Err(error_at(target, "unsupported interface cast"));
         }
-        let tag = target_info.vtable_tag.ok_or_else(|| unsupported_expression(target))?;
+        let tag = target_info
+            .vtable_tag
+            .ok_or_else(|| unsupported_expression(target))?;
         let slots = &target_info.vtable_slots;
-        self.ctors.borrow_mut().register_fixed(target_symbol, tag, slots.len());
+        self.ctors
+            .borrow_mut()
+            .register_fixed(target_symbol, tag, slots.len());
         let body = if source.is_interface {
-            let source = self.interface_layout(source).map_err(|why| error_at(target, &why))?;
-            let symbol = source.vtable_sym.as_deref().ok_or_else(|| unsupported_expression(target))?;
-            let source_tag = source.vtable_tag.ok_or_else(|| unsupported_expression(target))?;
-            self.ctors.borrow_mut().register_fixed(symbol, source_tag, source.vtable_slots.len());
-            let fields: BTreeMap<&str, String> = source.vtable_slots.iter()
+            let source = self
+                .interface_layout(source)
+                .map_err(|why| error_at(target, &why))?;
+            let symbol = source
+                .vtable_sym
+                .as_deref()
+                .ok_or_else(|| unsupported_expression(target))?;
+            let source_tag = source
+                .vtable_tag
+                .ok_or_else(|| unsupported_expression(target))?;
+            self.ctors
+                .borrow_mut()
+                .register_fixed(symbol, source_tag, source.vtable_slots.len());
+            let fields: BTreeMap<&str, String> = source
+                .vtable_slots
+                .iter()
                 .map(|name| (name.as_str(), self.fresh.fresh("_slot")))
                 .collect();
-            let picked = slots.iter().map(|slot| fields.get(slot.as_str()).map(var))
-                .collect::<Option<Vec<_>>>().ok_or_else(|| unsupported_expression(target))?;
-            let bindings = source.vtable_slots.iter().map(|name| fields[name.as_str()].clone()).collect();
-            case_expr(value.expr, vec![FrontendAlt {
-                tag: source_tag,
-                ctor_name: symbol.to_owned(),
-                bindings,
-                body: make_con(tag, target_symbol, picked),
-            }], None)
+            let picked = slots
+                .iter()
+                .map(|slot| fields.get(slot.as_str()).map(var))
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| unsupported_expression(target))?;
+            let bindings = source
+                .vtable_slots
+                .iter()
+                .map(|name| fields[name.as_str()].clone())
+                .collect();
+            case_expr(
+                value.expr,
+                vec![FrontendAlt {
+                    tag: source_tag,
+                    ctor_name: symbol.to_owned(),
+                    bindings,
+                    body: make_con(tag, target_symbol, picked),
+                }],
+                None,
+            )
         } else {
-            let owner = source.interface_parents.iter().find(|name| {
-                self.lookup_type_info(&written_key(name))
-                    .is_some_and(|info| self.interface_inherits(&info, target_symbol))
-            }).ok_or_else(|| unsupported_expression(target))?;
+            let owner = source
+                .interface_parents
+                .iter()
+                .find(|name| {
+                    self.lookup_type_info(&written_key(name))
+                        .is_some_and(|info| self.interface_inherits(&info, target_symbol))
+                })
+                .ok_or_else(|| unsupported_expression(target))?;
             let receiver = self.fresh.fresh("_interface_receiver");
             let mut captures = scope.clone();
             captures.insert(receiver.clone());
             let mut methods = Vec::new();
             for name in slots {
                 let key = format!("{owner}.{name}");
-                let (symbol, arity, getter, _) = source.methods.get(&key)
-                    .ok_or_else(|| error_at(target, &format!("missing interface member `{name}`")))?;
+                let (symbol, arity, getter, _) = source.methods.get(&key).ok_or_else(|| {
+                    error_at(target, &format!("missing interface member `{name}`"))
+                })?;
                 let params: Vec<String> = (0..*arity).map(|_| self.fresh.fresh("_arg")).collect();
-                let args = std::iter::once(var(&receiver)).chain(params.iter().map(var)).collect();
+                let args = std::iter::once(var(&receiver))
+                    .chain(params.iter().map(var))
+                    .collect();
                 let params = if *getter {
                     vec![self.fresh.fresh("_unit")]
                 } else {
@@ -2133,7 +2277,9 @@ impl LowerCtx {
             }
             let_in(receiver, value.expr, make_con(tag, target_symbol, methods))
         };
-        Ok(Some(TypedExpr::scalar(body).with_type_name(Some(target_name))))
+        Ok(Some(
+            TypedExpr::scalar(body).with_type_name(Some(target_name)),
+        ))
     }
 
     /// Like [`LowerCtx::lookup_type_info`], for the key of a type.
@@ -2176,6 +2322,138 @@ impl LowerCtx {
             .get(sym)
             .cloned()
             .or_else(|| self.env.lookup_ret_type(sym).map(str::to_owned))
+    }
+
+    pub(super) fn active_table(&self) -> Option<&TypeTable> {
+        self.table_override
+            .as_deref()
+            .or_else(|| self.env.inference.tables.get(self.input_index))
+    }
+
+    fn specialize_inline_fn(
+        &mut self,
+        sym: &str,
+        arg_tys: &[Ty],
+        expected_ret: Option<&Ty>,
+    ) -> Result<Option<(String, Ty)>, String> {
+        let key = (sym.to_owned(), arg_tys.to_vec(), expected_ret.cloned());
+        if let Some(cached) = self.inline_specs.borrow().get(&key) {
+            return Ok(Some(cached.clone()));
+        }
+        if self.inline_depth >= 8 || self.inline_active.borrow().contains(&key) {
+            return Ok(None);
+        }
+        let Some(def) = self.inline_defs.get(sym).cloned() else {
+            return Ok(None);
+        };
+        if def.arity != arg_tys.len() {
+            return Ok(None);
+        }
+        let Some(typeck) = self.inline_typeck.clone() else {
+            return Ok(None);
+        };
+        let Some((spec_table, ret_ty)) = typeck.specialize(
+            &def.binding,
+            arg_tys,
+            expected_ret,
+            &def.module_path,
+            &def.opens,
+        ) else {
+            return Ok(None);
+        };
+        let spec_id = self.inline_specs.borrow().len();
+        let spec_sym = self.gen_sym(&format!("{}_inl_{spec_id}", clean_sym(sym)));
+        self.inline_specs
+            .borrow_mut()
+            .insert(key.clone(), (spec_sym.clone(), ret_ty.clone()));
+        self.inline_active.borrow_mut().insert(key.clone());
+        self.inline_depth += 1;
+        let saved_table = self.table_override.replace(Rc::new(spec_table));
+        let saved_module = std::mem::replace(&mut self.module_path, def.module_path);
+        let saved_ns = std::mem::replace(&mut self.namespace_len, def.namespace_len);
+        let saved_opens = std::mem::replace(&mut self.opens, def.opens);
+
+        let lowered = (|| -> Result<(Vec<String>, FrontendExpr), String> {
+            let mut env = BTreeMap::new();
+            let mut scope = BTreeSet::new();
+            let (pvars, complex_pats) =
+                self.prepare_fn_params(&def.binding, &mut env, &mut scope)?;
+            let body = self.lower_fn_block(&def.binding, &complex_pats, &env, &scope)?;
+            Ok((pvars, body))
+        })();
+
+        self.table_override = saved_table;
+        self.module_path = saved_module;
+        self.namespace_len = saved_ns;
+        self.opens = saved_opens;
+        self.inline_depth -= 1;
+        self.inline_active.borrow_mut().remove(&key);
+
+        let (pvars, body) = match lowered {
+            Ok(res) => res,
+            Err(err) => {
+                self.inline_specs.borrow_mut().remove(&key);
+                return Err(err);
+            }
+        };
+        self.funcs
+            .borrow_mut()
+            .push(simple_fn(spec_sym.clone(), false, pvars, body));
+        Ok(Some((spec_sym, ret_ty)))
+    }
+
+    fn specialize_inline_value(
+        &mut self,
+        sym: &str,
+        arity: usize,
+        ty: &Ty,
+    ) -> Result<Option<TypedExpr>, String> {
+        if !self.inline_defs.contains_key(sym) {
+            return Ok(None);
+        }
+        let mut arg_tys = Vec::with_capacity(arity);
+        let mut rest = ty;
+        for _ in 0..arity {
+            let Ty::Pi { dom, cod, .. } = rest else {
+                return Ok(None);
+            };
+            arg_tys.push((**dom).clone());
+            rest = cod;
+        }
+        let Some((spec_sym, ret_ty)) = self.specialize_inline_fn(sym, &arg_tys, Some(rest))? else {
+            return Ok(None);
+        };
+        let ret_float = ret_ty == Ty::con(FLOAT) || ret_ty == Ty::con(FLOAT32);
+        Ok(Some(self.resolved_value(Resolved::Func {
+            sym: spec_sym,
+            arity,
+            ret_float,
+        })))
+    }
+
+    fn is_regex_path(&self, path: &[String]) -> bool {
+        if is_regex(path) {
+            return true;
+        }
+        let [alias] = path else {
+            return false;
+        };
+        let Some(target) = self.type_abbrevs.get(alias) else {
+            return false;
+        };
+        is_regex(target)
+    }
+
+    fn builtin_enum_member(&self, path: &[String]) -> Option<i64> {
+        if let Some((_, value)) = builtin_enum_value(path) {
+            return Some(value);
+        }
+        let [alias, member] = path else {
+            return None;
+        };
+        let mut target = self.type_abbrevs.get(alias)?.clone();
+        target.push(member.clone());
+        builtin_enum_value(&target).map(|(_, value)| value)
     }
 
     fn lower_type_defn(&mut self, td: &CstNode) -> Result<(), String> {
@@ -2358,7 +2636,9 @@ impl LowerCtx {
             if info.is_class()
                 && disposal(mc).is_none()
                 && let Some((interface, members)) = interface_implementation(mc)
-                && self.lookup_type_info(&interface).is_some_and(|i| i.is_interface)
+                && self
+                    .lookup_type_info(&interface)
+                    .is_some_and(|i| i.is_interface)
             {
                 for binding in members {
                     let parsed = parse_member_binding_head(binding, false)
@@ -2367,9 +2647,17 @@ impl LowerCtx {
                     let Some((symbol, ..)) = info.methods.get(&key) else {
                         return Err(unsupported_declaration(binding));
                     };
-                    let block = binding.child_rule("Block")
+                    let block = binding
+                        .child_rule("Block")
                         .ok_or_else(|| unsupported_declaration(binding))?;
-                    self.lower_method(&info, symbol, false, parsed.self_name, &parsed.param_aps, block)?;
+                    self.lower_method(
+                        &info,
+                        symbol,
+                        false,
+                        parsed.self_name,
+                        &parsed.param_aps,
+                        block,
+                    )?;
                 }
                 continue;
             }
@@ -2593,10 +2881,13 @@ impl LowerCtx {
     /// what the names of the module say about the type.
     fn check_type_defn(&self, td: &CstNode, info: &TypeMemberInfo) -> Result<(), String> {
         if info.is_interface {
-            let layout = self.interface_layout(info.clone())
+            let layout = self
+                .interface_layout(info.clone())
                 .map_err(|why| error_at(td, &why))?;
             if let (Some(symbol), Some(tag)) = (layout.vtable_sym, layout.vtable_tag) {
-                self.ctors.borrow_mut().register_fixed(symbol, tag, layout.vtable_slots.len());
+                self.ctors
+                    .borrow_mut()
+                    .register_fixed(symbol, tag, layout.vtable_slots.len());
             }
         }
         let fields = td.find_all("RecordField");
@@ -2624,9 +2915,12 @@ impl LowerCtx {
             }
             if info.is_class()
                 && let Some((interface, _)) = interface_implementation(mc)
-                && let Some(interface_info) = self.lookup_type_info(&interface).filter(|i| i.is_interface)
+                && let Some(interface_info) =
+                    self.lookup_type_info(&interface).filter(|i| i.is_interface)
             {
-                let layout = self.interface_layout(interface_info).map_err(|why| error_at(mc, &why))?;
+                let layout = self
+                    .interface_layout(interface_info)
+                    .map_err(|why| error_at(mc, &why))?;
                 for name in &layout.vtable_slots {
                     if !info.methods.contains_key(&format!("{interface}.{name}")) {
                         return Err(error_at(mc, &format!("missing interface member `{name}`")));
@@ -3037,6 +3331,44 @@ impl LowerCtx {
         let mut env = BTreeMap::new();
         let mut scope = BTreeSet::new();
         let (pvars, complex_pats) = self.prepare_fn_params(b, &mut env, &mut scope)?;
+        if !self.is_stdlib_unit
+            && b.has_token("inline")
+            && !params.is_empty()
+            && !is_entry_pt
+            && binding_active_pattern(b).is_none()
+            && b.child_rule("Block").is_some()
+        {
+            self.inline_defs.insert(
+                sym.clone(),
+                InlineDef {
+                    binding: b.clone(),
+                    module_path: self.module_path.clone(),
+                    namespace_len: self.namespace_len,
+                    opens: self.opens.clone(),
+                    arity: params.len(),
+                },
+            );
+            if complex_pats.is_empty()
+                && params.iter().all(|(n, ..)| n != "_" && n != "_unit")
+                && let Some(blk) = b.child_rule("Block")
+                && matches!(
+                    crate::typeck::core_of(blk).kind.as_str(),
+                    "AddExpr" | "MulExpr"
+                )
+            {
+                let pnames: Vec<String> = params.iter().map(|(n, ..)| n.clone()).collect();
+                self.inline_fns.insert(sym.clone(), (pnames, blk.clone()));
+            }
+        }
+        if !self.is_stdlib_unit
+            && b.has_token("inline")
+            && self.inline_defs.contains_key(&sym)
+            && binding_has_srtp_trait_call(b)
+        {
+            // SRTP `let inline` functions have no standalone polymorphic body; defer lowering
+            // until specialized at a concrete call site via `InlineTypeck` (ADR 0470).
+            return Ok(());
+        }
         let body = self.lower_fn_block(b, &complex_pats, &env, &scope)?;
         let is_mutable = b.has_token("mutable");
         let is_generic = !written_type_params(b).is_empty();
@@ -3611,10 +3943,12 @@ impl LowerCtx {
                     let ty = x.ty.clone().unwrap_or_else(|| self.type_before(node, part));
                     Some(self.as_object(&ty, x.expr))
                 }
-                ("AppType", Some(x), _) => Some(match self.interface_cast(x.clone(), part, scope)? {
-                    Some(cast) => cast,
-                    None => self.sequence_cast(x, node, part),
-                }),
+                ("AppType", Some(x), _) => {
+                    Some(match self.interface_cast(x.clone(), part, scope)? {
+                        Some(cast) => cast,
+                        None => self.sequence_cast(x, node, part),
+                    })
+                }
                 (_, x, _) => x,
             };
         }
@@ -4307,7 +4641,8 @@ impl LowerCtx {
                 if let Some(f) = self.partial_format(at, &path, &args, self.type_at(ae), env)? {
                     return Ok(f);
                 }
-                return self.lower_fsharp_call(at, &path, args, env, scope);
+                let expected_ret = self.type_at(ae).filter(is_determined);
+                return self.lower_fsharp_call(at, &path, args, expected_ret.as_ref(), env, scope);
             }
         }
 
@@ -4326,6 +4661,7 @@ impl LowerCtx {
         node: &CstNode,
         path: &[String],
         args: Vec<TypedExpr>,
+        expected_ret: Option<&Ty>,
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
@@ -4359,7 +4695,10 @@ impl LowerCtx {
                 };
                 return Ok(apply_result(call, rest));
             }
-            if let Some(b @ (Binding::Val { .. } | Binding::MutCell { .. })) = env.get(raw) {
+            if let Some(
+                b @ (Binding::Val { .. } | Binding::MutCell { .. } | Binding::InlineVal(_)),
+            ) = env.get(raw)
+            {
                 let callee = self.eval_binding(b);
                 return Ok(TypedExpr::scalar(mimoid_lang_common::ir::call_closure(
                     callee.expr,
@@ -4371,12 +4710,67 @@ impl LowerCtx {
             }
         }
         if path.len() >= 2
-            && let Some(b) = env.get(&path[0])
+            && let Some(mut recv) = env.get(&path[0]).map(|b| self.eval_binding(b)).or_else(|| {
+                if self.resolve_name(path).is_some() {
+                    return None;
+                }
+                self.resolve_name(&path[..1])
+                    .filter(|r| matches!(r, Resolved::Func { arity: 0, .. }))
+                    .map(|r| self.resolved_value(r))
+            })
         {
-            let mut recv = self.eval_binding(b);
-            for member in &path[1..] {
+            let recv_node = node.child_rule("AtomCore").unwrap_or(node);
+            recv = self.typed(place_of(recv_node), recv);
+            for member in &path[1..path.len() - 1] {
                 recv = self.resolve_dot_member(node, recv, member, scope)?;
             }
+            let last = path.last().unwrap();
+            if last == "Equals" && recv.is_string && args.len() == 1 {
+                return self.string_equals_instance(node, recv, args.into_iter().next().unwrap());
+            }
+            if last == "Split" && recv.is_string && args.len() == 1 {
+                return Ok(self.string_split_instance(recv, args.into_iter().next().unwrap()));
+            }
+            if recv.ty.as_ref() == Some(&Ty::con(REGEX)) {
+                match (last.as_str(), args.as_slice()) {
+                    ("IsMatch", [arg]) => return Ok(self.regex_is_match(recv, arg.clone())),
+                    ("Match", [arg]) => return Ok(self.regex_match(recv, arg.clone())),
+                    ("Replace", [arg]) => return Ok(self.regex_replace(recv, arg.clone())),
+                    _ => {}
+                }
+            }
+            if recv
+                .ty
+                .as_ref()
+                .and_then(|t| argument_of(t, HASH_SET))
+                .is_some()
+            {
+                match (last.as_str(), args.as_slice()) {
+                    ("Add", [arg]) => return Ok(self.hash_set_add(recv, arg.clone())),
+                    ("Contains", [arg]) => return Ok(self.hash_set_contains(recv, arg.clone())),
+                    ("Remove", [arg]) => return Ok(self.hash_set_remove(recv, arg.clone())),
+                    ("Clear", [_]) => return Ok(self.hash_set_clear(recv)),
+                    _ => {}
+                }
+            }
+            if recv.ty.as_ref() == Some(&Ty::con(STRING_BUILDER)) {
+                match (last.as_str(), args.as_slice()) {
+                    ("Append", [arg]) => {
+                        return self.string_builder_append(recv, arg.clone(), false);
+                    }
+                    ("AppendLine", [arg]) => {
+                        return self.string_builder_append(recv, arg.clone(), true);
+                    }
+                    ("ToString", [_]) => {
+                        return Ok(self.string_builder_to_string(recv));
+                    }
+                    ("Clear", [_]) => {
+                        return Ok(self.string_builder_clear(recv));
+                    }
+                    _ => {}
+                }
+            }
+            recv = self.resolve_dot_member(node, recv, last, scope)?;
             return Ok(TypedExpr::scalar(mimoid_lang_common::ir::call_closure(
                 recv.expr,
                 args.into_iter().map(|a| a.expr).collect(),
@@ -4395,6 +4789,60 @@ impl LowerCtx {
             return Ok(e);
         }
         if let Some(r) = self.resolve_name(path) {
+            if let Resolved::Func { ref sym, arity, .. } = r
+                && args.len() == arity
+                && self.inline_depth < 8
+            {
+                let arg_tys: Option<Vec<Ty>> = args
+                    .iter()
+                    .map(|a| a.ty.clone().filter(is_determined))
+                    .collect();
+                if let Some(arg_tys) = arg_tys
+                    && self.inline_defs.contains_key(sym)
+                    && let Some((spec_sym, ret_ty)) =
+                        self.specialize_inline_fn(sym, &arg_tys, expected_ret)?
+                {
+                    let call_args = args.into_iter().map(|a| a.expr).collect();
+                    let is_float = ret_ty == Ty::con(FLOAT) || ret_ty == Ty::con(FLOAT32);
+                    let is_string = ret_ty == Ty::con(STRING);
+                    let out = TypedExpr {
+                        expr: app(spec_sym, call_args),
+                        is_float,
+                        is_array: ret_ty.head_con() == Some(crate::typeck::ARRAY),
+                        is_string,
+                        type_name: None,
+                        ty: is_determined(&ret_ty).then_some(ret_ty),
+                    };
+                    return Ok(out);
+                }
+                if args
+                    .iter()
+                    .all(|a| a.ty.is_some() || a.is_float || a.is_string)
+                    && let Some((params, blk)) = self.inline_fns.get(sym).cloned()
+                {
+                    let mut inl_env = BTreeMap::new();
+                    let mut inl_scope = BTreeSet::new();
+                    let mut bindings = Vec::with_capacity(args.len());
+                    for (pname, arg) in params.into_iter().zip(args) {
+                        let tmp = self.fresh.fresh("_inl");
+                        let val = TypedExpr {
+                            expr: var(&tmp),
+                            ..arg.clone()
+                        };
+                        inl_scope.insert(tmp.clone());
+                        inl_env.insert(pname, Binding::InlineVal(val));
+                        bindings.push((tmp, arg.expr));
+                    }
+                    self.inline_depth += 1;
+                    let res = self.lower_block(&blk, &inl_env, &inl_scope);
+                    self.inline_depth -= 1;
+                    let mut out = res?;
+                    for (tmp, expr) in bindings.into_iter().rev() {
+                        out.expr = let_in(tmp, expr, out.expr);
+                    }
+                    return Ok(out);
+                }
+            }
             return Ok(self.apply_resolved(r, args));
         }
         if !self.is_stdlib_unit && qualified_failwithf(path) {
@@ -4424,6 +4872,86 @@ impl LowerCtx {
         }
         if is_builtin_call(path, args.len()) {
             return self.builtin_call(node, path, args);
+        }
+        if !self.is_stdlib_unit && is_string_join(path) && self.resolve_name(path).is_none() {
+            return self.string_join(node, args);
+        }
+        if !self.is_stdlib_unit && is_string_concat(path) && self.resolve_name(path).is_none() {
+            return self.string_concat(node, args);
+        }
+        if !self.is_stdlib_unit
+            && is_object_reference_equals(path)
+            && self.resolve_name(path).is_none()
+        {
+            return self.object_reference_equals(node, args);
+        }
+        if !self.is_stdlib_unit && is_string_equals(path) && self.resolve_name(path).is_none() {
+            return self.string_equals(node, args);
+        }
+        if !self.is_stdlib_unit
+            && let Some(upper) = char_change_case(path)
+            && self.resolve_name(path).is_none()
+            && let [arg] = args.as_slice()
+        {
+            return Ok(self.char_change_case_expr(upper, arg.clone()));
+        }
+        if !self.is_stdlib_unit
+            && let Some(pred) = double_predicate(path)
+            && self.resolve_name(path).is_none()
+            && let [arg] = args.as_slice()
+        {
+            return Ok(self.double_predicate_expr(pred, arg.clone()));
+        }
+        if !self.is_stdlib_unit
+            && let Some(pred) = char_predicate(path)
+            && self.resolve_name(path).is_none()
+            && let [arg] = args.as_slice()
+        {
+            return Ok(self.char_predicate_expr(pred, arg.clone()));
+        }
+        if !self.is_stdlib_unit
+            && let Some(target) = try_parse_target(path)
+            && self.resolve_name(path).is_none()
+            && let [arg] = args.as_slice()
+        {
+            return Ok(self.try_parse_expr(target, arg.clone()));
+        }
+        if !self.is_stdlib_unit && self.is_regex_path(path) && self.resolve_name(path).is_none() {
+            return self.new_regex(node, args);
+        }
+        if !self.is_stdlib_unit
+            && matches!(
+                path.iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .as_slice(),
+                ["sign"]
+                    | ["Operators", "sign"]
+                    | ["Microsoft", "FSharp", "Core", "Operators", "sign"]
+            )
+            && self.resolve_name(path).is_none()
+            && let [arg] = args.as_slice()
+        {
+            return Ok(self.sign_expr(arg.clone()));
+        }
+        if !self.is_stdlib_unit && is_hash_set(path) && self.resolve_name(path).is_none() {
+            let expected = self.type_at(node);
+            return self.new_hash_set(node, args, expected.as_ref());
+        }
+        if !self.is_stdlib_unit && is_system_string_ctor(path) && self.resolve_name(path).is_none()
+        {
+            return self.new_system_string(node, args);
+        }
+        if !self.is_stdlib_unit && is_string_builder(path) && self.resolve_name(path).is_none() {
+            let args = match args.as_slice() {
+                [a] if a.ty.as_ref() == Some(&Ty::con(crate::typeck::UNIT))
+                    || matches!(a.expr, FrontendExpr::MakeCon { tag: 0, ref fields, .. } if fields.is_empty()) =>
+                {
+                    Vec::new()
+                }
+                _ => args,
+            };
+            return self.new_string_builder(node, args);
         }
         if let Some(name) = self.exception_named(path) {
             return self.new_exception(node, name, args);
@@ -4522,7 +5050,7 @@ impl LowerCtx {
             return self.raise_value(node, e.clone());
         }
         let is_number = integer::conversion(&name).is_some()
-            || ["float", "double", "abs"].contains(&name.as_str());
+            || ["float", "double", "abs", "sqrt"].contains(&name.as_str());
         let operands: Vec<&TypedExpr> = args.iter().collect();
         let is_unknown = is_number && self.is_undetermined(&operands);
         self.lower_builtin_call(path, args)
@@ -4580,6 +5108,25 @@ impl LowerCtx {
             }
             let x = a.expr;
             return Ok(self.round(x));
+        }
+        if joined == "sqrt" && args.len() == 1 {
+            let a = args.into_iter().next().unwrap();
+            if !a.is_float
+                && let Some(ty) = &a.ty
+            {
+                return Err(operators::unsupported("sqrt", ty));
+            }
+            let single = self.is_single("sqrt", &a)?;
+            let root = prim(PrimOp::FSqrt, vec![a.expr]);
+            return Ok(TypedExpr::float(if single {
+                self.round_to_single(root)
+            } else {
+                root
+            }));
+        }
+        if joined == "isNull" && args.len() == 1 {
+            let a = args.into_iter().next().unwrap();
+            return Ok(self.test_is_null(a));
         }
         if joined == "fst" && args.len() == 1 {
             return Ok(self.extract_tuple_elem(args.into_iter().next().unwrap().expr, 0));
@@ -4671,6 +5218,12 @@ impl LowerCtx {
             let value = self.lower_app_expr(e, env, scope)?;
             return Ok(self.lazy_value(value.expr));
         }
+        if ah.has_token("lazy")
+            && let Some(e) = ah.child_rule("KeywordExpr")
+        {
+            let value = self.lower_keyword_expr(e, env, scope)?;
+            return Ok(self.lazy_value(value.expr));
+        }
         // `assert`
         Err(unsupported_expression(ah))
     }
@@ -4721,10 +5274,69 @@ impl LowerCtx {
                 .count();
             let parts = self.path_of_names(base_tok, &pfs[..n_static]);
             let rest = &pfs[n_static..];
-            // `Node(B, l, k, v, r)` / `Util.T(1, 2)`: a call whose argument is parenthesized.
+            // `Node(B, l, k, v, r)` / `Util.T(1, 2)` / `myRegex.Match(s)`: a call whose argument is
+            // parenthesized.
             if let Some(paren) = rest.first()
                 && paren.has_token("(")
             {
+                if parts.len() >= 2
+                    && self.resolve_name(&parts).is_none()
+                    && let Some(prefix_r) = self.resolve_name(&parts[..parts.len() - 1])
+                    && let Some(last_name) = parts.last()
+                    && let Some(ba) = paren
+                        .child_rule("ParenBody")
+                        .and_then(|pb| pb.child_rule("BlockAt"))
+                {
+                    let recv_place = if n_static >= 2 {
+                        (place_of(ac).0, place_of(pfs[n_static - 2]).1)
+                    } else {
+                        place_of(ac)
+                    };
+                    let val = self.resolved_value(prefix_r);
+                    let recv = self.typed(recv_place, val);
+                    if recv.ty.as_ref() == Some(&Ty::con(REGEX)) {
+                        let arg = self.lower_block_at(ba, env, scope)?;
+                        let next = match last_name.as_str() {
+                            "IsMatch" => Some(self.regex_is_match(recv, arg)),
+                            "Match" => Some(self.regex_match(recv, arg)),
+                            "Replace" => Some(self.regex_replace(recv, arg)),
+                            _ => None,
+                        };
+                        if let Some(e) = next {
+                            let mut res = self.typed(place_to(paren), e);
+                            for pf in &rest[1..] {
+                                let e = self.apply_postfix(res, pf, env, scope)?;
+                                res = self.typed(place_to(pf), e);
+                            }
+                            return Ok(res);
+                        }
+                    }
+                }
+                if !self.is_stdlib_unit
+                    && is_object_reference_equals(&parts)
+                    && self.resolve_name(&parts).is_none()
+                    && let Some(pb) = paren.child_rule("ParenBody")
+                    && let Some(ba) = pb.child_rule("BlockAt")
+                    && let core = crate::typeck::core_of(ba)
+                    && core.kind == "TupleExpr"
+                    && let items = core.child_rules("RangeExpr")
+                    && items.len() == 2
+                {
+                    let a = self.lower_range_expr(items[0], env, scope)?;
+                    let b = self.lower_range_expr(items[1], env, scope)?;
+                    let e = self.object_reference_equals_pair(
+                        a.expr,
+                        a.ty.as_ref(),
+                        b.expr,
+                        b.ty.as_ref(),
+                    );
+                    let mut res = self.typed(place_to(paren), e);
+                    for pf in &rest[1..] {
+                        let e = self.apply_postfix(res, pf, env, scope)?;
+                        res = self.typed(place_to(pf), e);
+                    }
+                    return Ok(res);
+                }
                 let arg_t = if let Some(pb) = paren.child_rule("ParenBody")
                     && let Some(ba) = pb.child_rule("BlockAt")
                 {
@@ -4735,9 +5347,16 @@ impl LowerCtx {
                     Vec::new()
                 };
                 let ty = self.type_at_place(place_to(paren));
-                let res = match self.partial_format(ac, &parts, &arg_t, ty, env)? {
+                let res = match self.partial_format(ac, &parts, &arg_t, ty.clone(), env)? {
                     Some(f) => f,
-                    None => self.lower_fsharp_call(ac, &parts, arg_t, env, scope)?,
+                    None => self.lower_fsharp_call(
+                        ac,
+                        &parts,
+                        arg_t,
+                        ty.as_ref().filter(|t| is_determined(t)),
+                        env,
+                        scope,
+                    )?,
                 };
                 let mut res = self.typed(place_to(paren), res);
                 for pf in &rest[1..] {
@@ -4757,7 +5376,62 @@ impl LowerCtx {
                 {
                     return Ok(self.typed(place, e));
                 }
+                if let Some(value) = self.builtin_enum_member(&parts)
+                    && self.resolve_name(&parts).is_none()
+                {
+                    return Ok(self.typed(place, TypedExpr::scalar(int(value))));
+                }
+                if let Some((ty, bound)) = numeric_bound_value(&parts)
+                    && self.resolve_name(&parts).is_none()
+                {
+                    let e = match bound {
+                        NumericBound::Int(v) => TypedExpr::scalar(int(v)).of_type(&Ty::con(ty)),
+                        NumericBound::Char(v) => {
+                            TypedExpr::scalar(int(i64::from(v))).of_type(&Ty::con(ty))
+                        }
+                        NumericBound::Float(v) => {
+                            TypedExpr::float(float_lit(v)).of_type(&Ty::con(ty))
+                        }
+                        NumericBound::Float32(v) => {
+                            TypedExpr::float(float_lit(f64::from(v))).of_type(&Ty::con(ty))
+                        }
+                    };
+                    return Ok(self.typed(place, e));
+                }
+                if is_object_reference_equals(&parts) && self.resolve_name(&parts).is_none() {
+                    let pv = self.fresh.fresh("_rep");
+                    let [av, bv] = ["_rea", "_reb"].map(|n| self.fresh.fresh(n));
+                    let body = self
+                        .object_reference_equals_pair(var(&av), None, var(&bv), None)
+                        .expr;
+                    let match_body = case_expr(
+                        var(&pv),
+                        vec![FrontendAlt {
+                            tag: TAG_TUPLE2,
+                            ctor_name: "_Tuple2".to_owned(),
+                            bindings: vec![av, bv],
+                            body,
+                        }],
+                        None,
+                    );
+                    let clo = self.lift_closure(vec![pv], match_body, &BTreeSet::new());
+                    return Ok(self.typed(place, TypedExpr::scalar(clo)));
+                }
+                if let Some(target) = try_parse_target(&parts)
+                    && self.resolve_name(&parts).is_none()
+                {
+                    let av = self.fresh.fresh("_tp");
+                    let body = self.try_parse_expr(target, TypedExpr::string(var(&av)));
+                    let clo = self.lift_closure(vec![av], body.expr, &BTreeSet::new());
+                    return Ok(self.typed(place, TypedExpr::scalar(clo)));
+                }
                 if let Some(r) = self.resolve_name(&parts) {
+                    if let Resolved::Func { ref sym, arity, .. } = r
+                        && let Some(ty) = self.type_at_place(place)
+                        && let Some(spec) = self.specialize_inline_value(sym, arity, &ty)?
+                    {
+                        return Ok(self.typed(place, spec));
+                    }
                     let e = self.resolved_value(r);
                     return Ok(self.typed(place, e));
                 }
@@ -4773,9 +5447,137 @@ impl LowerCtx {
         }
 
         let mut cur = self.lower_atom_core(ac, env, scope)?;
-        for pf in pfs {
-            let e = self.apply_postfix(cur, pf, env, scope)?;
-            cur = self.typed(place_to(pf), e);
+        let mut i = 0;
+        while i < pfs.len() {
+            if let Some(dt) = pfs[i].child_rule("DotTarget")
+                && let Some(call) = pfs.get(i + 1)
+                && call.has_token("(")
+                && dot_target_name(dt) == "Split"
+                && cur.is_string
+            {
+                let arg = if let Some(pb) = call.child_rule("ParenBody")
+                    && let Some(ba) = pb.child_rule("BlockAt")
+                {
+                    self.lower_block_at(ba, env, scope)?
+                } else {
+                    TypedExpr::scalar(unit()).of_type(&Ty::con(crate::typeck::UNIT))
+                };
+                let e = self.string_split_instance(cur, arg);
+                cur = self.typed(place_to(call), e);
+                i += 2;
+                continue;
+            }
+            if let Some(dt) = pfs[i].child_rule("DotTarget")
+                && let Some(call) = pfs.get(i + 1)
+                && call.has_token("(")
+                && dot_target_name(dt) == "Equals"
+                && cur.is_string
+            {
+                let arg = if let Some(pb) = call.child_rule("ParenBody")
+                    && let Some(ba) = pb.child_rule("BlockAt")
+                {
+                    self.lower_block_at(ba, env, scope)?
+                } else {
+                    TypedExpr::scalar(unit())
+                };
+                let e = self.string_equals_instance(dt, cur, arg)?;
+                cur = self.typed(place_to(call), e);
+                i += 2;
+                continue;
+            }
+            if let Some(dt) = pfs[i].child_rule("DotTarget")
+                && let Some(call) = pfs.get(i + 1)
+                && call.has_token("(")
+                && cur.ty.as_ref() == Some(&Ty::con(REGEX))
+                && let Some(ba) = call
+                    .child_rule("ParenBody")
+                    .and_then(|pb| pb.child_rule("BlockAt"))
+            {
+                let name = dot_target_name(dt);
+                let arg = self.lower_block_at(ba, env, scope)?;
+                let next = match name.as_str() {
+                    "IsMatch" => Some(self.regex_is_match(cur.clone(), arg)),
+                    "Match" => Some(self.regex_match(cur.clone(), arg)),
+                    "Replace" => Some(self.regex_replace(cur.clone(), arg)),
+                    _ => None,
+                };
+                if let Some(e) = next {
+                    cur = self.typed(place_to(call), e);
+                    i += 2;
+                    continue;
+                }
+            }
+            if let Some(dt) = pfs[i].child_rule("DotTarget")
+                && let Some(call) = pfs.get(i + 1)
+                && call.has_token("(")
+                && cur
+                    .ty
+                    .as_ref()
+                    .and_then(|t| argument_of(t, HASH_SET))
+                    .is_some()
+            {
+                let name = dot_target_name(dt);
+                let is_empty_call = call
+                    .child_rule("ParenBody")
+                    .and_then(|pb| pb.child_rule("BlockAt"))
+                    .is_none();
+                let arg = if is_empty_call {
+                    TypedExpr::scalar(unit()).of_type(&Ty::con(crate::typeck::UNIT))
+                } else {
+                    let ba = call
+                        .child_rule("ParenBody")
+                        .and_then(|pb| pb.child_rule("BlockAt"))
+                        .unwrap();
+                    self.lower_block_at(ba, env, scope)?
+                };
+                let next = match name.as_str() {
+                    "Add" if !is_empty_call => Some(self.hash_set_add(cur.clone(), arg)),
+                    "Contains" if !is_empty_call => Some(self.hash_set_contains(cur.clone(), arg)),
+                    "Remove" if !is_empty_call => Some(self.hash_set_remove(cur.clone(), arg)),
+                    "Clear" if is_empty_call => Some(self.hash_set_clear(cur.clone())),
+                    _ => None,
+                };
+                if let Some(e) = next {
+                    cur = self.typed(place_to(call), e);
+                    i += 2;
+                    continue;
+                }
+            }
+            if let Some(dt) = pfs[i].child_rule("DotTarget")
+                && let Some(call) = pfs.get(i + 1)
+                && call.has_token("(")
+                && cur.ty.as_ref() == Some(&Ty::con(STRING_BUILDER))
+            {
+                let name = dot_target_name(dt);
+                let is_empty_call = call
+                    .child_rule("ParenBody")
+                    .and_then(|pb| pb.child_rule("BlockAt"))
+                    .is_none();
+                let arg = if is_empty_call {
+                    TypedExpr::scalar(unit()).of_type(&Ty::con(crate::typeck::UNIT))
+                } else {
+                    let ba = call
+                        .child_rule("ParenBody")
+                        .and_then(|pb| pb.child_rule("BlockAt"))
+                        .unwrap();
+                    self.lower_block_at(ba, env, scope)?
+                };
+                let next = match name.as_str() {
+                    "Append" => Some(self.string_builder_append(cur.clone(), arg, false)?),
+                    "AppendLine" => Some(self.string_builder_append(cur.clone(), arg, true)?),
+                    "ToString" if is_empty_call => Some(self.string_builder_to_string(cur.clone())),
+                    "Clear" if is_empty_call => Some(self.string_builder_clear(cur.clone())),
+                    _ => None,
+                };
+                if let Some(e) = next {
+                    cur = self.typed(place_to(call), e);
+                    i += 2;
+                    continue;
+                }
+            }
+            let e = self.apply_postfix(cur, pfs[i], env, scope)?;
+            cur = self.typed(place_to(pfs[i]), e);
+            i += 1;
         }
         Ok(cur)
     }
@@ -4990,7 +5792,8 @@ impl LowerCtx {
             && let Some(ti) = self.owner_of(tname, prop)
         {
             let ti = if ti.is_interface {
-                self.interface_layout(ti).map_err(|why| error_at(node, &why))?
+                self.interface_layout(ti)
+                    .map_err(|why| error_at(node, &why))?
             } else {
                 ti
             };
@@ -5064,6 +5867,154 @@ impl LowerCtx {
             }
             if recv.ty.is_none() && recv.type_name.is_none() {
                 return Err(error_at(node, "cannot determine the type for `Length`"));
+            }
+        }
+        if recv.is_string && matches!(prop, "ToLowerInvariant" | "ToUpperInvariant") {
+            let helper = self.string_change_case(prop == "ToUpperInvariant");
+            let rv = self.fresh.fresh("_this_v");
+            let u = self.fresh.fresh("_mp");
+            let mut cap_scope = scope.clone();
+            cap_scope.insert(rv.clone());
+            let clo = self.lift_closure(vec![u], app(helper, vec![var(&rv)]), &cap_scope);
+            return Ok(TypedExpr::scalar(let_in(rv, recv.expr, clo)));
+        }
+        if recv.is_string && prop == "Equals" {
+            let rv = self.fresh.fresh("_this_v");
+            let arg_v = self.fresh.fresh("_mp");
+            let body = self.string_equals_instance(
+                node,
+                TypedExpr::string(var(&rv)),
+                TypedExpr::scalar(var(&arg_v)),
+            )?;
+            let mut cap_scope = scope.clone();
+            cap_scope.insert(rv.clone());
+            let clo = self.lift_closure(vec![arg_v], body.expr, &cap_scope);
+            return Ok(TypedExpr::scalar(let_in(rv, recv.expr, clo)));
+        }
+        if recv.is_string && prop == "Split" {
+            let rv = self.fresh.fresh("_this_v");
+            let arg_v = self.fresh.fresh("_mp");
+            let body = self
+                .string_split_instance(TypedExpr::string(var(&rv)), TypedExpr::scalar(var(&arg_v)));
+            let mut cap_scope = scope.clone();
+            cap_scope.insert(rv.clone());
+            let clo = self.lift_closure(vec![arg_v], body.expr, &cap_scope);
+            return Ok(TypedExpr::scalar(let_in(rv, recv.expr, clo)));
+        }
+        if recv.ty.as_ref() == Some(&Ty::con(REGEX_MATCH))
+            && let Some(e) = self.regex_match_member(recv.clone(), prop)
+        {
+            return Ok(e);
+        }
+        if recv.ty.as_ref() == Some(&Ty::con(REGEX)) {
+            match prop {
+                "IsMatch" | "Match" | "Replace" => {
+                    let rv = self.fresh.fresh("_this_v");
+                    let arg_v = self.fresh.fresh("_mp");
+                    let mut cap_scope = scope.clone();
+                    cap_scope.insert(rv.clone());
+                    let body = match prop {
+                        "IsMatch" => self.regex_is_match(
+                            TypedExpr::scalar(var(&rv)),
+                            TypedExpr::string(var(&arg_v)),
+                        ),
+                        "Match" => self.regex_match(
+                            TypedExpr::scalar(var(&rv)),
+                            TypedExpr::string(var(&arg_v)),
+                        ),
+                        _ => self.regex_replace(
+                            TypedExpr::scalar(var(&rv)),
+                            TypedExpr::scalar(var(&arg_v)),
+                        ),
+                    };
+                    let clo = self.lift_closure(vec![arg_v], body.expr, &cap_scope);
+                    return Ok(TypedExpr::scalar(let_in(rv, recv.expr, clo)));
+                }
+                _ => {}
+            }
+        }
+        if recv
+            .ty
+            .as_ref()
+            .and_then(|t| argument_of(t, HASH_SET))
+            .is_some()
+        {
+            match prop {
+                "Count" => return Ok(self.hash_set_count(recv)),
+                "Clear" => {
+                    let rv = self.fresh.fresh("_this_v");
+                    let u = self.fresh.fresh("_mp");
+                    let mut cap_scope = scope.clone();
+                    cap_scope.insert(rv.clone());
+                    let body = self.hash_set_clear(TypedExpr::scalar(var(&rv)));
+                    let clo = self.lift_closure(vec![u], body.expr, &cap_scope);
+                    return Ok(TypedExpr::scalar(let_in(rv, recv.expr, clo)));
+                }
+                "Add" | "Contains" | "Remove" => {
+                    let elem_ty = recv
+                        .ty
+                        .as_ref()
+                        .and_then(|t| argument_of(t, HASH_SET))
+                        .cloned();
+                    let rv = self.fresh.fresh("_this_v");
+                    let arg_v = self.fresh.fresh("_mp");
+                    let mut cap_scope = scope.clone();
+                    cap_scope.insert(rv.clone());
+                    let set_expr = TypedExpr {
+                        expr: var(&rv),
+                        ty: recv.ty.clone(),
+                        ..TypedExpr::scalar(var(&rv))
+                    };
+                    let item_expr = match elem_ty {
+                        Some(ty) => TypedExpr::scalar(var(&arg_v)).of_type(&ty),
+                        None => TypedExpr::scalar(var(&arg_v)),
+                    };
+                    let body = match prop {
+                        "Add" => self.hash_set_add(set_expr, item_expr),
+                        "Contains" => self.hash_set_contains(set_expr, item_expr),
+                        _ => self.hash_set_remove(set_expr, item_expr),
+                    };
+                    let clo = self.lift_closure(vec![arg_v], body.expr, &cap_scope);
+                    return Ok(TypedExpr::scalar(let_in(rv, recv.expr, clo)));
+                }
+                _ => {}
+            }
+        }
+        if recv.ty.as_ref() == Some(&Ty::con(STRING_BUILDER)) {
+            match prop {
+                "Length" => return Ok(self.string_builder_length(recv)),
+                "ToString" => {
+                    let rv = self.fresh.fresh("_this_v");
+                    let u = self.fresh.fresh("_mp");
+                    let mut cap_scope = scope.clone();
+                    cap_scope.insert(rv.clone());
+                    let body = self.string_builder_to_string(TypedExpr::scalar(var(&rv)));
+                    let clo = self.lift_closure(vec![u], body.expr, &cap_scope);
+                    return Ok(TypedExpr::scalar(let_in(rv, recv.expr, clo)));
+                }
+                "Clear" => {
+                    let rv = self.fresh.fresh("_this_v");
+                    let u = self.fresh.fresh("_mp");
+                    let mut cap_scope = scope.clone();
+                    cap_scope.insert(rv.clone());
+                    let body = self.string_builder_clear(TypedExpr::scalar(var(&rv)));
+                    let clo = self.lift_closure(vec![u], body.expr, &cap_scope);
+                    return Ok(TypedExpr::scalar(let_in(rv, recv.expr, clo)));
+                }
+                "Append" | "AppendLine" => {
+                    let rv = self.fresh.fresh("_this_v");
+                    let arg_v = self.fresh.fresh("_mp");
+                    let mut cap_scope = scope.clone();
+                    cap_scope.insert(rv.clone());
+                    let body = self.string_builder_append(
+                        TypedExpr::scalar(var(&rv)),
+                        TypedExpr::scalar(var(&arg_v)),
+                        prop == "AppendLine",
+                    )?;
+                    let clo = self.lift_closure(vec![arg_v], body.expr, &cap_scope);
+                    return Ok(TypedExpr::scalar(let_in(rv, recv.expr, clo)));
+                }
+                _ => {}
             }
         }
         let cands = self.records_with_field(prop);
@@ -5193,19 +6144,128 @@ impl LowerCtx {
             }
             // ADR 0052, ADR 0079: this module, opened modules, then builtin constructors.
             if let Some(r) = self.resolve_name(std::slice::from_ref(id)) {
+                if let Resolved::Func { ref sym, arity, .. } = r
+                    && let Some(ty) = self.type_at(ac)
+                    && let Some(spec) = self.specialize_inline_value(sym, arity, &ty)?
+                {
+                    return Ok(spec);
+                }
                 return Ok(self.resolved_value(r));
             }
             if let Some((sym, tag, arity)) = builtin_ctor(std::slice::from_ref(id)) {
                 return Ok(self.resolved_value(Resolved::Ctor { sym, tag, arity }));
             }
             // The functions like `string` have an operation for each type.
+            if matches!(id.as_str(), "float" | "double") {
+                let param = self.fresh.fresh("_a");
+                let message = format!(
+                    "{}:{}",
+                    self.file,
+                    error_at(ac, &operators::undetermined(id))
+                );
+                let stop = mimoid_lang_common::ir::unsupported(&mut self.fresh, &message);
+                let clo = self.lift_closure(vec![param], stop, &BTreeSet::new());
+                return Ok(TypedExpr::scalar(clo));
+            }
             return Err(if choose::is_chosen_by_argument(id) {
                 error_at(ac, &operators::undetermined(id))
             } else {
                 self.unresolved(ac, std::slice::from_ref(id))
             });
         }
+        if ac.child_rule("ConstraintTypars").is_some() {
+            return self.lower_srtp_trait_call(ac, env, scope);
+        }
         // Quotations, anonymous records, active pattern names and the like
+        Err(unsupported_expression(ac))
+    }
+
+    fn lower_srtp_trait_call(
+        &mut self,
+        ac: &CstNode,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<TypedExpr, String> {
+        let member = ac
+            .child_rule("IdentOrOp")
+            .map(|n| n.collect_text().trim().to_owned())
+            .unwrap_or_default();
+        let is_static = ac
+            .children
+            .iter()
+            .take_while(|c| c.kind != "IdentOrOp")
+            .any(|c| {
+                c.collect_text()
+                    .split_whitespace()
+                    .any(|w| w.trim_start_matches('(') == "static")
+            });
+        if is_static
+            && member == "TryParse"
+            && let Some(arg_expr) = ac.child_rule("TypedExpr")
+            && let Some((str_node, out_node)) = crate::typeck::unwrap_srtp_tuple_pair(arg_expr)
+        {
+            let out_text = out_node.collect_text();
+            let out_name = out_text.trim().strip_prefix('&').map(str::trim);
+            let Some(name) = out_name else {
+                return Err(error_at(
+                    out_node,
+                    "unsupported SRTP `TryParse` out argument (expected `&var`)",
+                ));
+            };
+            let Some(Binding::MutCell { cell, .. }) = env.get(name) else {
+                return Err(error_at(
+                    out_node,
+                    &format!(
+                        "unsupported SRTP `TryParse` out variable `{name}` (expected mutable local)"
+                    ),
+                ));
+            };
+            let resolved_ty = self.type_at(out_node).or_else(|| self.type_at(ac));
+            let Some(target) = resolved_ty.as_ref().and_then(|ty| match ty {
+                Ty::Con(c) => match c.as_str() {
+                    "bool" => Some(crate::typeck::BOOL),
+                    "sbyte" => Some("sbyte"),
+                    "byte" => Some("byte"),
+                    "int16" => Some("int16"),
+                    "uint16" => Some("uint16"),
+                    "int" | "int32" => Some(crate::typeck::INT),
+                    "uint32" => Some("uint32"),
+                    "int64" => Some("int64"),
+                    "uint64" => Some("uint64"),
+                    "float" | "double" => Some(crate::typeck::FLOAT),
+                    "float32" | "single" => Some(crate::typeck::FLOAT32),
+                    "char" => Some(crate::typeck::CHAR),
+                    _ => None,
+                },
+                _ => None,
+            }) else {
+                return Err(error_at(
+                    ac,
+                    &format!("unsupported SRTP `TryParse` target type `{resolved_ty:?}`"),
+                ));
+            };
+            let cell = cell.clone();
+            let str_te = self.lower_range_expr(str_node, env, scope)?;
+            let parsed = self.try_parse_expr(target, str_te);
+            let ok_v = self.fresh.fresh("_srtp_ok");
+            let val_v = self.fresh.fresh("_srtp_val");
+            let set_v = self.fresh.fresh("_srtp_set");
+            let body = case_expr(
+                parsed.expr,
+                vec![FrontendAlt {
+                    tag: TAG_TUPLE2,
+                    ctor_name: "_Tuple2".to_owned(),
+                    bindings: vec![ok_v.clone(), val_v.clone()],
+                    body: let_in(
+                        set_v,
+                        prim(PrimOp::RefSet, vec![var(&cell), var(&val_v)]),
+                        var(&ok_v),
+                    ),
+                }],
+                None,
+            );
+            return Ok(TypedExpr::scalar(body).of_type(&Ty::con(crate::typeck::BOOL)));
+        }
         Err(unsupported_expression(ac))
     }
 
@@ -5228,7 +6288,9 @@ impl LowerCtx {
         } else {
             self.lookup_type_info(&tname)
         };
-        let info = info.map(|i| self.interface_layout(i)).transpose()
+        let info = info
+            .map(|i| self.interface_layout(i))
+            .transpose()
             .map_err(|why| error_at(oe, &why))?;
         let Some(TypeMemberInfo {
             vtable_sym: Some(sym),
@@ -5254,7 +6316,8 @@ impl LowerCtx {
                 .and_then(|mc| mc.child_rule("MemberBinding"));
             let member = mb.and_then(|mb| {
                 let parsed = parse_member_binding_head(mb, false)?;
-                let matches = methods.get(&parsed.mname)
+                let matches = methods
+                    .get(&parsed.mname)
                     .is_some_and(|m| m.2 == parsed.is_prop);
                 matches.then_some((parsed, mb.child_rule("Block")?))
             });
@@ -5403,6 +6466,7 @@ impl LowerCtx {
                 type_name: type_name.clone(),
                 ty: None,
             },
+            Binding::InlineVal(t) => t.clone(),
             Binding::MutCell {
                 cell,
                 is_float,
@@ -5897,6 +6961,11 @@ impl LowerCtx {
             }
             if let Some(lit) = self.lookup_literal(&path, true) {
                 return literal_pattern(lit).ok_or_else(|| unsupported_pattern(ap));
+            }
+            if let Some(value) = self.builtin_enum_member(&path)
+                && self.resolve_name(&path).is_none()
+            {
+                return Ok(Pat::Int(value));
             }
             if let Some((cname, tag, _)) = self.resolve_pattern_ctor(&path) {
                 return Ok(exceptions::case(cname, tag, Vec::new()));
@@ -6498,7 +7567,9 @@ fn interface_implementation(mc: &CstNode) -> Option<(String, Vec<&CstNode>)> {
         .child_rule("Type")
         .filter(|_| mc.has_token("interface"))?;
     let members = mc.child_rule("MembersAt")?;
-    let bindings = members.child_rules("MemberDefn").into_iter()
+    let bindings = members
+        .child_rules("MemberDefn")
+        .into_iter()
         .filter_map(|m| m.child_rule("MemberCore")?.child_rule("MemberBinding"))
         .collect();
     Some((written_key(&interface.collect_text()), bindings))
@@ -7034,4 +8105,14 @@ pub(crate) fn dot_target_name(dt: &CstNode) -> String {
     find_first_token_kind(dt, "IdentText")
         .map(|t| t.text.clone())
         .unwrap_or_else(|| dt.collect_text().trim().to_owned())
+}
+
+fn binding_has_srtp_trait_call(b: &CstNode) -> bool {
+    let Some(block) = b.child_rule("Block") else {
+        return false;
+    };
+    block
+        .find_all("AtomCore")
+        .iter()
+        .any(|ac| ac.child_rule("ConstraintTypars").is_some())
 }

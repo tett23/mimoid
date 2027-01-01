@@ -82,6 +82,11 @@ const TYPES: &[(&str, &str, &str)] = &[
         "Specified cast is not valid.",
     ),
     (
+        "System.NotSupportedException",
+        "System.SystemException",
+        "Specified method is not supported.",
+    ),
+    (
         "System.InvalidOperationException",
         "System.SystemException",
         "Operation is not valid due to the current state of the object.",

@@ -6,8 +6,15 @@ package scala {
 
   class Throwable(val msg: String) {
     def getMessage: String = msg
+    def printStackTrace(pw: scala.runtime.Writer): Unit = {
+      val m = getMessage
+      pw.writeStr(if m == null then "java.lang.Throwable\n" else m + "\n")
+      pw.flush()
+    }
   }
   class Exception(msg: String) extends Throwable(msg)
+  class InterruptedException(msg: String) extends Exception(msg)
+  class ClosedByInterruptException(msg: String) extends Exception(msg)
   class RuntimeException(msg: String) extends Exception(msg)
   class NullPointerException(msg: String) extends RuntimeException(msg)
   class MatchError(text: () => String) extends RuntimeException(null) {
@@ -33,4 +40,11 @@ package scala.annotation {
   class inline
   class targetName(val name: String)
   class implicitNotFound(val msg: String)
+}
+
+package scala.util {
+  final class NotGiven[+T]
+  object NotGiven {
+    def value[T]: NotGiven[T] = new NotGiven[T]
+  }
 }

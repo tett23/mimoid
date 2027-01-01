@@ -20,8 +20,8 @@ use crate::lower::{
 use decls::is_private;
 use mimoid_lang_common::cli::SourceText;
 use mimoid_lang_common::infer::{
-    DataType, Display, Inference, RuntimeType, Scheme, TypeTable, UndeterminedPlace, free_metas,
-    is_determined, place_of,
+    DataType, Display, Inference, RuntimeKind, RuntimeType, Scheme, TypeTable, UndeterminedPlace,
+    free_metas, is_determined, place_of,
 };
 use mimoid_lang_common::names::{ModulePath, NameEnv};
 use mimoid_lang_common::peghs::CstNode;
@@ -32,7 +32,9 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-pub(crate) use syntax::{core_of, inside_parens, is_lambda, is_plain, is_value, yields};
+pub(crate) use syntax::{
+    core_of, inside_parens, is_lambda, is_plain, is_value, unwrap_srtp_tuple_pair, yields,
+};
 
 /// The names of the types that the inference knows without a declaration.
 pub(crate) const FLOAT: &str = "float";
@@ -55,6 +57,339 @@ pub(crate) fn is_lazy_create(path: &[String]) -> bool {
         .unwrap_or(path)
         .iter()
         .eq([LAZY, "Create"])
+}
+
+/// Whether `path` is `Unchecked.defaultof`.
+pub(crate) fn is_unchecked_defaultof(path: &[String]) -> bool {
+    let path = path
+        .strip_prefix(&[
+            "Microsoft".to_owned(),
+            "FSharp".to_owned(),
+            "Core".to_owned(),
+        ])
+        .unwrap_or(path);
+    let path = path.strip_prefix(&["Operators".to_owned()]).unwrap_or(path);
+    path.iter().eq(["Unchecked", "defaultof"])
+}
+
+/// Whether `path` is `String.Join` of .NET.
+pub(crate) fn is_string_join(path: &[String]) -> bool {
+    path.strip_prefix(&["System".to_owned()])
+        .unwrap_or(path)
+        .iter()
+        .eq(["String", "Join"])
+}
+
+/// Whether `path` is `String.Equals` of .NET.
+pub(crate) fn is_string_equals(path: &[String]) -> bool {
+    path.strip_prefix(&["System".to_owned()])
+        .unwrap_or(path)
+        .iter()
+        .eq(["String", "Equals"])
+}
+
+/// Whether `path` is `String.Concat` of .NET.
+pub(crate) fn is_string_concat(path: &[String]) -> bool {
+    path.strip_prefix(&["System".to_owned()])
+        .unwrap_or(path)
+        .iter()
+        .eq(["String", "Concat"])
+}
+
+pub(crate) const STRING_BUILDER: &str = "System.Text.StringBuilder";
+
+/// Whether `path` is `StringBuilder`, `Text.StringBuilder`, or `System.Text.StringBuilder`.
+pub(crate) fn is_string_builder(path: &[String]) -> bool {
+    let path = path.strip_prefix(&["System".to_owned()]).unwrap_or(path);
+    let path = path.strip_prefix(&["Text".to_owned()]).unwrap_or(path);
+    path.iter().eq(["StringBuilder"])
+}
+
+pub(crate) const STRING_COMPARISON: &str = "StringComparison";
+
+/// The integer value of a `System.StringComparison` member.
+pub(crate) fn string_comparison_value(path: &[String]) -> Option<i64> {
+    let [ty, member] = path.strip_prefix(&["System".to_owned()]).unwrap_or(path) else {
+        return None;
+    };
+    if ty != STRING_COMPARISON {
+        return None;
+    }
+    Some(match member.as_str() {
+        "CurrentCulture" => 0,
+        "CurrentCultureIgnoreCase" => 1,
+        "InvariantCulture" => 2,
+        "InvariantCultureIgnoreCase" => 3,
+        "Ordinal" => 4,
+        "OrdinalIgnoreCase" => 5,
+        _ => return None,
+    })
+}
+
+pub(crate) const STRING_SPLIT_OPTIONS: &str = "StringSplitOptions";
+
+/// The integer value of a `System.StringSplitOptions` member.
+pub(crate) fn string_split_options_value(path: &[String]) -> Option<i64> {
+    let [ty, member] = path.strip_prefix(&["System".to_owned()]).unwrap_or(path) else {
+        return None;
+    };
+    if ty != STRING_SPLIT_OPTIONS {
+        return None;
+    }
+    Some(match member.as_str() {
+        "None" => 0,
+        "RemoveEmptyEntries" => 1,
+        "TrimEntries" => 2,
+        _ => return None,
+    })
+}
+
+pub(crate) const REGEX_OPTIONS: &str = "RegexOptions";
+
+/// The integer value of a `System.Text.RegularExpressions.RegexOptions` member.
+pub(crate) fn regex_options_value(path: &[String]) -> Option<i64> {
+    let path = path.strip_prefix(&["System".to_owned()]).unwrap_or(path);
+    let path = path.strip_prefix(&["Text".to_owned()]).unwrap_or(path);
+    let path = path
+        .strip_prefix(&["RegularExpressions".to_owned()])
+        .unwrap_or(path);
+    let [ty, member] = path else {
+        return None;
+    };
+    if ty != REGEX_OPTIONS {
+        return None;
+    }
+    Some(match member.as_str() {
+        "None" => 0,
+        "IgnoreCase" => 1,
+        "Multiline" => 2,
+        "ExplicitCapture" => 4,
+        "Compiled" => 8,
+        "Singleline" => 16,
+        "IgnorePatternWhitespace" => 32,
+        "RightToLeft" => 64,
+        "ECMAScript" => 256,
+        "CultureInvariant" => 512,
+        "NonBacktracking" => 1024,
+        _ => return None,
+    })
+}
+
+pub(crate) const REGEX: &str = "System.Text.RegularExpressions.Regex";
+pub(crate) const REGEX_MATCH: &str = "System.Text.RegularExpressions.Match";
+
+/// Whether `path` is `Regex`, `RegularExpressions.Regex`, `Text.RegularExpressions.Regex`, or
+/// `System.Text.RegularExpressions.Regex`.
+pub(crate) fn is_regex(path: &[String]) -> bool {
+    let path = path.strip_prefix(&["System".to_owned()]).unwrap_or(path);
+    let path = path.strip_prefix(&["Text".to_owned()]).unwrap_or(path);
+    let path = path
+        .strip_prefix(&["RegularExpressions".to_owned()])
+        .unwrap_or(path);
+    path.iter().eq(["Regex"])
+}
+
+/// The `(enum_type_name, value)` of a known .NET enum constant (`StringComparison`,
+/// `StringSplitOptions`, `RegexOptions`, `NumberStyles`).
+pub(crate) fn builtin_enum_value(path: &[String]) -> Option<(&'static str, i64)> {
+    string_comparison_value(path)
+        .map(|v| (STRING_COMPARISON, v))
+        .or_else(|| string_split_options_value(path).map(|v| (STRING_SPLIT_OPTIONS, v)))
+        .or_else(|| regex_options_value(path).map(|v| (REGEX_OPTIONS, v)))
+        .or_else(|| number_styles_value(path).map(|v| (NUMBER_STYLES, v)))
+}
+
+pub(crate) const NUMBER_STYLES: &str = "NumberStyles";
+
+/// The integer value of a `System.Globalization.NumberStyles` member.
+pub(crate) fn number_styles_value(path: &[String]) -> Option<i64> {
+    let path = path.strip_prefix(&["System".to_owned()]).unwrap_or(path);
+    let path = path
+        .strip_prefix(&["Globalization".to_owned()])
+        .unwrap_or(path);
+    let [ty, member] = path else {
+        return None;
+    };
+    if ty != NUMBER_STYLES {
+        return None;
+    }
+    Some(match member.as_str() {
+        "None" => 0,
+        "AllowLeadingWhite" => 1,
+        "AllowTrailingWhite" => 2,
+        "AllowLeadingSign" => 4,
+        "AllowTrailingSign" => 8,
+        "AllowParentheses" => 16,
+        "AllowDecimalPoint" => 32,
+        "AllowThousands" => 64,
+        "AllowExponent" => 128,
+        "AllowCurrencySymbol" => 256,
+        "AllowHexSpecifier" => 512,
+        "AllowBinarySpecifier" => 1024,
+        "Integer" => 7,
+        "HexNumber" => 515,
+        "Number" => 111,
+        "Float" => 167,
+        "Currency" => 383,
+        "Any" => 511,
+        "BinaryNumber" => 1027,
+        _ => return None,
+    })
+}
+
+pub(crate) const HASH_SET: &str = "System.Collections.Generic.HashSet";
+
+/// Whether `path` is `HashSet`, `Generic.HashSet`, `Collections.Generic.HashSet`, or
+/// `System.Collections.Generic.HashSet` (with optional `` `1 `` generic arity suffix).
+pub(crate) fn is_hash_set(path: &[String]) -> bool {
+    let path = path.strip_prefix(&["System".to_owned()]).unwrap_or(path);
+    let path = path
+        .strip_prefix(&["Collections".to_owned()])
+        .unwrap_or(path);
+    let path = path.strip_prefix(&["Generic".to_owned()]).unwrap_or(path);
+    matches!(path, [name] if name == "HashSet" || name == "HashSet`1")
+}
+
+/// Whether `path` is `Object.ReferenceEquals` or `System.Object.ReferenceEquals`.
+pub(crate) fn is_object_reference_equals(path: &[String]) -> bool {
+    let path = path.strip_prefix(&["System".to_owned()]).unwrap_or(path);
+    path.iter().eq(["Object", "ReferenceEquals"])
+}
+
+/// Whether `path` is `String` or `System.String` (constructor call).
+pub(crate) fn is_system_string_ctor(path: &[String]) -> bool {
+    path.strip_prefix(&["System".to_owned()])
+        .unwrap_or(path)
+        .iter()
+        .eq(["String"])
+}
+
+/// A constant numeric bound or special value on a .NET primitive type.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum NumericBound {
+    Int(i64),
+    Char(u16),
+    Float(f64),
+    Float32(f32),
+}
+
+/// The `(fsharp_type_name, value)` of a known .NET primitive constant (`MinValue`, `MaxValue`,
+/// `Epsilon`, `NaN`, `PositiveInfinity`, `NegativeInfinity`), with optional `System.` prefix.
+pub(crate) fn numeric_bound_value(path: &[String]) -> Option<(&'static str, NumericBound)> {
+    let [ty, member] = path.strip_prefix(&["System".to_owned()]).unwrap_or(path) else {
+        return None;
+    };
+    Some(match (ty.as_str(), member.as_str()) {
+        ("Char", "MinValue") => (CHAR, NumericBound::Char(0)),
+        ("Char", "MaxValue") => (CHAR, NumericBound::Char(u16::MAX)),
+        ("SByte", "MinValue") => ("sbyte", NumericBound::Int(i64::from(i8::MIN))),
+        ("SByte", "MaxValue") => ("sbyte", NumericBound::Int(i64::from(i8::MAX))),
+        ("Byte", "MinValue") => ("byte", NumericBound::Int(0)),
+        ("Byte", "MaxValue") => ("byte", NumericBound::Int(i64::from(u8::MAX))),
+        ("Int16", "MinValue") => ("int16", NumericBound::Int(i64::from(i16::MIN))),
+        ("Int16", "MaxValue") => ("int16", NumericBound::Int(i64::from(i16::MAX))),
+        ("UInt16", "MinValue") => ("uint16", NumericBound::Int(0)),
+        ("UInt16", "MaxValue") => ("uint16", NumericBound::Int(i64::from(u16::MAX))),
+        ("Int32", "MinValue") => (INT, NumericBound::Int(i64::from(i32::MIN))),
+        ("Int32", "MaxValue") => (INT, NumericBound::Int(i64::from(i32::MAX))),
+        ("UInt32", "MinValue") => ("uint32", NumericBound::Int(0)),
+        ("UInt32", "MaxValue") => ("uint32", NumericBound::Int(i64::from(u32::MAX))),
+        ("Int64", "MinValue") => ("int64", NumericBound::Int(i64::MIN)),
+        ("Int64", "MaxValue") => ("int64", NumericBound::Int(i64::MAX)),
+        ("UInt64", "MinValue") => ("uint64", NumericBound::Int(0)),
+        ("UInt64", "MaxValue") => ("uint64", NumericBound::Int(-1)),
+        ("Double", "MinValue") => (FLOAT, NumericBound::Float(f64::MIN)),
+        ("Double", "MaxValue") => (FLOAT, NumericBound::Float(f64::MAX)),
+        ("Double", "Epsilon") => (FLOAT, NumericBound::Float(f64::from_bits(1))),
+        ("Double", "NaN") => (FLOAT, NumericBound::Float(f64::NAN)),
+        ("Double", "PositiveInfinity") => (FLOAT, NumericBound::Float(f64::INFINITY)),
+        ("Double", "NegativeInfinity") => (FLOAT, NumericBound::Float(f64::NEG_INFINITY)),
+        ("Single", "MinValue") => (FLOAT32, NumericBound::Float32(f32::MIN)),
+        ("Single", "MaxValue") => (FLOAT32, NumericBound::Float32(f32::MAX)),
+        ("Single", "Epsilon") => (FLOAT32, NumericBound::Float32(f32::from_bits(1))),
+        ("Single", "NaN") => (FLOAT32, NumericBound::Float32(f32::NAN)),
+        ("Single", "PositiveInfinity") => (FLOAT32, NumericBound::Float32(f32::INFINITY)),
+        ("Single", "NegativeInfinity") => (FLOAT32, NumericBound::Float32(f32::NEG_INFINITY)),
+        _ => return None,
+    })
+}
+
+/// Whether `path` is `Char.ToUpperInvariant` / `Char.ToLowerInvariant` of .NET.
+pub(crate) fn char_change_case(path: &[String]) -> Option<bool> {
+    let [ty, member] = path.strip_prefix(&["System".to_owned()]).unwrap_or(path) else {
+        return None;
+    };
+    if ty != "Char" {
+        return None;
+    }
+    match member.as_str() {
+        "ToUpperInvariant" => Some(true),
+        "ToLowerInvariant" => Some(false),
+        _ => None,
+    }
+}
+
+/// The predicate name of `Double.IsNaN` / `Double.IsInfinity` / `Double.IsPositiveInfinity` /
+/// `Double.IsNegativeInfinity` (with optional `System.`).
+pub(crate) fn double_predicate(path: &[String]) -> Option<&'static str> {
+    let [ty, member] = path.strip_prefix(&["System".to_owned()]).unwrap_or(path) else {
+        return None;
+    };
+    if ty != "Double" {
+        return None;
+    }
+    match member.as_str() {
+        "IsNaN" => Some("IsNaN"),
+        "IsInfinity" => Some("IsInfinity"),
+        "IsPositiveInfinity" => Some("IsPositiveInfinity"),
+        "IsNegativeInfinity" => Some("IsNegativeInfinity"),
+        _ => None,
+    }
+}
+
+/// The predicate name of `Char.IsLetterOrDigit` / `IsLetter` / `IsDigit` / `IsUpper` / `IsLower` /
+/// `IsWhiteSpace` (with optional `System.`).
+pub(crate) fn char_predicate(path: &[String]) -> Option<&'static str> {
+    let [ty, member] = path.strip_prefix(&["System".to_owned()]).unwrap_or(path) else {
+        return None;
+    };
+    if ty != "Char" {
+        return None;
+    }
+    match member.as_str() {
+        "IsLetterOrDigit" => Some("IsLetterOrDigit"),
+        "IsLetter" => Some("IsLetter"),
+        "IsDigit" => Some("IsDigit"),
+        "IsUpper" => Some("IsUpper"),
+        "IsLower" => Some("IsLower"),
+        "IsWhiteSpace" => Some("IsWhiteSpace"),
+        _ => None,
+    }
+}
+
+/// The F# target type name of a primitive .NET `TryParse` method (with optional `System.` prefix).
+pub(crate) fn try_parse_target(path: &[String]) -> Option<&'static str> {
+    let [ty, member] = path.strip_prefix(&["System".to_owned()]).unwrap_or(path) else {
+        return None;
+    };
+    if member != "TryParse" {
+        return None;
+    }
+    Some(match ty.as_str() {
+        "Boolean" => BOOL,
+        "SByte" => "sbyte",
+        "Byte" => "byte",
+        "Int16" => "int16",
+        "UInt16" => "uint16",
+        "Int32" => INT,
+        "UInt32" => "uint32",
+        "Int64" => "int64",
+        "UInt64" => "uint64",
+        "Double" => FLOAT,
+        "Single" => FLOAT32,
+        "Char" => CHAR,
+        _ => return None,
+    })
 }
 pub(crate) const RESULT: &str = "Result";
 /// The type of the values that `ref` makes, and its declaration in the library.
@@ -128,7 +463,7 @@ pub(crate) fn argument_of<'a>(ty: &'a Ty, con: &str) -> Option<&'a Ty> {
     }
 }
 
-fn of(con: &str, arg: Ty) -> Ty {
+pub(crate) fn of(con: &str, arg: Ty) -> Ty {
     Ty::app(Ty::con(con), arg)
 }
 
@@ -749,6 +1084,95 @@ fn dependency_order(sources: &[SourceText], paths: &[Vec<ModulePath>]) -> Vec<us
     out
 }
 
+/// Cached type context for specializing `let inline` functions within one file (ADR 0470).
+pub(crate) struct InlineTypeck {
+    file_types: FileTypes,
+    library: Vec<&'static FileTypes>,
+    env: Rc<NameEnv>,
+    path: std::path::PathBuf,
+    cst: CstNode,
+    input_index: usize,
+}
+
+impl InlineTypeck {
+    pub(crate) fn new(
+        path: &Path,
+        cst: &CstNode,
+        input_index: usize,
+        full_env: &NameEnv,
+        chunks: &[&'static str],
+    ) -> Self {
+        let library: Vec<&'static FileTypes> = std::iter::once(signatures())
+            .chain(chunks.iter().filter_map(|c| chunk_types(c)))
+            .collect();
+        let known = Known {
+            inputs: &FileTypes::default(),
+            library: &library,
+        };
+        let (_, file_types) = infer_file(path, cst, input_index, full_env, known);
+        Self {
+            file_types,
+            library,
+            env: Rc::new(full_env.clone()),
+            path: path.to_path_buf(),
+            cst: cst.clone(),
+            input_index,
+        }
+    }
+
+    pub(crate) fn specialize(
+        &self,
+        binding: &CstNode,
+        arg_tys: &[Ty],
+        expected_ret: Option<&Ty>,
+        module_path: &ModulePath,
+        opens: &[ModulePath],
+    ) -> Option<(TypeTable, Ty)> {
+        let scopes = file_scopes(&self.path, &self.cst);
+        let known = Known {
+            inputs: &self.file_types,
+            library: &self.library,
+        };
+        let mut infer = Infer::new(
+            LowerCtx::new(module_path.clone(), self.input_index, self.env.clone()),
+            known,
+        );
+        infer.names.declare_file(&scopes);
+        infer.names.opens = opens.to_vec();
+        infer.names.here = binding.span.end.offset;
+        let head = binding.child_rule("HeadPattern");
+        let mut result_ann = head
+            .and_then(|h| h.find_first("PatternTyped"))
+            .and_then(|p| p.child_rule("TypeWithConstraints"))
+            .map(|a| infer.annotation(a));
+        if let Some(er) = expected_ret {
+            if let Some(ann) = &result_ann {
+                infer.same(binding, ann, er);
+            } else {
+                result_ann = Some(er.clone());
+            }
+        }
+        let params: Vec<&CstNode> = head
+            .and_then(|h| h.find_first("PatternApp"))
+            .map(|p| p.child_rules("AtomicPattern"))
+            .unwrap_or_default();
+        if params.len() != arg_tys.len() {
+            return None;
+        }
+        for (p, ty) in params.iter().zip(arg_tys) {
+            infer.pattern(p, ty);
+        }
+        let body = binding.child_rule("Block")?;
+        let ret = infer.body(Some(body), result_ann);
+        let ret = infer.s.apply(&ret);
+        let (table, _) = infer.finish();
+        if !table.errors.is_empty() {
+            return None;
+        }
+        Some((table, ret))
+    }
+}
+
 /// Infer the types of all inputs (ADR 0303).
 pub(crate) fn infer(sources: &[SourceText], csts: &[CstNode], env: &NameEnv) -> Inference {
     infer_program(sources, csts, env).0
@@ -828,7 +1252,30 @@ fn infer_program(
     }
     let mut data = library_data;
     data.extend(inputs.data);
-    let runtime_types = inputs.runtime_types;
+    let mut runtime_types = inputs.runtime_types;
+    for (short, full) in [
+        (STRING_COMPARISON, "System.StringComparison"),
+        (STRING_SPLIT_OPTIONS, "System.StringSplitOptions"),
+        (REGEX_OPTIONS, "System.Text.RegularExpressions.RegexOptions"),
+        (NUMBER_STYLES, "System.Globalization.NumberStyles"),
+    ] {
+        if sources.iter().any(|s| contains_ident(&s.text, short)) && !data.contains_key(short) {
+            data.insert(
+                short.to_owned(),
+                DataType {
+                    params: Vec::new(),
+                    cases: Vec::new(),
+                    display: Display::default(),
+                },
+            );
+            runtime_types
+                .entry(short.to_owned())
+                .or_insert_with(|| RuntimeType {
+                    name: full.to_owned(),
+                    kind: RuntimeKind::Enum { is_int: true },
+                });
+        }
+    }
     // A signature file may hide the constructors of a type.
     for (src, modules) in sources.iter().zip(&paths) {
         for module in modules.iter().filter(|_| is_signature(src)) {

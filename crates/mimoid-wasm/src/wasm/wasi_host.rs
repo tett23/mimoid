@@ -8,12 +8,16 @@ use mimoid_ir::options::DEFAULT_HOST_IMPORT_MODULE;
 const RC_NOT_FOUND: i64 = -1;
 const RC_PERMISSION: i64 = -2;
 const RC_UNSUPPORTED: i64 = -3;
+const RC_EXISTS: i64 = -4;
+const RC_BUSY: i64 = -5;
 const RC_FULL: i64 = -6;
+const RC_WRONG_TYPE: i64 = -7;
 const RC_VANISHED: i64 = -8;
 const RC_CLOSED: i64 = -9;
 const RC_WRONG_WAY: i64 = -10;
 const RC_EOF: i64 = -11;
 
+const ERRNO_BADF: i32 = 8;
 const ERRNO_INTR: i32 = 27;
 /// The numbers of WASI and the results that they give.
 const ERRNOS: &[(i32, i64)] = &[
@@ -23,12 +27,43 @@ const ERRNOS: &[(i32, i64)] = &[
     (51, RC_FULL),       // nospc
     (64, RC_VANISHED),   // pipe
 ];
+/// The numbers of WASI for opening and closing files under a preopen (ADR 0382).
+const HOPEN_ERRNOS: &[(i32, i64)] = &[
+    (2, RC_PERMISSION),  // acces
+    (8, RC_CLOSED),      // badf
+    (10, RC_BUSY),       // busy
+    (20, RC_EXISTS),     // exist
+    (31, RC_WRONG_TYPE), // isdir
+    (32, RC_PERMISSION), // loop
+    (33, RC_FULL),       // mfile
+    (41, RC_FULL),       // nfile
+    (44, RC_NOT_FOUND),  // noent
+    (48, RC_FULL),       // nomem
+    (51, RC_FULL),       // nospc
+    (54, RC_WRONG_TYPE), // notdir
+    (60, RC_NOT_FOUND),  // nxio
+    (63, RC_PERMISSION), // perm
+    (64, RC_VANISHED),   // pipe
+    (69, RC_PERMISSION), // rofs
+    (74, RC_BUSY),       // txtbsy
+    (76, RC_PERMISSION), // notcapable
+];
+
+/// WASI rights required for read-only file opening and directory rejection (ADR 0382).
+const RIGHT_FD_READ: i64 = 1 << 1;
+const RIGHT_FD_FILESTAT_GET: i64 = 1 << 21;
+/// WASI `filetype` values from `fd_filestat_get`.
+const FILETYPE_DIRECTORY: i32 = 3;
+const FILETYPE_SYMLINK: i32 = 7;
+/// Maximum number of non-reused guest file handle slots (8 bytes each = 8 MiB).
+const MAX_HANDLES: i32 = 1 << 20;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum WasiHostFn {
     PutStr,
     HPutBytes,
     HGetSomeInto,
+    HOpen,
     HClose,
     HCheck,
     HWait,
@@ -49,6 +84,7 @@ fn wasi_host_fn(name: &str) -> Option<(WasiHostFn, usize)> {
         "rt_putstr" => (WasiHostFn::PutStr, 1),
         "rt_hput_bytes" => (WasiHostFn::HPutBytes, 3),
         "rt_hget_some_into" => (WasiHostFn::HGetSomeInto, 3),
+        "rt_hopen" => (WasiHostFn::HOpen, 2),
         "rt_hclose" => (WasiHostFn::HClose, 1),
         "rt_hcheck" => (WasiHostFn::HCheck, 2),
         "rt_hwait" => (WasiHostFn::HWait, 2),
@@ -60,8 +96,8 @@ fn wasi_host_fn(name: &str) -> Option<(WasiHostFn, usize)> {
         "rt_thread_delay" => (WasiHostFn::ThreadDelay, 1),
         "rt_does_file_exist" | "rt_path_is_symlink" | "rt_file_size" | "rt_path_unlink"
         | "rt_path_rmdir" | "rt_chdir" => (WasiHostFn::Unsupported, 1),
-        "rt_hopen" | "rt_path_access" | "rt_path_mkdir" | "rt_path_rename" | "rt_path_chmod"
-        | "rt_path_symlink" | "rt_path_copy" | "rt_cwd_into" | "rt_home_into" => {
+        "rt_path_access" | "rt_path_mkdir" | "rt_koka_ensure_dir" | "rt_path_rename"
+        | "rt_path_chmod" | "rt_path_symlink" | "rt_path_copy" | "rt_cwd_into" | "rt_home_into" => {
             (WasiHostFn::Unsupported, 2)
         }
         "rt_read_file_into" | "rt_path_stat" | "rt_dir_into" | "rt_readlink_into"
@@ -70,19 +106,44 @@ fn wasi_host_fn(name: &str) -> Option<(WasiHostFn, usize)> {
     })
 }
 
-/// The functions of WASI with their numbers of `i32` parameters, and the effects that use them.
-const WASI_IMPORTS: &[(&str, usize, &[WasiHostFn])] = &[
-    ("clock_time_get", 3, &[WasiHostFn::MonotonicNow]),
-    ("fd_read", 4, &[WasiHostFn::HGetSomeInto, WasiHostFn::HWait]),
+const I32: u8 = VALTYPE_I32;
+const I64: u8 = VALTYPE_I64;
+
+/// The functions of WASI with their parameter types (all return `i32`), and the effects that use
+/// them.
+const WASI_IMPORTS: &[(&str, &[u8], &[WasiHostFn])] = &[
+    (
+        "clock_time_get",
+        &[I32, I64, I32],
+        &[WasiHostFn::MonotonicNow],
+    ),
+    (
+        "fd_read",
+        &[I32, I32, I32, I32],
+        &[WasiHostFn::HGetSomeInto, WasiHostFn::HWait],
+    ),
     (
         "poll_oneoff",
-        4,
+        &[I32, I32, I32, I32],
         &[WasiHostFn::HWait, WasiHostFn::ThreadDelay],
     ),
-    ("args_sizes_get", 2, &[WasiHostFn::ArgInto]),
-    ("args_get", 2, &[WasiHostFn::ArgInto]),
-    ("environ_sizes_get", 2, &[WasiHostFn::EnvInto]),
-    ("environ_get", 2, &[WasiHostFn::EnvInto]),
+    ("args_sizes_get", &[I32, I32], &[WasiHostFn::ArgInto]),
+    ("args_get", &[I32, I32], &[WasiHostFn::ArgInto]),
+    ("environ_sizes_get", &[I32, I32], &[WasiHostFn::EnvInto]),
+    ("environ_get", &[I32, I32], &[WasiHostFn::EnvInto]),
+    ("fd_prestat_get", &[I32, I32], &[WasiHostFn::HOpen]),
+    (
+        "fd_prestat_dir_name",
+        &[I32, I32, I32],
+        &[WasiHostFn::HOpen],
+    ),
+    (
+        "path_open",
+        &[I32, I32, I32, I32, I32, I64, I64, I32, I32],
+        &[WasiHostFn::HOpen],
+    ),
+    ("fd_close", &[I32], &[WasiHostFn::HOpen]),
+    ("fd_filestat_get", &[I32, I32], &[WasiHostFn::HOpen]),
 ];
 
 /// The static memory of the effects: an iovec and the number of bytes that WASI moved, then the
@@ -104,6 +165,16 @@ const SIZES: i32 = 200;
 const AHEAD: i32 = 208;
 const AHEAD_BYTES: i32 = 256;
 const STATE_BYTES: usize = (AHEAD + AHEAD_BYTES) as usize;
+/// Extra scratch for `rt_hopen` and the non-reused guest handle table (ADR 0382).
+/// Each entry in `HANDLE_PTR` is 8 bytes: `fd: i32, closed: u8, encoding: u8, readable: u8, writable: u8`.
+const PRESTAT: i32 = STATE_BYTES as i32; // 464..472
+const PRESTAT_NAME: i32 = PRESTAT + 8; // 472..476
+const OPENED_FD: i32 = PRESTAT_NAME + 4; // 476..480
+const FILESTAT: i32 = OPENED_FD + 4; // 480..544
+const HANDLE_COUNT: i32 = FILESTAT + 64; // 544..548
+const HANDLE_CAP: i32 = HANDLE_COUNT + 4; // 548..552
+const HANDLE_PTR: i32 = HANDLE_CAP + 4; // 552..556
+const FILE_STATE_BYTES: usize = (HANDLE_PTR + 8) as usize; // 560, 8-byte aligned
 
 /// The effects of one module that it provides itself.
 #[derive(Default)]
@@ -142,12 +213,16 @@ impl WasiHostFns {
     }
 
     /// The functions of WASI that the effects need besides `fd_write`.
-    pub(super) fn wasi_imports(&self) -> Vec<(&'static str, usize)> {
+    pub(super) fn wasi_imports(&self) -> Vec<(&'static str, &'static [u8])> {
         WASI_IMPORTS
             .iter()
             .filter(|(_, _, users)| self.fns.iter().any(|(_, f)| users.contains(f)))
             .map(|&(name, params, _)| (name, params))
             .collect()
+    }
+
+    fn has_hopen(&self) -> bool {
+        self.fns.iter().any(|(_, f)| *f == WasiHostFn::HOpen)
     }
 
     /// Whether an effect keeps or reads the state of a handle.
@@ -165,7 +240,9 @@ impl WasiHostFns {
 
     /// The size of the zeroed memory that [`Self::bodies`] needs.
     pub(super) fn scratch_bytes(&self) -> usize {
-        if self.has_state() {
+        if self.has_hopen() {
+            FILE_STATE_BYTES
+        } else if self.has_state() {
             STATE_BYTES
         } else {
             TRANSFER_BYTES
@@ -186,18 +263,32 @@ impl WasiHostFns {
             first_import + at as u32
         };
         let state = self.has_state().then_some(scratch);
+        let has_files = self.has_hopen();
+        let fd_close = has_files.then(|| import("fd_close"));
         self.fns
             .iter()
             .map(|(_, f)| match f {
                 WasiHostFn::PutStr => build_putstr(fd_write, scratch),
-                WasiHostFn::HPutBytes => build_hput_bytes(fd_write, scratch, state),
-                WasiHostFn::HGetSomeInto => build_hget_some_into(import("fd_read"), scratch, state),
+                WasiHostFn::HPutBytes => build_hput_bytes(fd_write, scratch, state, has_files),
+                WasiHostFn::HGetSomeInto => {
+                    build_hget_some_into(import("fd_read"), scratch, state, has_files)
+                }
                 WasiHostFn::MonotonicNow => build_monotonic_now(import("clock_time_get"), scratch),
-                WasiHostFn::HClose => build_hclose(scratch),
-                WasiHostFn::HCheck => build_hcheck(scratch),
-                WasiHostFn::HWait => build_hwait(import("poll_oneoff"), import("fd_read"), scratch),
-                WasiHostFn::HandleEncoding => build_handle_encoding(scratch),
-                WasiHostFn::HandleSetEncoding => build_handle_set_encoding(scratch),
+                WasiHostFn::HOpen => build_hopen(
+                    import("fd_prestat_get"),
+                    import("fd_prestat_dir_name"),
+                    import("path_open"),
+                    import("fd_close"),
+                    import("fd_filestat_get"),
+                    scratch,
+                ),
+                WasiHostFn::HClose => build_hclose(scratch, fd_close),
+                WasiHostFn::HCheck => build_hcheck(scratch, has_files),
+                WasiHostFn::HWait => {
+                    build_hwait(import("poll_oneoff"), import("fd_read"), scratch, has_files)
+                }
+                WasiHostFn::HandleEncoding => build_handle_encoding(scratch, has_files),
+                WasiHostFn::HandleSetEncoding => build_handle_set_encoding(scratch, has_files),
                 WasiHostFn::ArgInto => {
                     build_arg_into(import("args_sizes_get"), import("args_get"), scratch)
                 }
@@ -299,9 +390,7 @@ fn all_bytes(b: &mut Vec<u8>, object: u32, l: &Locals) {
 }
 
 /// Checks the parameters `(handle, object, len)`, and limits `rest` to `len`.
-fn checked_bytes(b: &mut Vec<u8>, l: &Locals, way: Way, state: Option<i32>) {
-    checked_handle(b, state);
-    checked_way(b, way);
+fn checked_bytes_with(b: &mut Vec<u8>, l: &Locals) {
     get(b, 1);
     b.push(0x50); // i64.eqz
     return_if(b, RC_NOT_FOUND);
@@ -318,6 +407,12 @@ fn checked_bytes(b: &mut Vec<u8>, l: &Locals, way: Way, state: Option<i32>) {
     b.push(0xA7);
     set(b, l.rest);
     b.push(0x0B);
+}
+
+fn checked_bytes(b: &mut Vec<u8>, l: &Locals, way: Way, state: Option<i32>) {
+    checked_handle(b, state);
+    checked_way(b, way);
+    checked_bytes_with(b, l);
 }
 
 /// Calls `call(fd, iovec of ptr and rest, 1, count)` until it is not interrupted. Leaves the
@@ -406,21 +501,78 @@ fn build_putstr(fd_write: u32, scratch: i32) -> Vec<u8> {
     b
 }
 
-fn build_hput_bytes(fd_write: u32, scratch: i32, state: Option<i32>) -> Vec<u8> {
-    let (mut b, l) = start(3);
-    checked_bytes(&mut b, &l, Way::Writes, state);
-    write_all(&mut b, fd_write, fd_param, scratch, &l, false);
+fn build_hput_bytes(fd_write: u32, scratch: i32, state: Option<i32>, has_files: bool) -> Vec<u8> {
+    if !has_files {
+        let (mut b, l) = start(3);
+        checked_bytes(&mut b, &l, Way::Writes, state);
+        write_all(&mut b, fd_write, fd_param, scratch, &l, false);
+        return b;
+    }
+    let state = state.expect("has_files implies state");
+    let locals = Locals {
+        ptr: 3,
+        rest: 4,
+        rc: 5,
+    };
+    let fd_local = 6;
+    let entry_local = 7;
+    let mut b = vec![1, 5, VALTYPE_I32];
+    resolve_open_handle(
+        &mut b,
+        state,
+        Some(fd_local),
+        entry_local,
+        Some(Way::Writes),
+    );
+    checked_bytes_with(&mut b, &locals);
+    write_all(
+        &mut b,
+        fd_write,
+        |b| get(b, fd_local),
+        scratch,
+        &locals,
+        false,
+    );
     b
 }
 
-fn build_hget_some_into(fd_read: u32, scratch: i32, state: Option<i32>) -> Vec<u8> {
-    let (mut b, l) = start(3);
-    checked_bytes(&mut b, &l, Way::Reads, state);
+fn build_hget_some_into(
+    fd_read: u32,
+    scratch: i32,
+    state: Option<i32>,
+    has_files: bool,
+) -> Vec<u8> {
+    let (mut b, l, fd_local) = if has_files {
+        let state = state.expect("has_files implies state");
+        let l = Locals {
+            ptr: 3,
+            rest: 4,
+            rc: 5,
+        };
+        let fd_local = 6;
+        let entry_local = 7;
+        let mut b = vec![1, 5, VALTYPE_I32];
+        resolve_open_handle(&mut b, state, Some(fd_local), entry_local, Some(Way::Reads));
+        checked_bytes_with(&mut b, &l);
+        (b, l, Some(fd_local))
+    } else {
+        let (mut b, l) = start(3);
+        checked_bytes(&mut b, &l, Way::Reads, state);
+        (b, l, None)
+    };
     get(&mut b, l.rest);
     b.push(0x45);
     return_if(&mut b, 0);
     if let Some(state) = state {
-        load_state(&mut b, state + AHEAD_LEN);
+        // `AHEAD` belongs strictly to standard input (guest handle 0).
+        if has_files {
+            get(&mut b, 0);
+            b.push(0x50); // i64.eqz
+            load_state(&mut b, state + AHEAD_LEN);
+            b.push(0x71); // i32.and
+        } else {
+            load_state(&mut b, state + AHEAD_LEN);
+        }
         b.extend([0x04, BLOCKTYPE_EMPTY]);
         // rest = min(rest, ahead_len)
         load_state(&mut b, state + AHEAD_LEN);
@@ -446,7 +598,10 @@ fn build_hget_some_into(fd_read: u32, scratch: i32, state: Option<i32>) -> Vec<u
         copy(&mut b, l.ptr, l.rc, l.rest);
         b.extend([0x0F, 0x0B]);
     }
-    call_until_done(&mut b, fd_read, fd_param, scratch, &l, false);
+    match fd_local {
+        Some(fd) => call_until_done(&mut b, fd_read, |b| get(b, fd), scratch, &l, false),
+        None => call_until_done(&mut b, fd_read, fd_param, scratch, &l, false),
+    }
     get(&mut b, l.rc);
     b.extend([0xAD, 0x0B]);
     b
@@ -525,9 +680,496 @@ fn copy(b: &mut Vec<u8>, to: u32, from: u32, len: u32) {
     b.extend([0x0C, 0, 0x0B, 0x0B]); // br, end, end
 }
 
-fn build_hclose(state: i32) -> Vec<u8> {
-    let mut b = vec![0];
-    checked_handle(&mut b, None);
+fn call(b: &mut Vec<u8>, idx: u32) {
+    b.push(0x10);
+    write_u32_leb(b, idx);
+}
+
+fn return_if_errno(b: &mut Vec<u8>, rc_local: u32) {
+    get(b, rc_local);
+    b.extend([0x04, BLOCKTYPE_EMPTY]);
+    for &(errno, rc) in HOPEN_ERRNOS {
+        get(b, rc_local);
+        i32_const(b, errno);
+        b.push(0x46);
+        return_if(b, rc);
+    }
+    i64_const(b, RC_UNSUPPORTED);
+    b.extend([0x0F, 0x0B]);
+}
+
+fn close_fd_ignore(b: &mut Vec<u8>, fd_local: u32, fd_close: u32) {
+    get(b, fd_local);
+    call(b, fd_close);
+    b.push(0x1A); // drop
+}
+
+/// Checks that `param 0` refers to an open guest handle (0..=2 for stdio or `3..3+HANDLE_COUNT`
+/// in the non-reused handle table). Sets `entry_local` to `0` for stdio or the table entry
+/// pointer for a file handle, and optionally stores the WASI `fd` in `fd_local`.
+fn resolve_open_handle(
+    b: &mut Vec<u8>,
+    state: i32,
+    fd_local: Option<u32>,
+    entry_local: u32,
+    way: Option<Way>,
+) {
+    get(b, 0);
+    i64_const(b, 2);
+    b.push(0x56); // i64.gt_u
+    b.extend([0x04, BLOCKTYPE_EMPTY]);
+    // File handle >= 3: guard in u64 before truncating to i32.
+    get(b, 0);
+    i64_const(b, 3);
+    b.push(0x7D); // i64.sub
+    load_state(b, state + HANDLE_COUNT);
+    b.push(0xAD); // i64.extend_i32_u
+    b.push(0x5A); // i64.ge_u
+    return_if(b, RC_CLOSED);
+    load_state(b, state + HANDLE_PTR);
+    get(b, 0);
+    b.push(0xA7);
+    i32_const(b, 3);
+    b.push(0x6B);
+    i32_const(b, 3);
+    b.push(0x74); // * 8
+    b.push(0x6A);
+    set(b, entry_local);
+    get(b, entry_local);
+    b.extend([0x2D, 0, 4]); // closed
+    return_if(b, RC_CLOSED);
+    if let Some(way) = way {
+        let offset = match way {
+            Way::Reads => 6,
+            Way::Writes => 7,
+        };
+        get(b, entry_local);
+        b.extend([0x2D, 0, offset]);
+        b.push(0x45); // == 0
+        return_if(b, RC_WRONG_WAY);
+    }
+    if let Some(fd) = fd_local {
+        get(b, entry_local);
+        load(b, 0);
+        set(b, fd);
+    }
+    b.push(0x05); // else: standard handle 0..=2
+    handle_byte(b, state + CLOSED);
+    load_byte(b);
+    return_if(b, RC_CLOSED);
+    if let Some(way) = way {
+        checked_way(b, way);
+    }
+    i32_const(b, 0);
+    set(b, entry_local);
+    if let Some(fd) = fd_local {
+        fd_param(b);
+        set(b, fd);
+    }
+    b.push(0x0B);
+}
+
+fn reject_dot_dot(b: &mut Vec<u8>, ptr: u32, seg_start: u32, seg_end: u32) {
+    get(b, seg_end);
+    get(b, seg_start);
+    b.push(0x6B);
+    i32_const(b, 2);
+    b.push(0x46);
+    b.extend([0x04, BLOCKTYPE_EMPTY]);
+    get(b, ptr);
+    get(b, seg_start);
+    b.push(0x6A);
+    load_byte(b);
+    i32_const(b, i32::from(b'.'));
+    b.push(0x46);
+    get(b, ptr);
+    get(b, seg_start);
+    b.push(0x6A);
+    b.extend([0x2D, 0, 1]);
+    i32_const(b, i32::from(b'.'));
+    b.push(0x46);
+    b.push(0x71);
+    return_if(b, RC_PERMISSION);
+    b.push(0x0B);
+}
+
+/// Opens a read-only file relative to the unique WASI `.` preopen (ADR 0382).
+fn build_hopen(
+    fd_prestat_get: u32,
+    fd_prestat_dir_name: u32,
+    path_open: u32,
+    fd_close: u32,
+    fd_filestat_get: u32,
+    state: i32,
+) -> Vec<u8> {
+    let l = Locals {
+        ptr: 2,
+        rest: 3,
+        rc: 4,
+    };
+    let i = 5;
+    let seg_start = 6;
+    let fd = 7;
+    let found = 8;
+    let preopen_fd = 9;
+    let count = 10;
+    let cap = 11;
+    let table = 12;
+    let new_cap = 13;
+    let new_ptr = 14;
+    let new_end = 15;
+    let mut out = vec![1, 14, VALTYPE_I32];
+    let b = &mut out;
+
+    // Only ReadMode (0) is supported.
+    get(b, 1);
+    b.push(0x50); // i64.eqz
+    b.push(0x45); // i32.eqz (mode != 0)
+    return_if(b, RC_UNSUPPORTED);
+
+    // Reject null or empty path.
+    get(b, 0);
+    b.push(0x50);
+    return_if(b, RC_NOT_FOUND);
+    all_bytes(b, 0, &l);
+    get(b, l.rest);
+    b.push(0x45);
+    return_if(b, RC_NOT_FOUND);
+
+    // Reject absolute paths (leading '/').
+    get(b, l.ptr);
+    load_byte(b);
+    i32_const(b, i32::from(b'/'));
+    b.push(0x46);
+    return_if(b, RC_PERMISSION);
+
+    // Reject embedded NUL bytes and any `..` path component.
+    i32_const(b, 0);
+    set(b, i);
+    i32_const(b, 0);
+    set(b, seg_start);
+    b.extend([0x02, BLOCKTYPE_EMPTY, 0x03, BLOCKTYPE_EMPTY]);
+    get(b, i);
+    get(b, l.rest);
+    b.extend([0x4F, 0x0D, 1]); // i32.ge_u, br_if out
+    get(b, l.ptr);
+    get(b, i);
+    b.push(0x6A);
+    load_byte(b);
+    set(b, l.rc);
+    get(b, l.rc);
+    b.push(0x45);
+    return_if(b, RC_NOT_FOUND);
+    get(b, l.rc);
+    i32_const(b, i32::from(b'/'));
+    b.push(0x46);
+    b.extend([0x04, BLOCKTYPE_EMPTY]);
+    reject_dot_dot(b, l.ptr, seg_start, i);
+    get(b, i);
+    i32_const(b, 1);
+    b.push(0x6A);
+    set(b, seg_start);
+    b.push(0x0B);
+    get(b, i);
+    i32_const(b, 1);
+    b.push(0x6A);
+    set(b, i);
+    b.extend([0x0C, 0, 0x0B, 0x0B]);
+    reject_dot_dot(b, l.ptr, seg_start, l.rest);
+
+    // Locate the unique preopened directory with guest name ".".
+    i32_const(b, 3);
+    set(b, fd);
+    i32_const(b, 0);
+    set(b, found);
+    i32_const(b, 0);
+    set(b, preopen_fd);
+    b.extend([0x02, BLOCKTYPE_EMPTY, 0x03, BLOCKTYPE_EMPTY]);
+    get(b, fd);
+    i32_const(b, state + PRESTAT);
+    call(b, fd_prestat_get);
+    set(b, l.rc);
+    get(b, l.rc);
+    i32_const(b, ERRNO_BADF);
+    b.extend([0x46, 0x0D, 1]);
+    return_if_errno(b, l.rc);
+    i32_const(b, state + PRESTAT);
+    load_byte(b);
+    b.push(0x45); // preopentype::dir == 0
+    load_state(b, state + PRESTAT + 4);
+    i32_const(b, 1);
+    b.push(0x46); // pr_name_len == 1
+    b.push(0x71);
+    b.extend([0x04, BLOCKTYPE_EMPTY]);
+    get(b, fd);
+    i32_const(b, state + PRESTAT_NAME);
+    i32_const(b, 1);
+    call(b, fd_prestat_dir_name);
+    set(b, l.rc);
+    return_if_errno(b, l.rc);
+    i32_const(b, state + PRESTAT_NAME);
+    load_byte(b);
+    i32_const(b, i32::from(b'.'));
+    b.push(0x46);
+    b.extend([0x04, BLOCKTYPE_EMPTY]);
+    get(b, found);
+    i32_const(b, 1);
+    b.push(0x6A);
+    set(b, found);
+    get(b, found);
+    i32_const(b, 1);
+    b.push(0x4B); // found > 1
+    return_if(b, RC_PERMISSION);
+    get(b, fd);
+    set(b, preopen_fd);
+    b.push(0x0B);
+    b.push(0x0B);
+    get(b, fd);
+    i32_const(b, 1);
+    b.push(0x6A);
+    set(b, fd);
+    b.extend([0x0C, 0, 0x0B, 0x0B]);
+    get(b, found);
+    i32_const(b, 1);
+    b.push(0x47); // found != 1
+    return_if(b, RC_PERMISSION);
+
+    // Open with read-only rights and without following a final symlink.
+    b.extend([0x03, BLOCKTYPE_EMPTY]);
+    get(b, preopen_fd);
+    i32_const(b, 0); // dirflags = 0 (no symlink_follow)
+    get(b, l.ptr);
+    get(b, l.rest);
+    i32_const(b, 0); // oflags = 0
+    i64_const(b, RIGHT_FD_READ | RIGHT_FD_FILESTAT_GET);
+    i64_const(b, 0); // fs_rights_inheriting = 0
+    i32_const(b, 0); // fdflags = 0
+    i32_const(b, state + OPENED_FD);
+    call(b, path_open);
+    set(b, l.rc);
+    get(b, l.rc);
+    i32_const(b, ERRNO_INTR);
+    b.extend([0x46, 0x0D, 0, 0x0B]);
+    return_if_errno(b, l.rc);
+    load_state(b, state + OPENED_FD);
+    set(b, fd);
+
+    // Reject directories and symlinks.
+    get(b, fd);
+    i32_const(b, state + FILESTAT);
+    call(b, fd_filestat_get);
+    set(b, l.rc);
+    get(b, l.rc);
+    b.extend([0x04, BLOCKTYPE_EMPTY]);
+    close_fd_ignore(b, fd, fd_close);
+    return_if_errno(b, l.rc);
+    b.push(0x0B);
+
+    i32_const(b, state + FILESTAT + 16);
+    load_byte(b);
+    i32_const(b, FILETYPE_DIRECTORY);
+    b.push(0x46);
+    b.extend([0x04, BLOCKTYPE_EMPTY]);
+    close_fd_ignore(b, fd, fd_close);
+    i64_const(b, RC_WRONG_TYPE);
+    b.extend([0x0F, 0x0B]);
+
+    i32_const(b, state + FILESTAT + 16);
+    load_byte(b);
+    i32_const(b, FILETYPE_SYMLINK);
+    b.push(0x46);
+    b.extend([0x04, BLOCKTYPE_EMPTY]);
+    close_fd_ignore(b, fd, fd_close);
+    i64_const(b, RC_PERMISSION);
+    b.extend([0x0F, 0x0B]);
+
+    // Grow the non-reused guest handle table when full.
+    load_state(b, state + HANDLE_COUNT);
+    set(b, count);
+    load_state(b, state + HANDLE_CAP);
+    set(b, cap);
+    load_state(b, state + HANDLE_PTR);
+    set(b, table);
+
+    get(b, count);
+    get(b, cap);
+    b.push(0x46);
+    b.extend([0x04, BLOCKTYPE_EMPTY]);
+    get(b, cap);
+    i32_const(b, MAX_HANDLES);
+    b.push(0x4F);
+    b.extend([0x04, BLOCKTYPE_EMPTY]);
+    close_fd_ignore(b, fd, fd_close);
+    i64_const(b, RC_FULL);
+    b.extend([0x0F, 0x0B]);
+    i32_const(b, 16);
+    get(b, cap);
+    i32_const(b, 1);
+    b.push(0x74);
+    get(b, cap);
+    b.push(0x45);
+    b.push(0x1B); // select: cap == 0 ? 16 : cap * 2
+    set(b, new_cap);
+    b.push(0x23);
+    write_u32_leb(b, crate::wasm_embed::GL_HEAP_PTR);
+    i32_const(b, 7);
+    b.push(0x6A);
+    i32_const(b, -8);
+    b.push(0x71);
+    set(b, new_ptr);
+    get(b, new_ptr);
+    get(b, new_cap);
+    i32_const(b, 3);
+    b.push(0x74);
+    b.push(0x6A);
+    set(b, new_end);
+    get(b, new_end);
+    get(b, new_ptr);
+    b.push(0x49); // overflow
+    b.extend([0x04, BLOCKTYPE_EMPTY]);
+    close_fd_ignore(b, fd, fd_close);
+    i64_const(b, RC_FULL);
+    b.extend([0x0F, 0x0B]);
+    get(b, new_end);
+    i32_const(b, 1);
+    b.push(0x6B);
+    i32_const(b, 16);
+    b.push(0x76);
+    i32_const(b, 1);
+    b.push(0x6A);
+    set(b, l.rc); // needed_pages
+    get(b, l.rc);
+    b.extend([0x3F, 0x00]); // memory.size
+    b.push(0x4B);
+    b.extend([0x04, BLOCKTYPE_EMPTY]);
+    get(b, l.rc);
+    b.extend([0x3F, 0x00]);
+    b.push(0x6B);
+    set(b, l.rc);
+    crate::wasm_embed::push_grow_memory(b, l.rc);
+    close_fd_ignore(b, fd, fd_close);
+    i64_const(b, RC_FULL);
+    b.extend([0x0F, 0x0B]);
+    b.push(0x0B);
+    get(b, new_end);
+    b.push(0x24);
+    write_u32_leb(b, crate::wasm_embed::GL_HEAP_PTR);
+    get(b, count);
+    b.extend([0x04, BLOCKTYPE_EMPTY]);
+    get(b, new_ptr);
+    set(b, i);
+    get(b, table);
+    set(b, seg_start);
+    get(b, count);
+    i32_const(b, 3);
+    b.push(0x74);
+    set(b, new_end);
+    copy(b, i, seg_start, new_end);
+    b.push(0x0B);
+    i32_const(b, state + HANDLE_PTR);
+    get(b, new_ptr);
+    b.extend([0x36, 2, 0]);
+    i32_const(b, state + HANDLE_CAP);
+    get(b, new_cap);
+    b.extend([0x36, 2, 0]);
+    get(b, new_ptr);
+    set(b, table);
+    b.push(0x0B);
+
+    // Append entry and advance monotonic handle count.
+    get(b, table);
+    get(b, count);
+    i32_const(b, 3);
+    b.push(0x74);
+    b.push(0x6A);
+    set(b, new_ptr);
+    get(b, new_ptr);
+    get(b, fd);
+    b.extend([0x36, 2, 0]);
+    get(b, new_ptr);
+    i32_const(b, 0);
+    b.extend([0x3A, 0, 4]); // closed = 0
+    get(b, new_ptr);
+    i32_const(b, 0);
+    b.extend([0x3A, 0, 5]); // encoding = 0 (UTF-8)
+    get(b, new_ptr);
+    i32_const(b, 1);
+    b.extend([0x3A, 0, 6]); // readable = 1
+    get(b, new_ptr);
+    i32_const(b, 0);
+    b.extend([0x3A, 0, 7]); // writable = 0
+    i32_const(b, state + HANDLE_COUNT);
+    get(b, count);
+    i32_const(b, 1);
+    b.push(0x6A);
+    b.extend([0x36, 2, 0]);
+    get(b, count);
+    i32_const(b, 3);
+    b.push(0x6A);
+    b.extend([0xAD, 0x0B]);
+    out
+}
+
+fn build_hclose(state: i32, fd_close: Option<u32>) -> Vec<u8> {
+    let Some(fd_close) = fd_close else {
+        let mut b = vec![0];
+        checked_handle(&mut b, None);
+        handle_byte(&mut b, state + CLOSED);
+        i32_const(&mut b, 1);
+        b.extend([0x3A, 0, 0]);
+        i64_const(&mut b, 0);
+        b.push(0x0B);
+        return b;
+    };
+    let entry_local = 1;
+    let fd_local = 2;
+    let rc_local = 3;
+    let mut b = vec![1, 3, VALTYPE_I32];
+    get(&mut b, 0);
+    i64_const(&mut b, 2);
+    b.push(0x56); // i64.gt_u
+    b.extend([0x04, BLOCKTYPE_EMPTY]);
+    get(&mut b, 0);
+    i64_const(&mut b, 3);
+    b.push(0x7D);
+    load_state(&mut b, state + HANDLE_COUNT);
+    b.push(0xAD);
+    b.push(0x5A); // i64.ge_u
+    return_if(&mut b, RC_CLOSED);
+    load_state(&mut b, state + HANDLE_PTR);
+    get(&mut b, 0);
+    b.push(0xA7);
+    i32_const(&mut b, 3);
+    b.push(0x6B);
+    i32_const(&mut b, 3);
+    b.push(0x74);
+    b.push(0x6A);
+    set(&mut b, entry_local);
+    // Closing an already-closed handle succeeds without touching any fd.
+    get(&mut b, entry_local);
+    b.extend([0x2D, 0, 4]);
+    return_if(&mut b, 0);
+    get(&mut b, entry_local);
+    i32_const(&mut b, 1);
+    b.extend([0x3A, 0, 4]);
+    get(&mut b, entry_local);
+    load(&mut b, 0);
+    set(&mut b, fd_local);
+    get(&mut b, fd_local);
+    call(&mut b, fd_close);
+    set(&mut b, rc_local);
+    get(&mut b, rc_local);
+    i32_const(&mut b, ERRNO_INTR);
+    b.push(0x46);
+    get(&mut b, rc_local);
+    i32_const(&mut b, ERRNO_BADF);
+    b.push(0x46);
+    b.push(0x72); // i32.or
+    return_if(&mut b, 0);
+    return_if_errno(&mut b, rc_local);
+    i64_const(&mut b, 0);
+    b.extend([0x0F, 0x0B]);
+    // Standard handle 0..=2.
     handle_byte(&mut b, state + CLOSED);
     i32_const(&mut b, 1);
     b.extend([0x3A, 0, 0]);
@@ -537,15 +1179,39 @@ fn build_hclose(state: i32) -> Vec<u8> {
 }
 
 /// Parameter 1 is 0 for a handle that reads, 1 for one that writes, and 2 for either.
-fn build_hcheck(state: i32) -> Vec<u8> {
-    let mut b = vec![0];
-    checked_handle(&mut b, Some(state));
-    for (number, way) in [(0, Way::Reads), (1, Way::Writes)] {
+fn build_hcheck(state: i32, has_files: bool) -> Vec<u8> {
+    if !has_files {
+        let mut b = vec![0];
+        checked_handle(&mut b, Some(state));
+        for (number, way) in [(0, Way::Reads), (1, Way::Writes)] {
+            get(&mut b, 1);
+            i64_const(&mut b, number);
+            b.push(0x51); // i64.eq
+            b.extend([0x04, BLOCKTYPE_EMPTY]);
+            checked_way(&mut b, way);
+            b.push(0x0B);
+        }
+        i64_const(&mut b, 0);
+        b.push(0x0B);
+        return b;
+    }
+    let entry_local = 2;
+    let mut b = vec![1, 1, VALTYPE_I32];
+    resolve_open_handle(&mut b, state, None, entry_local, None);
+    for (number, way, offset) in [(0, Way::Reads, 6), (1, Way::Writes, 7)] {
         get(&mut b, 1);
         i64_const(&mut b, number);
-        b.push(0x51); // i64.eq
+        b.push(0x51);
         b.extend([0x04, BLOCKTYPE_EMPTY]);
+        get(&mut b, entry_local);
+        b.extend([0x04, BLOCKTYPE_EMPTY]);
+        get(&mut b, entry_local);
+        b.extend([0x2D, 0, offset]);
+        b.push(0x45);
+        return_if(&mut b, RC_WRONG_WAY);
+        b.push(0x05);
         checked_way(&mut b, way);
+        b.push(0x0B);
         b.push(0x0B);
     }
     i64_const(&mut b, 0);
@@ -553,18 +1219,50 @@ fn build_hcheck(state: i32) -> Vec<u8> {
     b
 }
 
-fn build_handle_encoding(state: i32) -> Vec<u8> {
-    let mut b = vec![0];
-    checked_handle(&mut b, Some(state));
+fn build_handle_encoding(state: i32, has_files: bool) -> Vec<u8> {
+    if !has_files {
+        let mut b = vec![0];
+        checked_handle(&mut b, Some(state));
+        handle_byte(&mut b, state + ENCODING);
+        load_byte(&mut b);
+        b.extend([0xAD, 0x0B]);
+        return b;
+    }
+    let entry_local = 1;
+    let mut b = vec![1, 1, VALTYPE_I32];
+    resolve_open_handle(&mut b, state, None, entry_local, None);
+    get(&mut b, entry_local);
+    b.extend([0x04, BLOCKTYPE_EMPTY]);
+    get(&mut b, entry_local);
+    b.extend([0x2D, 0, 5]);
+    b.extend([0xAD, 0x0F, 0x0B]);
     handle_byte(&mut b, state + ENCODING);
     load_byte(&mut b);
     b.extend([0xAD, 0x0B]);
     b
 }
 
-fn build_handle_set_encoding(state: i32) -> Vec<u8> {
-    let mut b = vec![0];
-    checked_handle(&mut b, Some(state));
+fn build_handle_set_encoding(state: i32, has_files: bool) -> Vec<u8> {
+    if !has_files {
+        let mut b = vec![0];
+        checked_handle(&mut b, Some(state));
+        handle_byte(&mut b, state + ENCODING);
+        get(&mut b, 1);
+        b.extend([0xA7, 0x3A, 0, 0]);
+        i64_const(&mut b, 0);
+        b.push(0x0B);
+        return b;
+    }
+    let entry_local = 2;
+    let mut b = vec![1, 1, VALTYPE_I32];
+    resolve_open_handle(&mut b, state, None, entry_local, None);
+    get(&mut b, entry_local);
+    b.extend([0x04, BLOCKTYPE_EMPTY]);
+    get(&mut b, entry_local);
+    get(&mut b, 1);
+    b.extend([0xA7, 0x3A, 0, 5]);
+    i64_const(&mut b, 0);
+    b.extend([0x0F, 0x0B]);
     handle_byte(&mut b, state + ENCODING);
     get(&mut b, 1);
     b.extend([0xA7, 0x3A, 0, 0]);
@@ -575,11 +1273,26 @@ fn build_handle_set_encoding(state: i32) -> Vec<u8> {
 
 /// Waits for parameter 1 milliseconds, or without a limit when it is negative, until the
 /// standard input has bytes. Then it reads once, to tell the end of the input from bytes.
-fn build_hwait(poll_oneoff: u32, fd_read: u32, state: i32) -> Vec<u8> {
-    let (mut out, l) = start(2);
+fn build_hwait(poll_oneoff: u32, fd_read: u32, state: i32, has_files: bool) -> Vec<u8> {
+    let (mut out, l) = if has_files {
+        let l = Locals {
+            ptr: 2,
+            rest: 3,
+            rc: 4,
+        };
+        let entry_local = 5;
+        let mut out = vec![1, 4, VALTYPE_I32];
+        resolve_open_handle(&mut out, state, None, entry_local, Some(Way::Reads));
+        get(&mut out, entry_local);
+        return_if(&mut out, RC_UNSUPPORTED);
+        (out, l)
+    } else {
+        let (mut out, l) = start(2);
+        checked_handle(&mut out, Some(state));
+        checked_way(&mut out, Way::Reads);
+        (out, l)
+    };
     let b = &mut out;
-    checked_handle(b, Some(state));
-    checked_way(b, Way::Reads);
     load_state(b, state + AHEAD_LEN);
     return_if(b, 1);
     // The first subscription reads handle 0, so only its tag `fd_read` is not zero.

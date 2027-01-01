@@ -50,4 +50,12 @@ package scala.util {
       case Failure(_) => None
     }
   }
+
+  object Try {
+    def apply[A](r: => A): Try[A] =
+      try Success(r)
+      catch {
+        case e: Throwable => Failure(e)
+      }
+  }
 }

@@ -73,7 +73,7 @@ pub(super) fn library(name: &str) -> String {
 pub(super) fn is_chosen_by_argument(name: &str) -> bool {
     conversion(name).is_some()
         || [
-            "string", "float", "double", "float32", "single", "abs", "round",
+            "string", "float", "double", "float32", "single", "abs", "round", "sqrt", "isNull",
         ]
         .contains(&name)
 }
@@ -90,7 +90,7 @@ impl LowerCtx {
     /// `e` with the type that the inference found for the expression at `place`. Where the
     /// type is not known, `e` keeps what the lowering knows about it.
     pub(super) fn typed(&mut self, place: Place, e: TypedExpr) -> TypedExpr {
-        let Some(table) = self.env.inference.tables.get(self.input_index) else {
+        let Some(table) = self.active_table().cloned() else {
             return e;
         };
         let change = table.change(place).map(|c| c.from.clone());
@@ -123,21 +123,21 @@ impl LowerCtx {
     }
 
     pub(super) fn type_at_place(&self, place: Place) -> Option<Ty> {
-        let table = self.env.inference.tables.get(self.input_index)?;
+        let table = self.active_table()?;
         let ty = table.get(place)?;
         is_determined(ty).then(|| ty.clone())
     }
 
     /// The name of the type that the inference found for `node`, whose arguments may be unknown.
     pub(super) fn type_head(&self, node: &CstNode) -> Option<String> {
-        let table = self.env.inference.tables.get(self.input_index)?;
+        let table = self.active_table()?;
         table.get(place_of(node))?.head_con().map(str::to_owned)
     }
 
     /// Whether `node` is of the type `unit`, or `None` when its type is not known. A type
     /// variable is not `unit`.
     pub(super) fn is_unit(&self, node: &CstNode) -> Option<bool> {
-        let table = self.env.inference.tables.get(self.input_index)?;
+        let table = self.active_table()?;
         match table.get(place_of(node))? {
             Ty::Undetermined | Ty::Meta(_) => None,
             ty => Some(*ty == Ty::con(UNIT)),
@@ -497,7 +497,7 @@ impl LowerCtx {
     }
 
     /// Whether `x` and `y` of the type `ty` are equal.
-    fn equal(&mut self, ty: &Ty, x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
+    pub(super) fn equal(&mut self, ty: &Ty, x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
         let shape = self.shape(ty);
         if matches!(shape, Some(Shape::Exact)) {
             return exact::ex(PrimOp::Eq, x, y);

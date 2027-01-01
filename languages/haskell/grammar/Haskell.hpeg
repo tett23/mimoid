@@ -44,13 +44,13 @@ ExportSub <- QVarId / QConId / LParen Operator RParen
 
 # Blocks & Layout -------------------------------------------------------------
 # k: 0 = TopDecl, 1 = GadtCon, 2 = CaseAlt, 3 = DoStmt, 4 = LetDecl, 5 = CasesAlt,
-#    6 = FamilyEquation
+#    6 = FamilyEquation, 7 = LetDecl in a braced do
 Item(k :: Int, c :: Int) :: ()
 Item <- &{ k == 0 } TopDecl(c)
       / &{ k == 1 } GadtCon(c)
       / &{ k == 2 } CaseAlt(c)
       / &{ k == 3 } DoStmt(c)
-      / &{ k == 4 } LetDecl(c)
+      / (&{ k == 4 } / &{ k == 7 }) LetDecl(c)
       / &{ k == 6 } FamilyEquation(c)
       / CasesAlt(c)
 
@@ -68,7 +68,9 @@ Entries <- !EOI !Terminator &{ _col == c } Item(k, c) Rest(k, c)
          / ''
 
 Rest(k :: Int, c :: Int) :: ()
-Rest <- Semi AfterSemi(k, c)
+# An outdented separator after an implicit let belongs to the surrounding braced do.
+Rest <- &{ k == 7 } &{ _col < c } &Semi
+      / Semi AfterSemi(k, c)
       / !EOI !Terminator &{ _col == c } Item(k, c) Rest(k, c)
       / ''
 
@@ -339,10 +341,14 @@ WhereClause(col :: Int) :: ()
 WhereClause <- Kw<'where'> BlockAfter(col, 0)
 
 LetDecl(i :: Int) :: ()
-LetDecl <- SpecPragma
+LetDecl <- ImplicitBind(i)
+         / SpecPragma
          / FixDecl(i)
          / TypeSig(i)
          / FunBind(i)
+
+ImplicitBind(i :: Int) :: ()
+ImplicitBind <- ImplicitName Sym<'='> Cont(i) Expr(i, 0) AtEnd(i)
 
 # Types -----------------------------------------------------------------------
 Context(i :: Int) :: ()
@@ -365,7 +371,10 @@ TypeOp <- !Sym<'*'> Operator
         / '\'' Operator
 
 TypeApp(i :: Int) :: ()
-TypeApp <- TypeAtom (Cont(i) TypeAtom)*
+TypeApp <- ImplicitConstraint(i) / TypeAtom (Cont(i) TypeAtom)*
+
+ImplicitConstraint(i :: Int) :: ()
+ImplicitConstraint <- ImplicitName Sym<'::'> TypeAtom (Cont(i) TypeAtom)*
 
 TyParam <- VarId / LParen VarId Sym<'::'> TypeExpr(0 - 1) RParen
 
@@ -448,7 +457,7 @@ DoExpr(i :: Int) :: ()
 DoExpr <- Kw<'do'> Block(3)
 
 DoStmt(i :: Int) :: ()
-DoStmt <- Kw<'let'> Block(4) !Kw<'in'> AtEnd(i)
+DoStmt <- Kw<'let'> (&{ i < 0 } Block(7) / &{ i >= 0 } Block(4)) !Kw<'in'> AtEnd(i)
         / PatBindStmt(i)
         / Expr(i, 0) AtEnd(i)
 
@@ -509,6 +518,7 @@ SimpleExpr <- ( &{ p == 1 } BangPat
               / LazyPat
               / AsPat(p)
               / Literal
+              / &{ p == 0 } ImplicitName
               / QName
               / Underscore
               / UnboxedExpr(p)
@@ -583,6 +593,8 @@ QVarId <- QIdentTok Sp
 
 QConId <- &(ConRaw ('.' ConRaw)* !('.' [a-z_])) QIdentTok Sp
         / ConId
+
+ImplicitName <- [\u{03}] &[a-z_] VarId
 
 VarId <- IdentTok Sp
 

@@ -76,7 +76,7 @@ prim'doesFileExist :: Prim'Bytes -> IO Int
 prim'pathIsSymbolicLink :: Prim'Bytes -> IO Int
 
 wrongType :: String -> String -> FilePath -> IO a
-wrongType loc description path = throwIO (IOException InappropriateType loc description Nothing (Just path))
+wrongType loc description path = throwIO (IOError Nothing InappropriateType loc description Nothing (Just path))
 
 -- Questions about a path -----------------------------------------------------------------
 
@@ -328,7 +328,7 @@ pathDirectories loc = do
   value <- lookupEnv "PATH"
   case value of
     Just dirs -> return (splitSearchPath dirs)
-    Nothing -> throwIO (IOException DoesNotExistError loc "env var \"PATH\" not found" Nothing Nothing)
+    Nothing -> throwIO (IOError Nothing DoesNotExistError loc "env var \"PATH\" not found" Nothing Nothing)
 
 isExecutable :: FilePath -> IO Bool
 isExecutable file = executable <$> getPermissions file

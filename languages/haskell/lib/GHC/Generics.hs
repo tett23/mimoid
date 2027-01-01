@@ -1,5 +1,4 @@
--- GHC.Generics (ADR 0221), from ghc-internal 9.1003.0. It has no `Generic1` and no types for
--- unboxed values.
+-- GHC.Generics (ADR 0221), from ghc-internal 9.1003.0. Unboxed value types are unavailable.
 module GHC.Generics
   ( V1
   , U1 (..)
@@ -30,6 +29,7 @@ module GHC.Generics
   , DecidedStrictness (..)
   , Meta (..)
   , Generic (..)
+  , Generic1 (..)
   , Generically (..)
   ) where
 
@@ -437,6 +437,11 @@ class Generic a where
   type Rep a :: Type -> Type
   from :: a -> Rep a x
   to :: Rep a x -> a
+
+class Generic1 (f :: Type -> Type) where
+  type Rep1 f :: Type -> Type
+  from1 :: f a -> Rep1 f a
+  to1 :: Rep1 f a -> f a
 
 newtype Generically a = Generically a
 

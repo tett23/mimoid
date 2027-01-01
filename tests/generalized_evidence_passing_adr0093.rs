@@ -56,6 +56,7 @@ fn perform(op: &str, args: Vec<FrontendExpr>) -> FrontendExpr {
     FrontendExpr::Perform {
         eff: None,
         op: op.to_owned(),
+        effect_key: None,
         args,
     }
 }
@@ -173,12 +174,14 @@ fn adr0093_i1_intra_tail_resumptive_inlined_without_evidence_vec() {
                 handlers: vec![
                     FrontendHandler {
                         op: "Ask".to_owned(),
+                        effect_match: None,
                         params: Vec::new(),
                         kind: HandlerKind::TailResumptive,
                         body: FrontendExpr::Resume(Box::new(int(12))),
                     },
                     FrontendHandler {
                         op: "Scale".to_owned(),
+                        effect_match: None,
                         params: vec!["v".to_owned()],
                         kind: HandlerKind::TailResumptive,
                         body: FrontendExpr::Resume(Box::new(prim(
@@ -248,12 +251,14 @@ fn adr0093_i2_multi_op_cross_fn_uses_single_ev_vec_and_load_field() {
                 handlers: vec![
                     FrontendHandler {
                         op: "OpA".to_owned(),
+                        effect_match: None,
                         params: Vec::new(),
                         kind: HandlerKind::TailResumptive,
                         body: FrontendExpr::Resume(Box::new(int(10))),
                     },
                     FrontendHandler {
                         op: "OpB".to_owned(),
+                        effect_match: None,
                         params: vec!["v".to_owned()],
                         kind: HandlerKind::TailResumptive,
                         body: FrontendExpr::Resume(Box::new(prim(
@@ -263,6 +268,7 @@ fn adr0093_i2_multi_op_cross_fn_uses_single_ev_vec_and_load_field() {
                     },
                     FrontendHandler {
                         op: "OpC".to_owned(),
+                        effect_match: None,
                         params: vec!["v".to_owned()],
                         kind: HandlerKind::TailResumptive,
                         body: FrontendExpr::Resume(Box::new(prim(
@@ -272,6 +278,7 @@ fn adr0093_i2_multi_op_cross_fn_uses_single_ev_vec_and_load_field() {
                     },
                     FrontendHandler {
                         op: "OpD".to_owned(),
+                        effect_match: None,
                         params: Vec::new(),
                         kind: HandlerKind::TailResumptive,
                         body: FrontendExpr::Resume(Box::new(int(4))),
@@ -303,6 +310,7 @@ fn adr0093_i2_multi_op_cross_fn_uses_single_ev_vec_and_load_field() {
                         CoreExpr::Perform {
                             eff: None,
                             op: syms.intern("OpA"),
+                            effect_key: None,
                             args: Vec::new(),
                         },
                         CoreExpr::Prim {
@@ -311,6 +319,7 @@ fn adr0093_i2_multi_op_cross_fn_uses_single_ev_vec_and_load_field() {
                                 CoreExpr::Perform {
                                     eff: None,
                                     op: syms.intern("OpB"),
+                                    effect_key: None,
                                     args: vec![CoreExpr::Var(syms.intern("x"))],
                                 },
                                 CoreExpr::Prim {
@@ -319,11 +328,13 @@ fn adr0093_i2_multi_op_cross_fn_uses_single_ev_vec_and_load_field() {
                                         CoreExpr::Perform {
                                             eff: None,
                                             op: syms.intern("OpC"),
+                                            effect_key: None,
                                             args: vec![CoreExpr::Var(syms.intern("x"))],
                                         },
                                         CoreExpr::Perform {
                                             eff: None,
                                             op: syms.intern("OpD"),
+                                            effect_key: None,
                                             args: Vec::new(),
                                         },
                                     ],
@@ -356,6 +367,7 @@ fn adr0093_i2_multi_op_cross_fn_uses_single_ev_vec_and_load_field() {
                         CoreExpr::Perform {
                             eff: None,
                             op: syms.intern("OpB"),
+                            effect_key: None,
                             args: vec![CoreExpr::Var(syms.intern("y"))],
                         },
                     ],
@@ -382,12 +394,14 @@ fn adr0093_i2_multi_op_cross_fn_uses_single_ev_vec_and_load_field() {
                     handlers: vec![
                         mimoid::mcore::CoreHandler {
                             op: syms.intern("OpA"),
+                            effect_match: None,
                             params: Vec::new(),
                             kind: HandlerKind::TailResumptive,
                             body: CoreExpr::Resume(Box::new(CoreExpr::IntLit(10))),
                         },
                         mimoid::mcore::CoreHandler {
                             op: syms.intern("OpB"),
+                            effect_match: None,
                             params: vec![syms.intern("v")],
                             kind: HandlerKind::TailResumptive,
                             body: CoreExpr::Resume(Box::new(CoreExpr::Prim {
@@ -397,6 +411,7 @@ fn adr0093_i2_multi_op_cross_fn_uses_single_ev_vec_and_load_field() {
                         },
                         mimoid::mcore::CoreHandler {
                             op: syms.intern("OpC"),
+                            effect_match: None,
                             params: vec![syms.intern("v")],
                             kind: HandlerKind::TailResumptive,
                             body: CoreExpr::Resume(Box::new(CoreExpr::Prim {
@@ -406,6 +421,7 @@ fn adr0093_i2_multi_op_cross_fn_uses_single_ev_vec_and_load_field() {
                         },
                         mimoid::mcore::CoreHandler {
                             op: syms.intern("OpD"),
+                            effect_match: None,
                             params: Vec::new(),
                             kind: HandlerKind::TailResumptive,
                             body: CoreExpr::Resume(Box::new(CoreExpr::IntLit(4))),
@@ -484,12 +500,14 @@ fn adr0093_i3_mixed_general_cont_abortive_and_tr_recursive_handlers() {
                     handlers: vec![
                         FrontendHandler {
                             op: "Abort".to_owned(),
+                            effect_match: None,
                             params: vec!["code".to_owned()],
                             kind: HandlerKind::GeneralCont,
                             body: var("code"),
                         },
                         FrontendHandler {
                             op: "Step".to_owned(),
+                            effect_match: None,
                             params: vec!["k_in".to_owned()],
                             kind: HandlerKind::GeneralCont,
                             body: FrontendExpr::Resume(Box::new(prim(
@@ -502,6 +520,7 @@ fn adr0093_i3_mixed_general_cont_abortive_and_tr_recursive_handlers() {
                 }),
                 handlers: vec![FrontendHandler {
                     op: "Boost".to_owned(),
+                    effect_match: None,
                     params: vec!["v".to_owned()],
                     kind: HandlerKind::TailResumptive,
                     body: FrontendExpr::Resume(Box::new(prim(PrimOp::Mul, vec![var("v"), int(2)]))),
@@ -531,6 +550,7 @@ fn adr0093_i3_mixed_general_cont_abortive_and_tr_recursive_handlers() {
             body: Box::new(perform("Flip", vec![])),
             handlers: vec![FrontendHandler {
                 op: "Flip".to_owned(),
+                effect_match: None,
                 params: Vec::new(),
                 kind: HandlerKind::GeneralCont,
                 body: prim(
@@ -601,6 +621,7 @@ fn adr0093_i4_pure_fn_unchanged_and_erased_unique_params_shifted() {
                         )),
                         handlers: vec![FrontendHandler {
                             op: "GetBias".to_owned(),
+                            effect_match: None,
                             params: Vec::new(),
                             kind: HandlerKind::TailResumptive,
                             body: FrontendExpr::Resume(Box::new(int(20))),
@@ -664,6 +685,7 @@ fn adr0093_i4_pure_fn_unchanged_and_erased_unique_params_shifted() {
                                 CoreExpr::Perform {
                                     eff: None,
                                     op: syms.intern("GetBias"),
+                                    effect_key: None,
                                     args: Vec::new(),
                                 },
                             ],
@@ -695,6 +717,7 @@ fn adr0093_i4_pure_fn_unchanged_and_erased_unique_params_shifted() {
                     }),
                     handlers: vec![mimoid::mcore::CoreHandler {
                         op: syms.intern("GetBias"),
+                        effect_match: None,
                         params: Vec::new(),
                         kind: HandlerKind::TailResumptive,
                         body: CoreExpr::Resume(Box::new(CoreExpr::IntLit(20))),

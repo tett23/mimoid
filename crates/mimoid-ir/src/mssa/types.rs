@@ -1188,9 +1188,10 @@ pub(super) fn infer_vreg_types_impl(
                 | ValType::TaggedImm63
                 | ValType::Simd128
                 | ValType::Simd256 => stats.scalar_vregs += 1,
-                ValType::HeapPtr | ValType::HostOpaque | ValType::Bytes => {
-                    stats.heap_ptr_vregs += 1
-                }
+                ValType::HeapPtr
+                | ValType::HostOpaque
+                | ValType::Bytes
+                | ValType::EffectWitness => stats.heap_ptr_vregs += 1,
                 ValType::SmallInt => stats.small_int_vregs += 1,
                 ValType::Unknown => stats.unknown_vregs += 1,
             }
@@ -1890,7 +1891,8 @@ pub(super) fn infer_func_vreg_types(
                     | SsaInst::StoreField { .. }
                     | SsaInst::MakeImmortal { .. }
                     | SsaInst::MakeCyclic { .. }
-                    | SsaInst::ExcThrow { .. } => {}
+                    | SsaInst::ExcThrow { .. }
+                    | SsaInst::Safepoint => {}
                     SsaInst::ThunkYield { dst, .. } => {
                         changed |= update_vreg_type(&mut types, *dst, Some(ValType::Unknown));
                     }

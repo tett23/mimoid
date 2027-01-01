@@ -333,6 +333,26 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         include_str!("../lib/Control/Concurrent/MVar.hs"),
     ),
     (
+        "Control.Concurrent.STM",
+        include_str!("../lib/Control/Concurrent/STM.hs"),
+    ),
+    (
+        "Control.Concurrent.STM.TChan",
+        include_str!("../lib/Control/Concurrent/STM/TChan.hs"),
+    ),
+    (
+        "Control.Concurrent.STM.TMVar",
+        include_str!("../lib/Control/Concurrent/STM/TMVar.hs"),
+    ),
+    (
+        "Control.Concurrent.STM.TQueue",
+        include_str!("../lib/Control/Concurrent/STM/TQueue.hs"),
+    ),
+    (
+        "Control.Concurrent.STM.TVar",
+        include_str!("../lib/Control/Concurrent/STM/TVar.hs"),
+    ),
+    (
         "Control.Exception",
         include_str!("../lib/Control/Exception.hs"),
     ),
@@ -356,6 +376,102 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     (
         "Control.Monad.ST.Unsafe",
         include_str!("../lib/Control/Monad/ST/Unsafe.hs"),
+    ),
+    (
+        "Control.Monad.Accum",
+        include_str!("../lib/Control/Monad/Accum.hs"),
+    ),
+    (
+        "Control.Monad.Cont",
+        include_str!("../lib/Control/Monad/Cont.hs"),
+    ),
+    (
+        "Control.Monad.Cont.Class",
+        include_str!("../lib/Control/Monad/Cont/Class.hs"),
+    ),
+    (
+        "Control.Monad.Error.Class",
+        include_str!("../lib/Control/Monad/Error/Class.hs"),
+    ),
+    (
+        "Control.Monad.Except",
+        include_str!("../lib/Control/Monad/Except.hs"),
+    ),
+    (
+        "Control.Monad.Identity",
+        include_str!("../lib/Control/Monad/Identity.hs"),
+    ),
+    (
+        "Control.Monad.RWS",
+        include_str!("../lib/Control/Monad/RWS.hs"),
+    ),
+    (
+        "Control.Monad.RWS.CPS",
+        include_str!("../lib/Control/Monad/RWS/CPS.hs"),
+    ),
+    (
+        "Control.Monad.RWS.Class",
+        include_str!("../lib/Control/Monad/RWS/Class.hs"),
+    ),
+    (
+        "Control.Monad.RWS.Lazy",
+        include_str!("../lib/Control/Monad/RWS/Lazy.hs"),
+    ),
+    (
+        "Control.Monad.RWS.Strict",
+        include_str!("../lib/Control/Monad/RWS/Strict.hs"),
+    ),
+    (
+        "Control.Monad.Reader",
+        include_str!("../lib/Control/Monad/Reader.hs"),
+    ),
+    (
+        "Control.Monad.Reader.Class",
+        include_str!("../lib/Control/Monad/Reader/Class.hs"),
+    ),
+    (
+        "Control.Monad.Select",
+        include_str!("../lib/Control/Monad/Select.hs"),
+    ),
+    (
+        "Control.Monad.State",
+        include_str!("../lib/Control/Monad/State.hs"),
+    ),
+    (
+        "Control.Monad.State.Class",
+        include_str!("../lib/Control/Monad/State/Class.hs"),
+    ),
+    (
+        "Control.Monad.State.Lazy",
+        include_str!("../lib/Control/Monad/State/Lazy.hs"),
+    ),
+    (
+        "Control.Monad.Trans",
+        include_str!("../lib/Control/Monad/Trans.hs"),
+    ),
+    (
+        "Control.Monad.Writer",
+        include_str!("../lib/Control/Monad/Writer.hs"),
+    ),
+    (
+        "Control.Monad.Writer.CPS",
+        include_str!("../lib/Control/Monad/Writer/CPS.hs"),
+    ),
+    (
+        "Control.Monad.Writer.Class",
+        include_str!("../lib/Control/Monad/Writer/Class.hs"),
+    ),
+    (
+        "Control.Monad.Writer.Lazy",
+        include_str!("../lib/Control/Monad/Writer/Lazy.hs"),
+    ),
+    (
+        "Control.Monad.Writer.Strict",
+        include_str!("../lib/Control/Monad/Writer/Strict.hs"),
+    ),
+    (
+        "Control.Monad.STM",
+        include_str!("../lib/Control/Monad/STM.hs"),
     ),
     (
         "Control.Monad.State.Strict",
@@ -935,6 +1051,7 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         include_str!("../lib/Data/ByteString/CString.hs"),
     ),
     ("Foreign", include_str!("../lib/Foreign.hs")),
+    ("Foreign.C", include_str!("../lib/Foreign/C.hs")),
     (
         "Foreign.C.ConstPtr",
         include_str!("../lib/Foreign/C/ConstPtr.hs"),
@@ -1023,6 +1140,10 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         include_str!("../lib/GHC/Internal/Conc.hs"),
     ),
     (
+        "GHC.Internal.STM",
+        include_str!("../lib/GHC/Internal/STM.hs"),
+    ),
+    (
         "GHC.Internal.Posix",
         include_str!("../lib/GHC/Internal/Posix.hs"),
     ),
@@ -1031,6 +1152,378 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         include_str!("../lib/GHC/Internal/Path.hs"),
     ),
     ("GHC.Internal.IO", include_str!("../lib/GHC/Internal/IO.hs")),
+    (
+        "GHC.Internal.Mtl.Accum.Cont",
+        include_str!("../lib/GHC/Internal/Mtl/Accum/Cont.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Accum.Except",
+        include_str!("../lib/GHC/Internal/Mtl/Accum/Except.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Accum.Identity",
+        include_str!("../lib/GHC/Internal/Mtl/Accum/Identity.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Accum.Maybe",
+        include_str!("../lib/GHC/Internal/Mtl/Accum/Maybe.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Accum.RWS.CPS",
+        include_str!("../lib/GHC/Internal/Mtl/Accum/RWS/CPS.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Accum.RWS.Lazy",
+        include_str!("../lib/GHC/Internal/Mtl/Accum/RWS/Lazy.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Accum.RWS.Strict",
+        include_str!("../lib/GHC/Internal/Mtl/Accum/RWS/Strict.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Accum.Reader",
+        include_str!("../lib/GHC/Internal/Mtl/Accum/Reader.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Accum.Select",
+        include_str!("../lib/GHC/Internal/Mtl/Accum/Select.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Accum.State.Lazy",
+        include_str!("../lib/GHC/Internal/Mtl/Accum/State/Lazy.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Accum.State.Strict",
+        include_str!("../lib/GHC/Internal/Mtl/Accum/State/Strict.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Accum.Writer.CPS",
+        include_str!("../lib/GHC/Internal/Mtl/Accum/Writer/CPS.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Accum.Writer.Lazy",
+        include_str!("../lib/GHC/Internal/Mtl/Accum/Writer/Lazy.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Accum.Writer.Strict",
+        include_str!("../lib/GHC/Internal/Mtl/Accum/Writer/Strict.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Cont.Accum",
+        include_str!("../lib/GHC/Internal/Mtl/Cont/Accum.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Cont.Except",
+        include_str!("../lib/GHC/Internal/Mtl/Cont/Except.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Cont.Identity",
+        include_str!("../lib/GHC/Internal/Mtl/Cont/Identity.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Cont.Maybe",
+        include_str!("../lib/GHC/Internal/Mtl/Cont/Maybe.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Cont.RWS.CPS",
+        include_str!("../lib/GHC/Internal/Mtl/Cont/RWS/CPS.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Cont.RWS.Lazy",
+        include_str!("../lib/GHC/Internal/Mtl/Cont/RWS/Lazy.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Cont.RWS.Strict",
+        include_str!("../lib/GHC/Internal/Mtl/Cont/RWS/Strict.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Cont.Reader",
+        include_str!("../lib/GHC/Internal/Mtl/Cont/Reader.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Cont.State.Lazy",
+        include_str!("../lib/GHC/Internal/Mtl/Cont/State/Lazy.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Cont.State.Strict",
+        include_str!("../lib/GHC/Internal/Mtl/Cont/State/Strict.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Cont.Writer.CPS",
+        include_str!("../lib/GHC/Internal/Mtl/Cont/Writer/CPS.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Cont.Writer.Lazy",
+        include_str!("../lib/GHC/Internal/Mtl/Cont/Writer/Lazy.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Cont.Writer.Strict",
+        include_str!("../lib/GHC/Internal/Mtl/Cont/Writer/Strict.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Error.Accum",
+        include_str!("../lib/GHC/Internal/Mtl/Error/Accum.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Error.Identity",
+        include_str!("../lib/GHC/Internal/Mtl/Error/Identity.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Error.Maybe",
+        include_str!("../lib/GHC/Internal/Mtl/Error/Maybe.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Error.RWS.CPS",
+        include_str!("../lib/GHC/Internal/Mtl/Error/RWS/CPS.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Error.RWS.Lazy",
+        include_str!("../lib/GHC/Internal/Mtl/Error/RWS/Lazy.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Error.RWS.Strict",
+        include_str!("../lib/GHC/Internal/Mtl/Error/RWS/Strict.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Error.Reader",
+        include_str!("../lib/GHC/Internal/Mtl/Error/Reader.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Error.State.Lazy",
+        include_str!("../lib/GHC/Internal/Mtl/Error/State/Lazy.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Error.State.Strict",
+        include_str!("../lib/GHC/Internal/Mtl/Error/State/Strict.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Error.Writer.CPS",
+        include_str!("../lib/GHC/Internal/Mtl/Error/Writer/CPS.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Error.Writer.Lazy",
+        include_str!("../lib/GHC/Internal/Mtl/Error/Writer/Lazy.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Error.Writer.Strict",
+        include_str!("../lib/GHC/Internal/Mtl/Error/Writer/Strict.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.RWS.Except",
+        include_str!("../lib/GHC/Internal/Mtl/RWS/Except.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.RWS.Identity",
+        include_str!("../lib/GHC/Internal/Mtl/RWS/Identity.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.RWS.Maybe",
+        include_str!("../lib/GHC/Internal/Mtl/RWS/Maybe.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Reader.Accum",
+        include_str!("../lib/GHC/Internal/Mtl/Reader/Accum.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Reader.Cont",
+        include_str!("../lib/GHC/Internal/Mtl/Reader/Cont.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Reader.Except",
+        include_str!("../lib/GHC/Internal/Mtl/Reader/Except.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Reader.Identity",
+        include_str!("../lib/GHC/Internal/Mtl/Reader/Identity.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Reader.Maybe",
+        include_str!("../lib/GHC/Internal/Mtl/Reader/Maybe.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Reader.RWS.CPS",
+        include_str!("../lib/GHC/Internal/Mtl/Reader/RWS/CPS.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Reader.RWS.Lazy",
+        include_str!("../lib/GHC/Internal/Mtl/Reader/RWS/Lazy.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Reader.RWS.Strict",
+        include_str!("../lib/GHC/Internal/Mtl/Reader/RWS/Strict.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Reader.Select",
+        include_str!("../lib/GHC/Internal/Mtl/Reader/Select.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Reader.State.Lazy",
+        include_str!("../lib/GHC/Internal/Mtl/Reader/State/Lazy.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Reader.State.Strict",
+        include_str!("../lib/GHC/Internal/Mtl/Reader/State/Strict.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Reader.Writer.CPS",
+        include_str!("../lib/GHC/Internal/Mtl/Reader/Writer/CPS.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Reader.Writer.Lazy",
+        include_str!("../lib/GHC/Internal/Mtl/Reader/Writer/Lazy.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Reader.Writer.Strict",
+        include_str!("../lib/GHC/Internal/Mtl/Reader/Writer/Strict.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Select.Accum",
+        include_str!("../lib/GHC/Internal/Mtl/Select/Accum.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Select.Cont",
+        include_str!("../lib/GHC/Internal/Mtl/Select/Cont.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Select.Except",
+        include_str!("../lib/GHC/Internal/Mtl/Select/Except.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Select.Identity",
+        include_str!("../lib/GHC/Internal/Mtl/Select/Identity.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Select.Maybe",
+        include_str!("../lib/GHC/Internal/Mtl/Select/Maybe.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Select.RWS.CPS",
+        include_str!("../lib/GHC/Internal/Mtl/Select/RWS/CPS.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Select.RWS.Lazy",
+        include_str!("../lib/GHC/Internal/Mtl/Select/RWS/Lazy.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Select.RWS.Strict",
+        include_str!("../lib/GHC/Internal/Mtl/Select/RWS/Strict.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Select.Reader",
+        include_str!("../lib/GHC/Internal/Mtl/Select/Reader.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Select.State.Lazy",
+        include_str!("../lib/GHC/Internal/Mtl/Select/State/Lazy.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Select.State.Strict",
+        include_str!("../lib/GHC/Internal/Mtl/Select/State/Strict.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Select.Writer.CPS",
+        include_str!("../lib/GHC/Internal/Mtl/Select/Writer/CPS.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Select.Writer.Lazy",
+        include_str!("../lib/GHC/Internal/Mtl/Select/Writer/Lazy.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Select.Writer.Strict",
+        include_str!("../lib/GHC/Internal/Mtl/Select/Writer/Strict.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.State.Accum",
+        include_str!("../lib/GHC/Internal/Mtl/State/Accum.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.State.Cont",
+        include_str!("../lib/GHC/Internal/Mtl/State/Cont.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.State.Except",
+        include_str!("../lib/GHC/Internal/Mtl/State/Except.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.State.Identity",
+        include_str!("../lib/GHC/Internal/Mtl/State/Identity.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.State.Maybe",
+        include_str!("../lib/GHC/Internal/Mtl/State/Maybe.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.State.RWS.CPS",
+        include_str!("../lib/GHC/Internal/Mtl/State/RWS/CPS.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.State.RWS.Lazy",
+        include_str!("../lib/GHC/Internal/Mtl/State/RWS/Lazy.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.State.RWS.Strict",
+        include_str!("../lib/GHC/Internal/Mtl/State/RWS/Strict.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.State.Reader",
+        include_str!("../lib/GHC/Internal/Mtl/State/Reader.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.State.Select",
+        include_str!("../lib/GHC/Internal/Mtl/State/Select.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.State.Writer.CPS",
+        include_str!("../lib/GHC/Internal/Mtl/State/Writer/CPS.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.State.Writer.Lazy",
+        include_str!("../lib/GHC/Internal/Mtl/State/Writer/Lazy.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.State.Writer.Strict",
+        include_str!("../lib/GHC/Internal/Mtl/State/Writer/Strict.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Writer.Accum",
+        include_str!("../lib/GHC/Internal/Mtl/Writer/Accum.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Writer.Except",
+        include_str!("../lib/GHC/Internal/Mtl/Writer/Except.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Writer.Identity",
+        include_str!("../lib/GHC/Internal/Mtl/Writer/Identity.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Writer.Maybe",
+        include_str!("../lib/GHC/Internal/Mtl/Writer/Maybe.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Writer.RWS.CPS",
+        include_str!("../lib/GHC/Internal/Mtl/Writer/RWS/CPS.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Writer.RWS.Lazy",
+        include_str!("../lib/GHC/Internal/Mtl/Writer/RWS/Lazy.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Writer.RWS.Strict",
+        include_str!("../lib/GHC/Internal/Mtl/Writer/RWS/Strict.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Writer.Reader",
+        include_str!("../lib/GHC/Internal/Mtl/Writer/Reader.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Writer.State.Lazy",
+        include_str!("../lib/GHC/Internal/Mtl/Writer/State/Lazy.hs"),
+    ),
+    (
+        "GHC.Internal.Mtl.Writer.State.Strict",
+        include_str!("../lib/GHC/Internal/Mtl/Writer/State/Strict.hs"),
+    ),
     (
         "GHC.Internal.Read",
         include_str!("../lib/GHC/Internal/Read.hs"),
@@ -1109,6 +1602,10 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ),
     ("GHC.Read", include_str!("../lib/GHC/Read.hs")),
     (
+        "GHC.Internal.CInt",
+        include_str!("../lib/GHC/Internal/CInt.hs"),
+    ),
+    (
         "GHC.Internal.IOError",
         include_str!("../lib/GHC/Internal/IOError.hs"),
     ),
@@ -1118,6 +1615,10 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ),
     ("GHC.Num.Integer", include_str!("../lib/GHC/Num/Integer.hs")),
     ("GHC.IO.Encoding", include_str!("../lib/GHC/IO/Encoding.hs")),
+    (
+        "GHC.IO.Exception",
+        include_str!("../lib/GHC/IO/Exception.hs"),
+    ),
     ("GHC.Ix", include_str!("../lib/GHC/Ix.hs")),
     ("GHC.Prim", include_str!("../lib/GHC/Prim.hs")),
     ("GHC.ST", include_str!("../lib/GHC/ST.hs")),
@@ -1169,6 +1670,7 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         include_str!("../lib/System/IO/Unsafe.hs"),
     ),
     ("System.Process", include_str!("../lib/System/Process.hs")),
+    ("System.Timeout", include_str!("../lib/System/Timeout.hs")),
     ("Text.Printf", include_str!("../lib/Text/Printf.hs")),
     (
         "Text.ParserCombinators.ReadP",
@@ -1804,6 +2306,355 @@ fn may_read(source: &str) -> bool {
 const INSTANCE_TABLES: &[(&str, &[(&str, &str)])] = &[
     ("Control.DeepSeq.Internal", DEEPSEQ_INSTANCES),
     (READ_MODULE, READ_INSTANCES),
+    (
+        "Control.Monad.State.Class",
+        &[
+            (
+                "Control.Monad.Trans.RWS.CPS",
+                "GHC.Internal.Mtl.State.RWS.CPS",
+            ),
+            (
+                "Control.Monad.Trans.RWS.Lazy",
+                "GHC.Internal.Mtl.State.RWS.Lazy",
+            ),
+            (
+                "Control.Monad.Trans.RWS.Strict",
+                "GHC.Internal.Mtl.State.RWS.Strict",
+            ),
+            ("Control.Monad.Trans.Cont", "GHC.Internal.Mtl.State.Cont"),
+            (
+                "Control.Monad.Trans.Except",
+                "GHC.Internal.Mtl.State.Except",
+            ),
+            (
+                "Control.Monad.Trans.Identity",
+                "GHC.Internal.Mtl.State.Identity",
+            ),
+            ("Control.Monad.Trans.Maybe", "GHC.Internal.Mtl.State.Maybe"),
+            (
+                "Control.Monad.Trans.Reader",
+                "GHC.Internal.Mtl.State.Reader",
+            ),
+            (
+                "Control.Monad.Trans.Writer.CPS",
+                "GHC.Internal.Mtl.State.Writer.CPS",
+            ),
+            (
+                "Control.Monad.Trans.Writer.Lazy",
+                "GHC.Internal.Mtl.State.Writer.Lazy",
+            ),
+            (
+                "Control.Monad.Trans.Writer.Strict",
+                "GHC.Internal.Mtl.State.Writer.Strict",
+            ),
+            ("Control.Monad.Trans.Accum", "GHC.Internal.Mtl.State.Accum"),
+            (
+                "Control.Monad.Trans.Select",
+                "GHC.Internal.Mtl.State.Select",
+            ),
+        ],
+    ),
+    (
+        "Control.Monad.Reader.Class",
+        &[
+            (
+                "Control.Monad.Trans.RWS.CPS",
+                "GHC.Internal.Mtl.Reader.RWS.CPS",
+            ),
+            (
+                "Control.Monad.Trans.RWS.Lazy",
+                "GHC.Internal.Mtl.Reader.RWS.Lazy",
+            ),
+            (
+                "Control.Monad.Trans.RWS.Strict",
+                "GHC.Internal.Mtl.Reader.RWS.Strict",
+            ),
+            ("Control.Monad.Trans.Cont", "GHC.Internal.Mtl.Reader.Cont"),
+            (
+                "Control.Monad.Trans.Except",
+                "GHC.Internal.Mtl.Reader.Except",
+            ),
+            (
+                "Control.Monad.Trans.Identity",
+                "GHC.Internal.Mtl.Reader.Identity",
+            ),
+            ("Control.Monad.Trans.Maybe", "GHC.Internal.Mtl.Reader.Maybe"),
+            (
+                "Control.Monad.Trans.State.Lazy",
+                "GHC.Internal.Mtl.Reader.State.Lazy",
+            ),
+            (
+                "Control.Monad.Trans.State.Strict",
+                "GHC.Internal.Mtl.Reader.State.Strict",
+            ),
+            (
+                "Control.Monad.Trans.Writer.CPS",
+                "GHC.Internal.Mtl.Reader.Writer.CPS",
+            ),
+            (
+                "Control.Monad.Trans.Writer.Lazy",
+                "GHC.Internal.Mtl.Reader.Writer.Lazy",
+            ),
+            (
+                "Control.Monad.Trans.Writer.Strict",
+                "GHC.Internal.Mtl.Reader.Writer.Strict",
+            ),
+            ("Control.Monad.Trans.Accum", "GHC.Internal.Mtl.Reader.Accum"),
+            (
+                "Control.Monad.Trans.Select",
+                "GHC.Internal.Mtl.Reader.Select",
+            ),
+        ],
+    ),
+    (
+        "Control.Monad.Writer.Class",
+        &[
+            (
+                "Control.Monad.Trans.RWS.CPS",
+                "GHC.Internal.Mtl.Writer.RWS.CPS",
+            ),
+            (
+                "Control.Monad.Trans.RWS.Lazy",
+                "GHC.Internal.Mtl.Writer.RWS.Lazy",
+            ),
+            (
+                "Control.Monad.Trans.RWS.Strict",
+                "GHC.Internal.Mtl.Writer.RWS.Strict",
+            ),
+            (
+                "Control.Monad.Trans.Except",
+                "GHC.Internal.Mtl.Writer.Except",
+            ),
+            (
+                "Control.Monad.Trans.Identity",
+                "GHC.Internal.Mtl.Writer.Identity",
+            ),
+            ("Control.Monad.Trans.Maybe", "GHC.Internal.Mtl.Writer.Maybe"),
+            (
+                "Control.Monad.Trans.Reader",
+                "GHC.Internal.Mtl.Writer.Reader",
+            ),
+            (
+                "Control.Monad.Trans.State.Lazy",
+                "GHC.Internal.Mtl.Writer.State.Lazy",
+            ),
+            (
+                "Control.Monad.Trans.State.Strict",
+                "GHC.Internal.Mtl.Writer.State.Strict",
+            ),
+            ("Control.Monad.Trans.Accum", "GHC.Internal.Mtl.Writer.Accum"),
+        ],
+    ),
+    (
+        "Control.Monad.Error.Class",
+        &[
+            (
+                "Control.Monad.Trans.Identity",
+                "GHC.Internal.Mtl.Error.Identity",
+            ),
+            ("Control.Monad.Trans.Maybe", "GHC.Internal.Mtl.Error.Maybe"),
+            (
+                "Control.Monad.Trans.Reader",
+                "GHC.Internal.Mtl.Error.Reader",
+            ),
+            (
+                "Control.Monad.Trans.RWS.Lazy",
+                "GHC.Internal.Mtl.Error.RWS.Lazy",
+            ),
+            (
+                "Control.Monad.Trans.RWS.Strict",
+                "GHC.Internal.Mtl.Error.RWS.Strict",
+            ),
+            (
+                "Control.Monad.Trans.State.Lazy",
+                "GHC.Internal.Mtl.Error.State.Lazy",
+            ),
+            (
+                "Control.Monad.Trans.State.Strict",
+                "GHC.Internal.Mtl.Error.State.Strict",
+            ),
+            (
+                "Control.Monad.Trans.Writer.Lazy",
+                "GHC.Internal.Mtl.Error.Writer.Lazy",
+            ),
+            (
+                "Control.Monad.Trans.Writer.Strict",
+                "GHC.Internal.Mtl.Error.Writer.Strict",
+            ),
+            (
+                "Control.Monad.Trans.RWS.CPS",
+                "GHC.Internal.Mtl.Error.RWS.CPS",
+            ),
+            (
+                "Control.Monad.Trans.Writer.CPS",
+                "GHC.Internal.Mtl.Error.Writer.CPS",
+            ),
+            ("Control.Monad.Trans.Accum", "GHC.Internal.Mtl.Error.Accum"),
+        ],
+    ),
+    (
+        "Control.Monad.Cont.Class",
+        &[
+            ("Control.Monad.Trans.Except", "GHC.Internal.Mtl.Cont.Except"),
+            (
+                "Control.Monad.Trans.Identity",
+                "GHC.Internal.Mtl.Cont.Identity",
+            ),
+            ("Control.Monad.Trans.Maybe", "GHC.Internal.Mtl.Cont.Maybe"),
+            ("Control.Monad.Trans.Reader", "GHC.Internal.Mtl.Cont.Reader"),
+            (
+                "Control.Monad.Trans.RWS.Lazy",
+                "GHC.Internal.Mtl.Cont.RWS.Lazy",
+            ),
+            (
+                "Control.Monad.Trans.RWS.Strict",
+                "GHC.Internal.Mtl.Cont.RWS.Strict",
+            ),
+            (
+                "Control.Monad.Trans.State.Lazy",
+                "GHC.Internal.Mtl.Cont.State.Lazy",
+            ),
+            (
+                "Control.Monad.Trans.State.Strict",
+                "GHC.Internal.Mtl.Cont.State.Strict",
+            ),
+            (
+                "Control.Monad.Trans.Writer.Lazy",
+                "GHC.Internal.Mtl.Cont.Writer.Lazy",
+            ),
+            (
+                "Control.Monad.Trans.Writer.Strict",
+                "GHC.Internal.Mtl.Cont.Writer.Strict",
+            ),
+            (
+                "Control.Monad.Trans.RWS.CPS",
+                "GHC.Internal.Mtl.Cont.RWS.CPS",
+            ),
+            (
+                "Control.Monad.Trans.Writer.CPS",
+                "GHC.Internal.Mtl.Cont.Writer.CPS",
+            ),
+            ("Control.Monad.Trans.Accum", "GHC.Internal.Mtl.Cont.Accum"),
+        ],
+    ),
+    (
+        "Control.Monad.RWS.Class",
+        &[
+            ("Control.Monad.Trans.Except", "GHC.Internal.Mtl.RWS.Except"),
+            (
+                "Control.Monad.Trans.Identity",
+                "GHC.Internal.Mtl.RWS.Identity",
+            ),
+            ("Control.Monad.Trans.Maybe", "GHC.Internal.Mtl.RWS.Maybe"),
+        ],
+    ),
+    (
+        "Control.Monad.Accum",
+        &[
+            ("Control.Monad.Trans.Maybe", "GHC.Internal.Mtl.Accum.Maybe"),
+            ("Control.Monad.Trans.Cont", "GHC.Internal.Mtl.Accum.Cont"),
+            (
+                "Control.Monad.Trans.Except",
+                "GHC.Internal.Mtl.Accum.Except",
+            ),
+            (
+                "Control.Monad.Trans.Identity",
+                "GHC.Internal.Mtl.Accum.Identity",
+            ),
+            (
+                "Control.Monad.Trans.RWS.CPS",
+                "GHC.Internal.Mtl.Accum.RWS.CPS",
+            ),
+            (
+                "Control.Monad.Trans.RWS.Lazy",
+                "GHC.Internal.Mtl.Accum.RWS.Lazy",
+            ),
+            (
+                "Control.Monad.Trans.RWS.Strict",
+                "GHC.Internal.Mtl.Accum.RWS.Strict",
+            ),
+            (
+                "Control.Monad.Trans.Reader",
+                "GHC.Internal.Mtl.Accum.Reader",
+            ),
+            (
+                "Control.Monad.Trans.Select",
+                "GHC.Internal.Mtl.Accum.Select",
+            ),
+            (
+                "Control.Monad.Trans.State.Lazy",
+                "GHC.Internal.Mtl.Accum.State.Lazy",
+            ),
+            (
+                "Control.Monad.Trans.State.Strict",
+                "GHC.Internal.Mtl.Accum.State.Strict",
+            ),
+            (
+                "Control.Monad.Trans.Writer.CPS",
+                "GHC.Internal.Mtl.Accum.Writer.CPS",
+            ),
+            (
+                "Control.Monad.Trans.Writer.Lazy",
+                "GHC.Internal.Mtl.Accum.Writer.Lazy",
+            ),
+            (
+                "Control.Monad.Trans.Writer.Strict",
+                "GHC.Internal.Mtl.Accum.Writer.Strict",
+            ),
+        ],
+    ),
+    (
+        "Control.Monad.Select",
+        &[
+            ("Control.Monad.Trans.Maybe", "GHC.Internal.Mtl.Select.Maybe"),
+            ("Control.Monad.Trans.Cont", "GHC.Internal.Mtl.Select.Cont"),
+            (
+                "Control.Monad.Trans.Except",
+                "GHC.Internal.Mtl.Select.Except",
+            ),
+            (
+                "Control.Monad.Trans.Identity",
+                "GHC.Internal.Mtl.Select.Identity",
+            ),
+            (
+                "Control.Monad.Trans.Reader",
+                "GHC.Internal.Mtl.Select.Reader",
+            ),
+            (
+                "Control.Monad.Trans.State.Lazy",
+                "GHC.Internal.Mtl.Select.State.Lazy",
+            ),
+            (
+                "Control.Monad.Trans.State.Strict",
+                "GHC.Internal.Mtl.Select.State.Strict",
+            ),
+            (
+                "Control.Monad.Trans.Writer.CPS",
+                "GHC.Internal.Mtl.Select.Writer.CPS",
+            ),
+            (
+                "Control.Monad.Trans.Writer.Lazy",
+                "GHC.Internal.Mtl.Select.Writer.Lazy",
+            ),
+            (
+                "Control.Monad.Trans.Writer.Strict",
+                "GHC.Internal.Mtl.Select.Writer.Strict",
+            ),
+            (
+                "Control.Monad.Trans.RWS.CPS",
+                "GHC.Internal.Mtl.Select.RWS.CPS",
+            ),
+            (
+                "Control.Monad.Trans.RWS.Lazy",
+                "GHC.Internal.Mtl.Select.RWS.Lazy",
+            ),
+            (
+                "Control.Monad.Trans.RWS.Strict",
+                "GHC.Internal.Mtl.Select.RWS.Strict",
+            ),
+            ("Control.Monad.Trans.Accum", "GHC.Internal.Mtl.Select.Accum"),
+        ],
+    ),
 ];
 
 /// The modules of [`INSTANCE_TABLES`] that go with the loaded modules.
@@ -1844,6 +2695,11 @@ fn library_instances(loaded: &[Loaded]) -> BTreeMap<&str, Vec<&'static str>> {
     let mut out = BTreeMap::new();
     for l in loaded.iter().filter(|l| l.is_lib()) {
         let below = reach(&l.name);
+        let own = INSTANCE_TABLES.iter().find_map(|(class, table)| {
+            table
+                .iter()
+                .find_map(|(ty, m)| (*m == l.name).then_some((*class, *ty)))
+        });
         let needed: Vec<&'static str> = INSTANCE_TABLES
             .iter()
             .filter(|(class, _)| below.contains(class))
@@ -1851,9 +2707,13 @@ fn library_instances(loaded: &[Loaded]) -> BTreeMap<&str, Vec<&'static str>> {
             .filter(|(ty, instances)| {
                 below.contains(ty)
                     && *instances != l.name
-                    && present
-                        .iter()
-                        .any(|(m, below)| m == instances && !below.contains(l.name.as_str()))
+                    && present.iter().any(|(m, inst_below)| {
+                        m == instances
+                            && !inst_below.contains(l.name.as_str())
+                            && !own.is_some_and(|(oc, ot)| {
+                                inst_below.contains(oc) && inst_below.contains(ot)
+                            })
+                    })
             })
             .map(|(_, instances)| *instances)
             .collect();
@@ -2267,6 +3127,8 @@ const BEFORE_EXCEPTIONS: &[&str] = &[
     "GHC.Prim",
     "Prelude",
     "GHC.Internal.Handle",
+    "GHC.Int",
+    "GHC.Internal.CInt",
     EXCEPTION_MODULE,
 ];
 

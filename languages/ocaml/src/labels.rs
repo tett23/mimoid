@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 
 /// The types of local variables.
 pub(crate) type Vars = BTreeMap<String, LabelType>;
+pub(crate) type CallbackEvidence = BTreeMap<String, Vec<bool>>;
 
 /// What the names of an expression mean where it stands.
 pub(crate) trait Names {
@@ -18,8 +19,22 @@ pub(crate) trait Names {
     fn local(&self, name: &str) -> Option<LabelType>;
     /// A value of a module.
     fn value(&self, path: &[String]) -> Option<LabelType>;
+    /// The type of a module function declared by an explicit interface.
+    fn declared_value(&self, _path: &[String]) -> Option<LabelType> {
+        None
+    }
+    /// A function with an established shape in this source unit.
+    fn earlier_function(&self, _name: &str) -> Option<(LabelType, Vec<bool>)> {
+        None
+    }
+    fn record_callback_type(&self, _labels: &[Vec<String>], _slot: usize) -> Option<LabelType> {
+        None
+    }
     fn type_named(&self, path: &[String]) -> LabelType;
     fn field(&self, path: &[String]) -> LabelType;
+    fn projected_field(&self, path: &[String], _receiver: LabelType) -> LabelType {
+        self.field(path)
+    }
     /// Whether the program defines the operator `name`, such as `(+)`, again.
     fn is_redefined(&self, name: &str) -> bool;
     /// `ty`, with the name at its top replaced by what it stands for, when that is known yet.
@@ -259,6 +274,8 @@ pub(crate) struct Param {
     pub(crate) ty: LabelType,
     /// The variables of its pattern.
     pub(crate) vars: Vars,
+    /// This callback order was checked against a destination with an explicit type.
+    has_callback_evidence: bool,
 }
 
 /// The label of an argument, and the expression it passes: `~a` is `~a:a`.
@@ -526,8 +543,13 @@ impl<'a> Reader<'a> {
         if let Some(atom) = node.child_rule("SimpleAtom") {
             return self.atom(atom);
         }
-        node.child_rule("LabelLongident")
-            .map_or(LabelType::Unknown, |l| self.names.field(&label_path(l)))
+        let Some(label) = node.child_rule("LabelLongident") else {
+            return LabelType::Unknown;
+        };
+        let receiver = node
+            .child_rule("SimpleDot")
+            .map_or(LabelType::Unknown, |receiver| self.simple_dot(receiver));
+        self.names.projected_field(&label_path(label), receiver)
     }
 
     fn atom(&mut self, node: &CstNode) -> LabelType {
@@ -581,7 +603,11 @@ impl<'a> Reader<'a> {
             let vars = self.let_vars(lbn);
             return self.within(Layer::Vars(vars), |r| r.expr(body));
         }
-        if node.child_rule("LetOpTok").is_some() {
+        if let Some((operator, _, _, _)) = crate::gate::variable_binding_operator(node) {
+            let function = self.lookup(&[format!("({})", operator.text)]);
+            return self.call(&function, &[ParamLabel::Plain, ParamLabel::Plain]);
+        }
+        if node.child_rule("LetopBindings").is_some() {
             return LabelType::Unknown;
         }
         if node.has_token("fun") {
@@ -673,27 +699,399 @@ impl<'a> Reader<'a> {
         LabelType::Fn(params.collect(), Box::new(result))
     }
 
-    /// The parameters of a function. `body` is given when the type of a parameter that is only
-    /// called may be read from the calls: OCaml does not know it from elsewhere.
-    pub(crate) fn params(&mut self, fp: &CstNode, body: Option<&CstNode>) -> Vec<Param> {
-        fp.child_rules("FunParam")
+    /// Read annotated parameter types and infer callback labels from eligible uses in the body.
+    pub(crate) fn params(&mut self, fp: &CstNode, calls: Option<ParamCalls<'_>>) -> Vec<Param> {
+        let patterns: Vec<_> = fp
+            .child_rules("FunParam")
             .into_iter()
             .filter_map(|p| p.child_rule("SimpleParamPattern"))
-            .map(|spp| {
-                let mut param = self.param(spp);
-                if let Some(body) = body
-                    && param.ty == LabelType::Unknown
-                    && !matches!(param.label, ParamLabel::Optional(_))
-                    && let Some(name) = only_name(spp)
-                    && let Some(labels) = labels_of_calls(&name, body)
-                {
-                    let params = labels.into_iter().map(|l| (l, LabelType::Unknown));
-                    param.ty = LabelType::Fn(params.collect(), Box::new(LabelType::Unknown));
-                    param.vars.insert(name, param.ty.clone());
-                }
-                param
+            .collect();
+        let mut params: Vec<_> = patterns.iter().map(|spp| self.param(spp)).collect();
+        let Some(calls) = calls else { return params };
+        let self_signature = calls.recursive_name.as_ref().and_then(|name| {
+            if params.iter().any(|p| p.vars.contains_key(name)) {
+                return None;
+            }
+            Some(Signature {
+                params: params
+                    .iter()
+                    .map(|p| (p.label.clone(), p.ty.clone()))
+                    .collect(),
+                end: LabelType::Data,
             })
-            .collect()
+        });
+        if calls.recursive_name.is_some() && self_signature.is_none() {
+            return params;
+        }
+        let vars: Vars = params.iter().flat_map(|p| p.vars.clone()).collect();
+        for (slot, (spp, param)) in patterns.into_iter().zip(&mut params).enumerate() {
+            if param.ty != LabelType::Unknown || matches!(param.label, ParamLabel::Optional(_)) {
+                continue;
+            }
+            let Some(name) = only_name(spp) else { continue };
+            let recursive = calls
+                .recursive_name
+                .as_deref()
+                .zip(self_signature.as_ref())
+                .map(|(name, signature)| RecursiveSlot {
+                    name,
+                    signature,
+                    slot,
+                });
+            let direct = if recursive.is_none() {
+                labels_of_calls(&name, calls.body)
+            } else {
+                None
+            };
+            let inferred = direct.map(|labels| (labels, false)).or_else(|| {
+                self.within(Layer::Vars(vars.clone()), |r| {
+                    let forwarded = r
+                        .forwarded_labels(
+                            &name,
+                            calls.body,
+                            recursive.as_ref(),
+                            calls.allow_earlier,
+                        )
+                        .map(|labels| (labels, true));
+                    forwarded.or_else(|| {
+                        if recursive.is_some() || !calls.allow_earlier {
+                            return None;
+                        }
+                        r.stored_callback_labels(&name, calls.body)
+                            .map(|labels| (labels, false))
+                    })
+                })
+            });
+            if let Some((labels, has_callback_evidence)) = inferred {
+                param.has_callback_evidence = has_callback_evidence;
+                let params = labels.into_iter().map(|l| (l, LabelType::Unknown));
+                param.ty = LabelType::Fn(params.collect(), Box::new(LabelType::Unknown));
+                param.vars.insert(name, param.ty.clone());
+            }
+        }
+        params
+    }
+
+    fn forwarded_labels(
+        &mut self,
+        name: &str,
+        body: &CstNode,
+        recursive: Option<&RecursiveSlot<'_>>,
+        allow_earlier: bool,
+    ) -> Option<Vec<ParamLabel>> {
+        let mut labels = ForwardedLabels {
+            allow_earlier,
+            ..ForwardedLabels::default()
+        };
+        if self.read_forwarding_uses(name, body, &mut labels, recursive) && labels.anchored {
+            return labels.order;
+        }
+        None
+    }
+
+    fn stored_callback_labels(&mut self, name: &str, body: &CstNode) -> Option<Vec<ParamLabel>> {
+        let mut labels = ForwardedLabels {
+            record_only: true,
+            ..ForwardedLabels::default()
+        };
+        if self.read_forwarding_uses(name, body, &mut labels, None) {
+            return labels.order;
+        }
+        None
+    }
+
+    fn read_record_callback_uses(
+        &mut self,
+        name: &str,
+        record: &CstNode,
+        labels: &mut ForwardedLabels,
+    ) -> bool {
+        if record.child_rule("SimpleExpr").is_some() {
+            return record
+                .children
+                .iter()
+                .all(|node| self.read_forwarding_uses(name, node, labels, None));
+        }
+        let fields = record.child_rules("RecordExprField");
+        let Some(paths) = fields
+            .iter()
+            .map(|field| field.child_rule("LabelLongident").map(label_path))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return false;
+        };
+        for (slot, field) in fields.into_iter().enumerate() {
+            let stores = if let Some(expr) = field.child_rule("Expr") {
+                std::iter::successors(Some(expr), |node| only_rule(node))
+                    .any(|node| node.kind == "ValLongident" && node.collect_text().trim() == name)
+            } else {
+                paths[slot].last().is_some_and(|field| field == name)
+            };
+            if !stores {
+                if !self.read_forwarding_uses(name, field, labels, None) {
+                    return false;
+                }
+                continue;
+            }
+            let Some(ty) = self.names.record_callback_type(&paths, slot) else {
+                return false;
+            };
+            let expected = Signature::of(&ty, self.names);
+            if !expected.is_known() || !labels.agree(expected) {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn read_forwarding_uses(
+        &mut self,
+        name: &str,
+        node: &CstNode,
+        labels: &mut ForwardedLabels,
+        recursive: Option<&RecursiveSlot<'_>>,
+    ) -> bool {
+        let vars = self.forwarding_scope(node);
+        // A same-spelling binder can change the target of a recursive call.
+        if labels.record_only
+            && node.kind == "OpenExpr"
+            && (node.has_token("for") || node.child_rule("LetopBindings").is_some())
+            && vars.contains_key(name)
+        {
+            return false;
+        }
+        if recursive.is_some_and(|slot| vars.contains_key(slot.name)) {
+            return false;
+        }
+        if vars.is_empty() {
+            return self.read_forwarding_node(name, node, labels, recursive);
+        }
+        self.within(Layer::Vars(vars), |r| {
+            r.read_forwarding_node(name, node, labels, recursive)
+        })
+    }
+
+    // Only used to reject uncertain resolution of an earlier function. Treat
+    // binders as in scope throughout their node, including the binding's RHS.
+    fn forwarding_scope(&mut self, node: &CstNode) -> Vars {
+        let mut vars = Vars::new();
+        if let Some(params) = node.child_rule("FunParams") {
+            vars.extend(self.params(params, None).into_iter().flat_map(|p| p.vars));
+        }
+        if (node.kind == "MatchCase" || (node.kind == "OpenExpr" && node.has_token("for")))
+            && let Some(pattern) = node.child_rule("Pattern")
+        {
+            vars.extend(self.pattern_vars(pattern, &LabelType::Unknown));
+        }
+        if let Some(bindings) = node.child_rule("LetBindings") {
+            let bindings = bindings.child_rule("LetBindingsNoExt").unwrap_or(bindings);
+            for binding in let_binding_bodies(bindings) {
+                if let Some(name) = binding.child_rule("ValIdent") {
+                    vars.insert(clean_val_ident(name), LabelType::Unknown);
+                } else if let Some(pattern) = binding
+                    .child_rule("Pattern")
+                    .or_else(|| binding.child_rule("SimplePattern"))
+                {
+                    vars.extend(self.pattern_vars(pattern, &LabelType::Unknown));
+                }
+            }
+        }
+        if let Some(bindings) = node.child_rule("LetopBindings") {
+            for binding in bindings.child_rules("LetopBindingBody") {
+                if let Some(name) = binding.child_rule("ValIdent") {
+                    vars.insert(clean_val_ident(name), LabelType::Unknown);
+                }
+            }
+        }
+        vars
+    }
+
+    fn read_forwarding_node(
+        &mut self,
+        name: &str,
+        node: &CstNode,
+        labels: &mut ForwardedLabels,
+        recursive: Option<&RecursiveSlot<'_>>,
+    ) -> bool {
+        let is_it = |n: &CstNode| n.collect_text().trim() == name;
+        match node.kind.as_str() {
+            // A nested lambda binding this name does not reference the outer parameter.
+            "OpenExpr" | "StrictBinding"
+                if let Some(params) = node.child_rule("FunParams")
+                    && (params.child_rules("FunParam").into_iter().any(|p| {
+                        p.child_rule("SimpleParamPattern")
+                            .and_then(only_name)
+                            .as_deref()
+                            == Some(name)
+                    }) || (labels.record_only
+                        && self.forwarding_scope(node).contains_key(name))) =>
+            {
+                // Default argument expressions may still see the outer bindings.
+                return params.find_all("SeqExpr").is_empty();
+            }
+            // Avoid attributing a qualified callee to an outer module when
+            // a local module or open can change what the qualifier denotes.
+            "OpenExpr" if node.child_rule("LocalStructureItem").is_some() => return false,
+            "SimpleAtom"
+                if node.child_rule("ModLongident").is_some()
+                    && node.child_rule("SeqExpr").is_some() =>
+            {
+                return false;
+            }
+            "MatchCase"
+                if let Some(pattern) = node.child_rule("Pattern")
+                    && self
+                        .pattern_vars(pattern, &LabelType::Unknown)
+                        .contains_key(name) =>
+            {
+                return true;
+            }
+            "OpenExpr"
+                if let Some(bindings) = node.child_rule("LetBindings")
+                    && let_binding_bodies(bindings).iter().any(|binding| {
+                        binding.child_rule("ValIdent").is_some_and(is_it)
+                            || binding
+                                .child_rule("Pattern")
+                                .or_else(|| binding.child_rule("SimplePattern"))
+                                .is_some_and(|p| {
+                                    self.pattern_vars(p, &LabelType::Unknown).contains_key(name)
+                                })
+                    }) =>
+            {
+                return bindings.has_token("rec")
+                    || let_binding_bodies(bindings).into_iter().all(|binding| {
+                        binding
+                            .children
+                            .iter()
+                            .filter(|n| matches!(n.kind.as_str(), "SeqExpr" | "StrictBinding"))
+                            .all(|n| self.read_forwarding_uses(name, n, labels, recursive))
+                    });
+            }
+            "SimpleDot"
+                if node.child_rule("LP").is_some() && node.child_rule("SeqExpr").is_some() =>
+            {
+                return false;
+            }
+            "RecordExprContent" if labels.record_only => {
+                return self.read_record_callback_uses(name, node, labels);
+            }
+            "AppCore" if !labels.record_only => {
+                let args = node.child_rules("LabeledArg");
+                let forwards = |arg: &CstNode| {
+                    if let Some(value) = arg.child_rule("SimpleExpr") {
+                        simple_expr_path(value).is_some_and(|p| p == [name])
+                    } else {
+                        arg.child_rule("Lid").is_some_and(is_it)
+                    }
+                };
+                if args.iter().any(|arg| forwards(arg)) {
+                    let Some(f) = node.child_rule("SimpleExpr") else {
+                        return false;
+                    };
+                    if !self.read_forwarding_uses(name, f, labels, recursive) {
+                        return false;
+                    }
+                    let written: Vec<_> = args.iter().map(|a| label_of(a)).collect();
+                    if let Some(slot) = recursive
+                        && simple_expr_path(f).is_some_and(|p| p == [slot.name])
+                    {
+                        let Ok(call) = plan(slot.signature, &written, false) else {
+                            return false;
+                        };
+                        let Some(Fill::Arg(index)) = call.fills.get(slot.slot).copied() else {
+                            return false;
+                        };
+                        return call.rest.is_empty()
+                            && !call.fills.contains(&Fill::Later)
+                            && args.iter().enumerate().all(|(i, arg)| {
+                                if i == index {
+                                    forwards(arg)
+                                } else {
+                                    !forwards(arg)
+                                        && self.read_forwarding_uses(name, arg, labels, recursive)
+                                }
+                            });
+                    }
+                    let annotation = f
+                        .child_rule("SimpleDot")
+                        .and_then(|d| d.child_rule("SimpleAtom"))
+                        .and_then(|a| a.child_rule("TypeConstraint"));
+                    let ty = annotation
+                        .map(|constraint| self.constraint(constraint))
+                        .or_else(|| {
+                            let path = simple_expr_path(f).filter(|p| p.len() > 1)?;
+                            self.names.declared_value(&path)
+                        });
+                    let destination = ty.map(|ty| (ty, None)).or_else(|| {
+                        if !labels.allow_earlier {
+                            return None;
+                        }
+                        let path = simple_expr_path(f)?;
+                        let [name] = path.as_slice() else {
+                            return None;
+                        };
+                        if self.layers.iter().any(|layer| match layer {
+                            Layer::Vars(vars) => vars.contains_key(name),
+                            Layer::Open(_) => true,
+                        }) {
+                            return None;
+                        }
+                        self.names
+                            .earlier_function(name)
+                            .map(|(ty, evidence)| (ty, Some(evidence)))
+                    });
+                    let Some((ty, evidence)) = destination else {
+                        return false;
+                    };
+                    let sig = Signature::of(&ty, self.names);
+                    let Ok(plan) = plan(&sig, &written, false) else {
+                        return false;
+                    };
+                    for (index, (arg, ty)) in args.into_iter().zip(&plan.args).enumerate() {
+                        if !forwards(arg) {
+                            if !self.read_forwarding_uses(name, arg, labels, recursive) {
+                                return false;
+                            }
+                            continue;
+                        }
+                        if !labels.agree(Signature::of(ty, self.names)) {
+                            return false;
+                        }
+                        labels.anchored |= match &evidence {
+                            None => true,
+                            Some(slots) => {
+                                slots.iter().zip(&plan.fills).any(|(has_evidence, fill)| {
+                                    *has_evidence && *fill == Fill::Arg(index)
+                                })
+                            }
+                        };
+                    }
+                    return true;
+                }
+            }
+            "ValLongident" | "ValIdent" | "PatternVar" if is_it(node) => return false,
+            "LabeledArg" | "SimpleParamPattern"
+                if node.child_rule("SimpleExpr").is_none()
+                    && node.child_rule("Lid").is_some_and(is_it) =>
+            {
+                return false;
+            }
+            "RecordExprField" | "RecordPatField"
+                if node.child_rule("Expr").is_none()
+                    && node.child_rule("Pattern").is_none()
+                    && node.child_rule("LabelLongident").is_some_and(|label| {
+                        is_it(label)
+                            || (labels.record_only
+                                && label_path(label).last().is_some_and(|field| field == name))
+                    }) =>
+            {
+                return false;
+            }
+            _ => {}
+        }
+        node.children
+            .iter()
+            .all(|c| self.read_forwarding_uses(name, c, labels, recursive))
     }
 
     fn param(&mut self, spp: &CstNode) -> Param {
@@ -722,11 +1120,21 @@ impl<'a> Reader<'a> {
         } else if let Some(name) = text_of(spp, "Lid").or_else(|| text_of(spp, "PatternVar")) {
             vars.insert(name, inside);
         }
-        Param { label, ty, vars }
+        Param {
+            label,
+            ty,
+            vars,
+            has_callback_evidence: false,
+        }
     }
 
     /// The names that `let .. and ..` binds.
     pub(crate) fn let_vars(&mut self, lbn: &CstNode) -> Vars {
+        self.let_vars_with_evidence(lbn).0
+    }
+
+    pub(crate) fn let_vars_with_evidence(&mut self, lbn: &CstNode) -> (Vars, CallbackEvidence) {
+        let mut evidence = CallbackEvidence::new();
         let is_rec = lbn.has_token("rec");
         let bodies = let_binding_bodies(lbn);
         let mut vars = Vars::new();
@@ -749,7 +1157,11 @@ impl<'a> Reader<'a> {
                 for b in &bodies {
                     match b.child_rule("ValIdent") {
                         Some(name) => {
-                            out.insert(clean_val_ident(name), r.binding(b, is_rec));
+                            let name = clean_val_ident(name);
+                            let mut slots = Vec::new();
+                            let ty = r.binding(b, is_rec, bodies.len() == 1, &mut slots);
+                            evidence.insert(name.clone(), slots);
+                            out.insert(name, ty);
                         }
                         None => {
                             let pattern = b.child_rule("Pattern");
@@ -761,7 +1173,7 @@ impl<'a> Reader<'a> {
                 out
             });
         }
-        vars
+        (vars, evidence)
     }
 
     /// The type `t` of the pattern `(p : t)` of a `let`, and the variables of the pattern.
@@ -789,7 +1201,13 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn binding(&mut self, b: &CstNode, is_rec: bool) -> LabelType {
+    fn binding(
+        &mut self,
+        b: &CstNode,
+        is_rec: bool,
+        alone: bool,
+        evidence: &mut Vec<bool>,
+    ) -> LabelType {
         let declared = self.declared(b);
         let Some(sb) = b.child_rule("StrictBinding") else {
             if self.names.settle(declared.clone()) != LabelType::Unknown {
@@ -807,7 +1225,17 @@ impl<'a> Reader<'a> {
                     .map_or(LabelType::Unknown, |e| self.expr(e)),
             };
         };
-        let params = self.params(fp, body_with_calls(sb, is_rec));
+        let params = self.params(
+            fp,
+            body_with_calls(
+                sb,
+                is_rec,
+                alone
+                    .then(|| b.child_rule("ValIdent").map(clean_val_ident))
+                    .flatten(),
+            ),
+        );
+        evidence.extend(params.iter().map(|param| param.has_callback_evidence));
         self.function(&params, Some(declared), sb.child_rule("FunBody"))
     }
 
@@ -1010,9 +1438,62 @@ fn only_name(spp: &CstNode) -> Option<String> {
 
 /// The body of a `let` whose parameters may be read from their calls: OCaml has no type for
 /// them from elsewhere.
-pub(crate) fn body_with_calls(sb: &CstNode, is_rec: bool) -> Option<&CstNode> {
-    sb.child_rule("FunBody")
-        .filter(|_| !is_rec && sb.child_rule("TypeConstraint").is_none())
+pub(crate) struct ParamCalls<'a> {
+    body: &'a CstNode,
+    recursive_name: Option<String>,
+    allow_earlier: bool,
+}
+
+#[derive(Default)]
+struct ForwardedLabels {
+    allow_earlier: bool,
+    record_only: bool,
+    order: Option<Vec<ParamLabel>>,
+    anchored: bool,
+}
+
+impl ForwardedLabels {
+    fn agree(&mut self, expected: Signature) -> bool {
+        let order: Vec<_> = expected
+            .params
+            .into_iter()
+            .map(|(label, _)| label)
+            .collect();
+        if !order
+            .iter()
+            .any(|label| matches!(label, ParamLabel::Labelled(_)))
+            || order
+                .iter()
+                .any(|label| matches!(label, ParamLabel::Optional(_)))
+            || self.order.as_ref().is_some_and(|seen| seen != &order)
+        {
+            return false;
+        }
+        self.order = Some(order);
+        true
+    }
+}
+
+struct RecursiveSlot<'a> {
+    name: &'a str,
+    signature: &'a Signature,
+    slot: usize,
+}
+
+pub(crate) fn body_with_calls(
+    sb: &CstNode,
+    is_rec: bool,
+    name_if_alone: Option<String>,
+) -> Option<ParamCalls<'_>> {
+    let body = sb.child_rule("FunBody")?;
+    if sb.child_rule("TypeConstraint").is_some() || (is_rec && name_if_alone.is_none()) {
+        return None;
+    }
+    Some(ParamCalls {
+        body,
+        allow_earlier: name_if_alone.is_some(),
+        recursive_name: if is_rec { name_if_alone } else { None },
+    })
 }
 
 /// The labels of the arguments of `name` in `body`, when `body` only calls it, always with the

@@ -10,6 +10,7 @@ module Foreign.C.Error
   , eINVAL
   , eAGAIN
   , eWOULDBLOCK
+  , ePIPE
   , getErrno
   , resetErrno
   , errnoToIOError
@@ -35,7 +36,7 @@ newtype Errno = Errno CInt
 instance Eq Errno where
   Errno a == Errno b = a == b
 
-eOK, eNOENT, eINTR, eACCES, eEXIST, eINVAL, eAGAIN, eWOULDBLOCK :: Errno
+eOK, eNOENT, eINTR, eACCES, eEXIST, eINVAL, eAGAIN, eWOULDBLOCK, ePIPE :: Errno
 eOK = Errno 0
 
 getErrno :: IO Errno
@@ -49,6 +50,7 @@ foreign import capi "errno.h value EEXIST" c_EEXIST :: CInt
 foreign import capi "errno.h value EINVAL" c_EINVAL :: CInt
 foreign import capi "errno.h value EAGAIN" c_EAGAIN :: CInt
 foreign import capi "errno.h value EWOULDBLOCK" c_EWOULDBLOCK :: CInt
+foreign import capi "errno.h value EPIPE" c_EPIPE :: CInt
 foreign import ccall unsafe "mimoid_ffi_get_errno" c_getErrno :: IO CInt
 foreign import ccall unsafe "mimoid_ffi_set_errno" c_setErrno :: CInt -> IO ()
 foreign import capi "string.h strerror" c_strerror :: CInt -> IO CString
@@ -60,13 +62,14 @@ eEXIST = Errno c_EEXIST
 eINVAL = Errno c_EINVAL
 eAGAIN = Errno c_EAGAIN
 eWOULDBLOCK = Errno c_EWOULDBLOCK
+ePIPE = Errno c_EPIPE
 
 getErrno = fmap Errno c_getErrno
 resetErrno = c_setErrno 0
 errorText n = c_strerror n >>= peekCString
 
 errnoToIOError :: String -> Errno -> String -> Maybe String -> IOException
-errnoToIOError loc errno text path = IOException kind loc text Nothing path
+errnoToIOError loc errno@(Errno n) text path = IOError Nothing kind loc text (Just n) path
   where
     kind
       | errno == eNOENT = DoesNotExistError

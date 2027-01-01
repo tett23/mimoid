@@ -15,6 +15,9 @@ const MARKER_LABEL: &str = "std__core__hnd__marker";
 /// Prefix of the hidden names that mark the operations declared as `ctl` or `final ctl`.
 const CTL_PREFIX: &str = "%ctl:";
 
+/// Prefix of the hidden names that mark the operations declared as `fun`.
+const FUN_PREFIX: &str = "%fun:";
+
 /// The clauses of a handler, which `with`, `handle` and `handler` share.
 #[derive(Default)]
 struct HandlerClauses<'a> {
@@ -54,6 +57,11 @@ enum Exit {
     Raise,
 }
 
+pub(crate) fn is_raw_ctl_sort(text: &str) -> bool {
+    let text = text.trim();
+    text.starts_with("raw") || text == "rcontrol"
+}
+
 /// The kind of the clause `hop` of an operation.
 fn op_sort(hop: &CstNode) -> OpSort {
     let text = hop
@@ -63,7 +71,7 @@ fn op_sort(hop: &CstNode) -> OpSort {
     match text.trim() {
         "" | "fun" => OpSort::Fun,
         "ctl" | "control" => OpSort::Ctl,
-        t if t.starts_with("raw") || t == "rcontrol" => OpSort::RawCtl,
+        t if is_raw_ctl_sort(t) => OpSort::RawCtl,
         _ => OpSort::FinalCtl,
     }
 }
@@ -91,9 +99,14 @@ pub(crate) fn clause_block(clause: &CstNode) -> Option<&CstNode> {
         .or_else(|| clause.child_rule("BlockExpr"))
 }
 
-/// The hidden name that marks the operation `label`.
+/// The hidden name that marks the operation `label` as `ctl` or `final ctl`.
 pub(super) fn ctl_name(label: &str) -> String {
     format!("{CTL_PREFIX}{label}")
+}
+
+/// The hidden name that marks the operation `label` as `fun`.
+pub(super) fn fun_name(label: &str) -> String {
+    format!("{FUN_PREFIX}{label}")
 }
 
 /// Whether the declaration `od` of an operation is not `fun` or `val`.
@@ -102,9 +115,195 @@ pub(super) fn declares_ctl(od: &CstNode) -> bool {
         .is_some_and(|s| s.collect_text().trim() != "fun")
 }
 
+/// Whether the declaration `od` of an operation is `fun`.
+pub(super) fn declares_fun(od: &CstNode) -> bool {
+    od.child_rule("OpSortDecl")
+        .is_some_and(|s| s.collect_text().trim() == "fun")
+}
+
+/// ADR 0430: returns true when every escaping `resume` inside `node` sits in a called position
+/// within a closure that is directly returned or passed as an argument to a returned constructor.
+fn adr0430_returned_resume_ok(node: &CstNode, plans: &BTreeMap<typeck::Key, Plan>) -> bool {
+    fn check_closure_body(node: &CstNode, plans: &BTreeMap<typeck::Key, Plan>) -> bool {
+        if node.kind == "HandlerOp" && matches!(op_sort(node), OpSort::Ctl | OpSort::RawCtl) {
+            return true;
+        }
+        if node.kind == "IdCon" {
+            let name = node.collect_text();
+            let trimmed = name.trim();
+            if trimmed == "resume-shallow" {
+                return false;
+            }
+            if trimmed == "resume" {
+                return false;
+            }
+        }
+        if node.kind == "AppExpr"
+            && let Some(atom) = node.child_rule("Atom")
+            && let Some(ic) = atom.child_rule("IdCon")
+            && ic.collect_text().trim() == "resume"
+        {
+            let has_applier = node
+                .children
+                .iter()
+                .any(|c| !c.is_token && c.kind == "Applier");
+            if !has_applier {
+                return false;
+            }
+            return node
+                .children
+                .iter()
+                .filter(|c| !c.is_token && c.kind != "Atom")
+                .all(|c| check_closure_body(c, plans));
+        }
+        node.children.iter().filter(|c| !c.is_token).all(|c| {
+            if node.kind == "DotSuffix"
+                && c.kind == "IdCon"
+                && matches!(plans.get(&typeck::key(c)), Some(Plan::ResumeContext(_)))
+            {
+                return true;
+            }
+            check_closure_body(c, plans)
+        })
+    }
+
+    fn is_ctor_id(raw: &str) -> bool {
+        let base = raw.rsplit('/').next().unwrap_or(raw);
+        base.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+    }
+
+    fn check_returned_arg(node: &CstNode, plans: &BTreeMap<typeck::Key, Plan>) -> bool {
+        if resume_in_function(node, false, plans).is_none() {
+            return true;
+        }
+        if let Some(lam) = node.child_rule("Lambda").or_else(|| {
+            node.child_rule("BasicExpr")
+                .and_then(|b| b.child_rule("Lambda"))
+        }) {
+            return check_closure_body(lam, plans);
+        }
+        if let Some(b) = node.child_rule("Block") {
+            return check_closure_body(b, plans);
+        }
+        check_tail(node, plans)
+    }
+
+    fn check_tail(node: &CstNode, plans: &BTreeMap<typeck::Key, Plan>) -> bool {
+        if resume_in_function(node, false, plans).is_none() {
+            return true;
+        }
+        match node.kind.as_str() {
+            "BlockExpr" => node
+                .child_rule("Expr")
+                .is_some_and(|e| check_tail(e, plans)),
+            "Block" => {
+                let Some(sts) = node.find_first("Statements") else {
+                    return true;
+                };
+                let mut seqs = Vec::new();
+                collect_stmt_seqs(sts, &mut seqs);
+                let Some((last, init)) = seqs.split_last() else {
+                    return false;
+                };
+                let init_ok = init.iter().all(|s| {
+                    s.children
+                        .iter()
+                        .filter(|c| !c.is_token && c.kind != "StatementSeq")
+                        .all(|c| resume_in_function(c, false, plans).is_none())
+                });
+                let last_ok = last
+                    .child_rule("Expr")
+                    .or_else(|| last.child_rule("ExprStatement"))
+                    .is_some_and(|c| check_tail(c, plans));
+                init_ok && last_ok
+            }
+            "ExprStatement" => node
+                .child_rule("BasicExpr")
+                .is_some_and(|b| check_tail(b, plans)),
+            "Expr" | "BasicExpr" | "OpExpr" | "NtlExpr" | "PrefixExpr" | "NtlPrefixExpr"
+            | "AExpr" | "ParenExpr" | "ThenExpr" => {
+                let non_tok: Vec<&CstNode> = node.children.iter().filter(|c| !c.is_token).collect();
+                non_tok.len() == 1 && check_tail(non_tok[0], plans)
+            }
+            "Lambda" => check_closure_body(node, plans),
+            "IfExpr" => {
+                let Some(cond) = node.child_rule("NtlExpr") else {
+                    return false;
+                };
+                if resume_in_function(cond, false, plans).is_some() {
+                    return false;
+                }
+                let then_ok = node
+                    .child_rule("ThenExpr")
+                    .is_none_or(|t| check_tail(t, plans));
+                let elif_ok = node.child_rules("ElifPart").into_iter().all(|el| {
+                    el.child_rule("NtlExpr")
+                        .is_none_or(|c| resume_in_function(c, false, plans).is_none())
+                        && el
+                            .child_rule("ThenExpr")
+                            .is_none_or(|t| check_tail(t, plans))
+                });
+                let else_ok = node
+                    .child_rule("BlockExpr")
+                    .is_none_or(|b| check_tail(b, plans));
+                then_ok && elif_ok && else_ok
+            }
+            "MatchExpr" => {
+                if let Some(scrut) = node
+                    .child_rule("NtlExpr")
+                    .or_else(|| node.child_rule("Expr"))
+                    && resume_in_function(scrut, false, plans).is_some()
+                {
+                    return false;
+                }
+                node.find_all("MatchRule").into_iter().all(|r| {
+                    r.child_rule("BlockExpr")
+                        .is_none_or(|b| check_tail(b, plans))
+                })
+            }
+            "AppExpr" | "NtlAppExpr" => {
+                let Some(atom) = node.child_rule("Atom") else {
+                    return false;
+                };
+                let Some(ic) = atom.child_rule("IdCon") else {
+                    return false;
+                };
+                if !is_ctor_id(ic.collect_text().trim()) {
+                    return false;
+                }
+                node.children
+                    .iter()
+                    .filter(|c| !c.is_token && c.kind != "Atom")
+                    .all(|suffix| match suffix.kind.as_str() {
+                        "Applier" => suffix.child_rules("Argument").into_iter().all(|arg| {
+                            arg.child_rule("Expr")
+                                .or_else(|| {
+                                    arg.child_rule("AExpr").and_then(|ae| ae.child_rule("Expr"))
+                                })
+                                .is_none_or(|e| check_returned_arg(e, plans))
+                        }),
+                        "Block" | "Lambda" => check_closure_body(suffix, plans),
+                        _ => false,
+                    })
+            }
+            "Atom" => {
+                let non_tok: Vec<&CstNode> = node.children.iter().filter(|c| !c.is_token).collect();
+                non_tok.len() == 1 && check_tail(non_tok[0], plans)
+            }
+            _ => false,
+        }
+    }
+
+    check_tail(node, plans)
+}
+
 /// The first `resume` of the body `node` of a clause that is in a function. A function may run
 /// it after the clause.
-fn resume_in_function(node: &CstNode, in_function: bool) -> Option<&CstNode> {
+fn resume_in_function<'a>(
+    node: &'a CstNode,
+    in_function: bool,
+    plans: &BTreeMap<typeck::Key, Plan>,
+) -> Option<&'a CstNode> {
     let within = match node.kind.as_str() {
         "IdCon" if in_function => {
             let name = node.collect_text();
@@ -117,12 +316,18 @@ fn resume_in_function(node: &CstNode, in_function: bool) -> Option<&CstNode> {
     };
     let mut rest = within;
     for child in node.children.iter().filter(|c| !c.is_token) {
+        if node.kind == "DotSuffix"
+            && child.kind == "IdCon"
+            && matches!(plans.get(&typeck::key(child)), Some(Plan::ResumeContext(_)))
+        {
+            continue;
+        }
         // A block that is an argument is a function.
         let block = child.kind == "Block" && node.kind == "AppExpr"
             || child.kind == "Expr"
                 && matches!(node.kind.as_str(), "AExpr" | "Argument" | "Indexer")
                 && child.child_rule("Block").is_some();
-        if let Some(found) = resume_in_function(child, rest || block) {
+        if let Some(found) = resume_in_function(child, rest || block, plans) {
             return Some(found);
         }
         // What follows `with` is a function.
@@ -247,7 +452,7 @@ pub(super) fn with_markers(body: FrontendExpr) -> FrontendExpr {
     bind(
         &mut fresh,
         "_cell",
-        prim(PrimOp::RefNew, vec![int(0)]),
+        prim(PrimOp::RefNew, vec![int(1)]),
         |fresh, cell| {
             let next = bind(
                 fresh,
@@ -260,6 +465,7 @@ pub(super) fn with_markers(body: FrontendExpr) -> FrontendExpr {
             );
             let clause = FrontendHandler {
                 op: MARKER_LABEL.to_owned(),
+                effect_match: None,
                 params: Vec::new(),
                 kind: HandlerKind::TailResumptive,
                 body: resume_expr(next),
@@ -381,28 +587,30 @@ impl LowerCtx {
         for (name, clause) in &clauses.vals {
             let value = self.clause_body(clause, env, scope)?;
             let v = self.fresh.fresh(&format!("_{}", clean_sym(name)));
+            let op_label = self.op_label(name);
+            let res_val = if self.scope.has_main && self.is_fun_op(&op_label) {
+                self.exit(Exit::Resumed, vec![var(&v)])
+            } else {
+                var(&v)
+            };
             handlers.push(FrontendHandler {
-                op: self.op_label(name),
+                op: op_label,
+                effect_match: None,
                 params: Vec::new(),
                 kind: HandlerKind::TailResumptive,
-                body: resume_expr(var(&v)),
+                body: resume_expr(res_val),
             });
             vals.push((v, value));
         }
         let mut exn = None;
         for clause in &clauses.ops {
             let resumes = matches!(clause.sort, OpSort::Ctl | OpSort::RawCtl);
-            let refused = clause_block(clause.node)
-                .and_then(|ble| resume_in_function(ble, !resumes || is_throw_exn(&clause.name)))
-                .map(|at| {
-                    format!(
-                        "{}:{}: `resume` inside a function value is not supported",
-                        at.span.start.line, at.span.start.column
-                    )
-                });
+            let escaped = clause_block(clause.node).and_then(|ble| {
+                resume_in_function(ble, !resumes || is_throw_exn(&clause.name), &self.plans)
+            });
             let mut env = env.clone();
             let mut scope = scope.clone();
-            let params: Vec<String> = clause
+            let mut params: Vec<String> = clause
                 .node
                 .child_rule("OpParams")
                 .map(|ps| ps.child_rules("OpParam"))
@@ -410,6 +618,53 @@ impl LowerCtx {
                 .into_iter()
                 .map(|p| self.clause_param(p.child_rule("ParamId"), &mut env, &mut scope))
                 .collect();
+            let op_label = self.op_label(&clause.name);
+            let is_ctl = self.is_ctl(&op_label);
+            let is_fun_op = self.scope.has_main && self.is_fun_op(&op_label);
+            // ADR 0430: allow ordinary `ctl` clauses to return a closure (or constructor holding
+            // closures) that calls `resume`, reusing `HandlerKind::CaptureCont`.
+            let capture_ordinary = self.scope.has_main
+                && is_ctl
+                && clause.sort == OpSort::Ctl
+                && !is_throw_exn(&clause.name)
+                && clauses.finally.is_none()
+                && escaped.is_some()
+                && clause_block(clause.node)
+                    .is_some_and(|ble| adr0430_returned_resume_ok(ble, &self.plans));
+            let refused = if capture_ordinary {
+                None
+            } else {
+                escaped.map(|at| {
+                    format!(
+                        "{}:{}: `resume` inside a function value is not supported",
+                        at.span.start.line, at.span.start.column
+                    )
+                })
+            };
+            let context = (is_ctl && clause.sort == OpSort::RawCtl).then(|| {
+                let name = self.fresh.fresh("_rcontext");
+                env.insert(
+                    "rcontext".to_owned(),
+                    Binding::Val {
+                        var: name.clone(),
+                        is_array: false,
+                    },
+                );
+                scope.insert(name.clone());
+                name
+            });
+            let captured_resume = capture_ordinary.then(|| {
+                let name = self.fresh.fresh("_captured_resume");
+                env.insert(
+                    "resume".to_owned(),
+                    Binding::Val {
+                        var: name.clone(),
+                        is_array: false,
+                    },
+                );
+                scope.insert(name.clone());
+                name
+            });
             let stops = refused.is_some();
             let body = match refused {
                 Some(error) => self.stop_or_error(error)?.expr,
@@ -419,12 +674,41 @@ impl LowerCtx {
                 exn = Some((params, body, scope));
                 continue;
             }
-            let is_ctl = self.is_ctl(&self.op_label(&clause.name));
-            receives |= is_ctl;
-            let (kind, body) = if stops {
+            receives |= is_ctl || is_fun_op;
+            let context = context.filter(|name| {
+                let mut free = BTreeSet::new();
+                collect_free_vars(&body, &BTreeSet::new(), &mut free);
+                free.contains(name)
+            });
+            let captured_resume = captured_resume.filter(|name| {
+                let mut free = BTreeSet::new();
+                collect_free_vars(&body, &BTreeSet::new(), &mut free);
+                free.contains(name)
+            });
+            let (kind, body) = if let Some(context) = context {
+                let raw = self.fresh.fresh("_raw_resume");
+                let mut body = body;
+                let (rc_ctor, _) = self.resume_context_ctor();
+                self.rewrite_tail_rcontext_resume(&mut body, &context, &raw, &rc_ctor);
+                let mut free = BTreeSet::new();
+                collect_free_vars(&body, &BTreeSet::new(), &mut free);
+                params.push(raw.clone());
+                let body = if free.contains(&context) {
+                    let pair = self.wrap_raw_context(&raw, &marker);
+                    let_in(context, pair, body)
+                } else {
+                    body
+                };
+                (HandlerKind::CaptureCont, body)
+            } else if let Some(resume_var) = captured_resume {
+                let raw = self.fresh.fresh("_raw_resume");
+                let clo = self.wrap_raw_resume(&raw, &marker);
+                params.push(raw);
+                (HandlerKind::CaptureCont, let_in(resume_var, clo, body))
+            } else if stops {
                 (HandlerKind::TailResumptive, resume_expr(body))
             } else {
-                match self.op_clause(clause, is_ctl, body, &marker, &scope) {
+                match self.op_clause(clause, is_ctl, is_fun_op, body, &marker, &scope) {
                     Ok(clause) => clause,
                     Err(error) => {
                         let stop = self.stop_or_error(error)?.expr;
@@ -433,7 +717,8 @@ impl LowerCtx {
                 }
             };
             handlers.push(FrontendHandler {
-                op: self.op_label(&clause.name),
+                op: op_label,
+                effect_match: None,
                 params,
                 kind,
                 body,
@@ -459,6 +744,7 @@ impl LowerCtx {
                 throw_expr(self.unwind(&marker, Exit::Run, run))
             };
             let clause = self.unless_unwind(&x, clause);
+            let clause = let_in(mask::EXN_CATCH_MARK, var(&x), clause);
             res = try_catch(res, x, clause);
         }
         if handlers.is_empty() {
@@ -494,9 +780,28 @@ impl LowerCtx {
         })
     }
 
+    /// Whether the symbol `sym` is a declared effect operation (`fun`, `ctl`, `final ctl`, or `val`).
+    pub(super) fn is_effect_op_sym(&self, sym: &str) -> bool {
+        let key = mask::eff_of_op_key(sym);
+        self.effect_ops.contains_key(&key)
+            || self
+                .scope
+                .env
+                .modules
+                .values()
+                .any(|m| m.names.iter().any(|n| n.name == key))
+    }
+
     /// Whether the operation `label` is declared as `ctl` or `final ctl`.
     fn is_ctl(&self, label: &str) -> bool {
         let name = ctl_name(label);
+        self.effect_ops.contains_key(&name)
+            || (self.scope.env.modules.values()).any(|m| m.names.iter().any(|n| n.name == name))
+    }
+
+    /// Whether the operation `label` is declared as `fun`.
+    fn is_fun_op(&self, label: &str) -> bool {
+        let name = fun_name(label);
         self.effect_ops.contains_key(&name)
             || (self.scope.env.modules.values()).any(|m| m.names.iter().any(|n| n.name == name))
     }
@@ -506,13 +811,14 @@ impl LowerCtx {
         &mut self,
         clause: &OpClause<'_>,
         is_ctl: bool,
+        is_fun_op: bool,
         mut body: FrontendExpr,
         marker: &str,
         scope: &BTreeSet<String>,
     ) -> Result<(HandlerKind, FrontendExpr), String> {
         let tail = HandlerKind::TailResumptive;
         if clause.sort == OpSort::Fun {
-            if !is_ctl {
+            if !is_ctl && !is_fun_op {
                 return Ok((tail, resume_expr(body)));
             }
             let value = self.exit(Exit::Resumed, vec![body]);
@@ -524,6 +830,15 @@ impl LowerCtx {
         if !is_ctl {
             // `resume` gives the value of the operation: nothing can tell its place to unwind.
             if clause.sort != OpSort::FinalCtl && last && every {
+                if is_fun_op {
+                    map_tails(&mut body, &mut |part| match resumed(part) {
+                        Ok(v) | Err(v) => v,
+                    });
+                    let value = self.exit(Exit::Resumed, vec![body]);
+                    let x = self.fresh.fresh("_ex");
+                    let raise = self.unwind(marker, Exit::Raise, var(&x));
+                    return Ok((tail, resume_expr(try_catch(value, x, raise))));
+                }
                 map_tails(&mut body, &mut |part| match resumed(part) {
                     Ok(v) | Err(v) => v,
                 });
@@ -681,14 +996,223 @@ impl LowerCtx {
         try_catch(body, x, received)
     }
 
+    /// Build the `(resume, resume_shallow, finalize)` closure triple for a `raw ctl` clause's
+    /// `rcontext` (ADR 0463, ADR 0464). All three share the same `__EffRawCtx(deep, shallow)`
+    /// capture and one-shot consumption flag.
+    fn wrap_raw_resume(&mut self, raw: &str, marker: &str) -> FrontendExpr {
+        self.ctors
+            .register_fixed("__EffRawCtx".to_owned(), mimoid::mcore::TAG_EFF_RAW_CTX, 2);
+        let rv = self.fresh.fresh("_resume_value");
+        let deep = self.fresh.fresh("_raw_deep");
+        let shallow = self.fresh.fresh("_raw_shallow");
+        let resumed = self.exit(Exit::Resumed, vec![var(&rv)]);
+        let call = call_clo(var(&deep), vec![resumed]);
+        let unpacked = case_expr(
+            var(raw),
+            vec![FrontendAlt {
+                tag: mimoid::mcore::TAG_EFF_RAW_CTX,
+                ctor_name: "__EffRawCtx".to_owned(),
+                bindings: vec![deep, shallow],
+                body: call,
+            }],
+            None,
+        );
+        let body = self.receive(marker, unpacked);
+        let clo_scope = BTreeSet::from([raw.to_owned(), marker.to_owned()]);
+        self.lift_closure(vec![rv], body, &clo_scope)
+    }
+
+    fn wrap_raw_context(&mut self, raw: &str, marker: &str) -> FrontendExpr {
+        self.ctors
+            .register_fixed("__EffRawCtx".to_owned(), mimoid::mcore::TAG_EFF_RAW_CTX, 2);
+        let resumed_flag = self.fresh.fresh("_rcontext_resumed");
+        let finalized_flag = self.fresh.fresh("_rcontext_finalized");
+        let clo_scope = BTreeSet::from([
+            raw.to_owned(),
+            marker.to_owned(),
+            resumed_flag.clone(),
+            finalized_flag.clone(),
+        ]);
+        let guard = |cx: &mut Self, use_shallow: bool, is_finalize: bool, value: FrontendExpr| {
+            let deep = cx.fresh.fresh("_raw_deep");
+            let shallow = cx.fresh.fresh("_raw_shallow");
+            let chosen = if use_shallow { &shallow } else { &deep };
+            let call = call_clo(var(chosen), vec![value]);
+            let unpacked = case_expr(
+                var(raw),
+                vec![FrontendAlt {
+                    tag: mimoid::mcore::TAG_EFF_RAW_CTX,
+                    ctor_name: "__EffRawCtx".to_owned(),
+                    bindings: vec![deep, shallow],
+                    body: call,
+                }],
+                None,
+            );
+            let run = cx.receive(marker, unpacked);
+            let (flag, next_val) = if is_finalize {
+                (&finalized_flag, bool_lit(true))
+            } else {
+                (&resumed_flag, bool_lit(true))
+            };
+            let mark = prim(PrimOp::RefSet, vec![var(flag), next_val]);
+            let proceed = then(&mut cx.fresh, mark, run);
+            let exn = ModulePath::from_dotted("std/core/exn");
+            let (info_sym, info_tag) = ctor_symbol(&exn, "ExnError");
+            cx.ctors.register_fixed(info_sym.clone(), info_tag, 0);
+            let info = make_con(info_tag, info_sym, Vec::new());
+            let (exn_sym, exn_tag) = ctor_symbol(&exn, "Exception");
+            cx.ctors.register_fixed(exn_sym.clone(), exn_tag, 2);
+            let consumed = make_con(
+                exn_tag,
+                exn_sym,
+                vec![str_lit("raw continuation already consumed"), info],
+            );
+            let rejected = if is_finalize {
+                if_else(
+                    prim(PrimOp::RefGet, vec![var(&finalized_flag)]),
+                    bool_lit(true),
+                    prim(PrimOp::RefGet, vec![var(&resumed_flag)]),
+                )
+            } else {
+                prim(PrimOp::RefGet, vec![var(&finalized_flag)])
+            };
+            if_else(rejected, throw_expr(consumed), proceed)
+        };
+        let rv = self.fresh.fresh("_raw_value");
+        let resumed = self.exit(Exit::Resumed, vec![var(&rv)]);
+        let resume_body = guard(self, false, false, resumed);
+        let resume_clo = self.lift_closure(vec![rv], resume_body, &clo_scope);
+
+        let sv = self.fresh.fresh("_raw_shallow_value");
+        let shallow_resumed = self.exit(Exit::Resumed, vec![var(&sv)]);
+        let shallow_body = guard(self, true, false, shallow_resumed);
+        let shallow_clo = self.lift_closure(vec![sv], shallow_body, &clo_scope);
+
+        let fv = self.fresh.fresh("_raw_final");
+        let finalized = self.unwind(marker, Exit::Done, var(&fv));
+        let finalize_body = guard(self, false, true, finalized);
+        let finalize_clo = self.lift_closure(vec![fv], finalize_body, &clo_scope);
+
+        let (ctor, tag) = self.internal_ctor("@ResumeContext", 3);
+        let triple = make_con(tag, ctor, vec![resume_clo, shallow_clo, finalize_clo]);
+        let_in(
+            finalized_flag,
+            prim(PrimOp::RefNew, vec![bool_lit(false)]),
+            let_in(
+                resumed_flag,
+                prim(PrimOp::RefNew, vec![bool_lit(false)]),
+                triple,
+            ),
+        )
+    }
+
+    /// Rewrites tail-position `rcontext.resume(arg)` calls directly to `deep(Exit::Resumed(arg))`
+    /// when no prior expression on the path can touch `context`, avoiding redundant per-call
+    /// `receive(marker, ...)` frames and `@ResumeContext` wrappers.
+    fn rewrite_tail_rcontext_resume(
+        &mut self,
+        expr: &mut FrontendExpr,
+        context: &str,
+        raw: &str,
+        rc_ctor: &str,
+    ) {
+        let free_contains = |e: &FrontendExpr, name: &str| {
+            let mut free = BTreeSet::new();
+            collect_free_vars(e, &BTreeSet::new(), &mut free);
+            free.contains(name)
+        };
+        match expr {
+            FrontendExpr::Let {
+                name, value, body, ..
+            } => {
+                if name != context && !free_contains(value, context) {
+                    self.rewrite_tail_rcontext_resume(body, context, raw, rc_ctor);
+                }
+            }
+            FrontendExpr::If {
+                cond,
+                then_br,
+                else_br,
+            } => {
+                if !free_contains(cond, context) {
+                    self.rewrite_tail_rcontext_resume(then_br, context, raw, rc_ctor);
+                    self.rewrite_tail_rcontext_resume(else_br, context, raw, rc_ctor);
+                }
+            }
+            FrontendExpr::Case {
+                scrutinee,
+                alts,
+                default,
+            } => {
+                let direct_resume = matches!(scrutinee.as_ref(), FrontendExpr::Var(v) if v == context)
+                    && default.is_none()
+                    && alts.len() == 1
+                    && alts[0].ctor_name == rc_ctor
+                    && alts[0].bindings.len() == 3
+                    && match &alts[0].body {
+                        FrontendExpr::CallClosure { closure, args, .. } => {
+                            matches!(closure.as_ref(), FrontendExpr::Var(v) if v == &alts[0].bindings[0])
+                                && args.len() == 1
+                                && !free_contains(&args[0], context)
+                        }
+                        _ => false,
+                    };
+                if direct_resume {
+                    let arg = match &mut alts[0].body {
+                        FrontendExpr::CallClosure { args, .. } => {
+                            std::mem::replace(&mut args[0], unit())
+                        }
+                        _ => unreachable!(),
+                    };
+                    self.ctors.register_fixed(
+                        "__EffRawCtx".to_owned(),
+                        mimoid::mcore::TAG_EFF_RAW_CTX,
+                        2,
+                    );
+                    let deep = self.fresh.fresh("_raw_deep");
+                    let shallow = self.fresh.fresh("_raw_shallow");
+                    let resumed = self.exit(Exit::Resumed, vec![arg]);
+                    let body = call_clo(var(&deep), vec![resumed]);
+                    *expr = case_expr(
+                        var(raw),
+                        vec![FrontendAlt {
+                            tag: mimoid::mcore::TAG_EFF_RAW_CTX,
+                            ctor_name: "__EffRawCtx".to_owned(),
+                            bindings: vec![deep, shallow],
+                            body,
+                        }],
+                        None,
+                    );
+                    return;
+                }
+                if !free_contains(scrutinee, context) {
+                    for alt in alts {
+                        if !alt.bindings.iter().any(|b| b == context) {
+                            self.rewrite_tail_rcontext_resume(&mut alt.body, context, raw, rc_ctor);
+                        }
+                    }
+                    if let Some(d) = default {
+                        self.rewrite_tail_rcontext_resume(d, context, raw, rc_ctor);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The constructor for a `raw ctl` clause's `(resume, resume_shallow, finalize)` triple.
+    pub(super) fn resume_context_ctor(&mut self) -> (String, u32) {
+        self.internal_ctor("@ResumeContext", 3)
+    }
+
     /// The operation `label` with `args`.
     pub(super) fn operate(&mut self, label: String, args: Vec<FrontendExpr>) -> FrontendExpr {
         if !self.scope.has_main {
             return throw_expr(str_lit(format!("unhandled algebraic effect `{label}`")));
         }
-        let is_ctl = self.is_ctl(&label);
+        let wraps_exit = self.is_ctl(&label) || self.is_fun_op(&label);
         let result = perform(None, label, args);
-        if !is_ctl {
+        if !wraps_exit {
             return result;
         }
         let [r, v] = ["_r", "_v"].map(|n| self.fresh.fresh(n));

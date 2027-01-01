@@ -45,6 +45,19 @@ pub const EMBEDDED: &[(&str, &str)] = &[
         "scala/StringOrder.scala",
         include_str!("../lib/scala/StringOrder.scala"),
     ),
+    (
+        "scala/ByteArrayOutputStream.scala",
+        include_str!("../lib/scala/ByteArrayOutputStream.scala"),
+    ),
+    (
+        "scala/JdkCompat.scala",
+        include_str!("../lib/scala/JdkCompat.scala"),
+    ),
+    ("scala/Maps.scala", include_str!("../lib/scala/Maps.scala")),
+    (
+        "scala/CollectionCompat.scala",
+        include_str!("../lib/scala/CollectionCompat.scala"),
+    ),
 ];
 
 pub(crate) const STDLIB_INPUT_BASE: usize = 10_000;
@@ -129,7 +142,16 @@ fn add_stdlib_aliases(iface: &mut ModuleInterface) {
             }
         } else if m.path == ModulePath::from_dotted("scala.collection.immutable") {
             for n in &m.names {
-                if n.name == "List" {
+                if matches!(n.name.as_str(), "List" | "Map" | "Set") {
+                    extras
+                        .entry(ModulePath::from_dotted("scala"))
+                        .or_default()
+                        .push(n.clone());
+                }
+            }
+        } else if m.path == ModulePath::from_dotted("scala.collection") {
+            for n in &m.names {
+                if matches!(n.name.as_str(), "Iterator" | "Iterable") {
                     extras
                         .entry(ModulePath::from_dotted("scala"))
                         .or_default()
@@ -156,6 +178,8 @@ fn hidden_target_symbol(n: &ExportedName) -> Option<&str> {
     if let Some(rest) = n.name.strip_prefix("%sig:") {
         Some(rest)
     } else if let Some(rest) = n.name.strip_prefix("%val:") {
+        Some(rest)
+    } else if let Some(rest) = n.name.strip_prefix("%vis:") {
         Some(rest)
     } else if let Some(rest) = n.name.strip_prefix("%class:") {
         Some(rest)
@@ -270,7 +294,8 @@ fn collect_expr_refs(e: &FrontendExpr, fn_refs: &mut Vec<String>, ctor_refs: &mu
             | FrontendExpr::BigIntLit { .. }
             | FrontendExpr::FloatLit(_)
             | FrontendExpr::UnitLit
-            | FrontendExpr::Erased => {}
+            | FrontendExpr::MakeEffectWitness { .. } => {}
+            FrontendExpr::Erased => {}
             FrontendExpr::Let { value, body, .. } => {
                 stack.push(value);
                 stack.push(body);

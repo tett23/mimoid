@@ -146,40 +146,49 @@ pub fn emit_coff_obj(obj: &NativeObject, _os: NativeOsKind) -> Vec<u8> {
                     }
                 }
             }
-            RelocKind::X86LeaRipRel32 => match &r.target {
-                RelocTarget::Rodata(off) => {
-                    text[r.offset..r.offset + 4].copy_from_slice(&(*off as i32).to_le_bytes());
-                    relocs.push(CoffReloc {
-                        virtual_address: r.offset as u32,
-                        symbol_index: rdata_sym_idx,
-                        reloc_type: IMAGE_REL_AMD64_REL32,
-                    });
-                }
-                RelocTarget::Data(off) => {
-                    text[r.offset..r.offset + 4].copy_from_slice(&(*off as i32).to_le_bytes());
-                    relocs.push(CoffReloc {
-                        virtual_address: r.offset as u32,
-                        symbol_index: bss_sym_idx,
-                        reloc_type: IMAGE_REL_AMD64_REL32,
-                    });
-                }
-                RelocTarget::Func(name) => {
-                    if let Some(&target_off) = sym_offsets.get(name) {
-                        let rel = target_off as isize - (r.offset as isize + 4);
-                        text[r.offset..r.offset + 4].copy_from_slice(&(rel as i32).to_le_bytes());
-                    } else if let Some(&sidx) = sym_idx_map.get(name) {
-                        text[r.offset..r.offset + 4].copy_from_slice(&0i32.to_le_bytes());
+            RelocKind::X86LeaRipRel32 | RelocKind::X86CmpRipRel32 => {
+                let (reloc_type, adj) = if r.kind == RelocKind::X86CmpRipRel32 {
+                    (5u16, 5isize) // IMAGE_REL_AMD64_REL32_1
+                } else {
+                    (IMAGE_REL_AMD64_REL32, 4isize)
+                };
+                match &r.target {
+                    RelocTarget::Rodata(off) => {
+                        text[r.offset..r.offset + 4].copy_from_slice(&(*off as i32).to_le_bytes());
                         relocs.push(CoffReloc {
                             virtual_address: r.offset as u32,
-                            symbol_index: sidx,
-                            reloc_type: IMAGE_REL_AMD64_REL32,
+                            symbol_index: rdata_sym_idx,
+                            reloc_type,
                         });
                     }
+                    RelocTarget::Data(off) => {
+                        text[r.offset..r.offset + 4].copy_from_slice(&(*off as i32).to_le_bytes());
+                        relocs.push(CoffReloc {
+                            virtual_address: r.offset as u32,
+                            symbol_index: bss_sym_idx,
+                            reloc_type,
+                        });
+                    }
+                    RelocTarget::Func(name) => {
+                        if let Some(&target_off) = sym_offsets.get(name) {
+                            let rel = target_off as isize - (r.offset as isize + adj);
+                            text[r.offset..r.offset + 4]
+                                .copy_from_slice(&(rel as i32).to_le_bytes());
+                        } else if let Some(&sidx) = sym_idx_map.get(name) {
+                            text[r.offset..r.offset + 4].copy_from_slice(&0i32.to_le_bytes());
+                            relocs.push(CoffReloc {
+                                virtual_address: r.offset as u32,
+                                symbol_index: sidx,
+                                reloc_type,
+                            });
+                        }
+                    }
                 }
-            },
+            }
             RelocKind::Aarch64Call26
             | RelocKind::Aarch64Jump26
-            | RelocKind::Aarch64AdrpAddPage21 => {}
+            | RelocKind::Aarch64AdrpAddPage21
+            | RelocKind::Aarch64AdrpLdrPage21 => {}
         }
     }
 

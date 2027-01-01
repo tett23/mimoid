@@ -1,4 +1,4 @@
-//! `deriving Generic` (ADR 0221).
+//! Stock `Generic` and direct-newtype `Generic1` derivation.
 
 use super::functor::field_types_at;
 use super::{P, Stock, bare_name, pat, text};
@@ -54,21 +54,50 @@ fn marks(cd: &CstNode) -> Vec<Option<char>> {
     args.chain(fields).collect()
 }
 
-pub(super) fn derive(t: &Stock<'_>) -> Result<String, String> {
+pub(super) fn derive(t: &Stock<'_>, one: bool) -> Result<String, String> {
     let s = t.shape;
     let is_newtype = t.dd.kind == "NewtypeDecl";
     let args = t.args.clone().unwrap_or_else(|| s.params.clone());
-    let ty = if args.is_empty() {
+    let (class, rep_type, from_name, to_name, field_ctor, instance_args) = if one {
+        let unsupported =
+            || "deriving Generic1 is not supported (ADR 0221) for this shape (ADR 0384)".to_owned();
+        let (last, remaining) = s.params.split_last().ok_or_else(unsupported)?;
+        let last_param = t.dd.child_rules("TyParam").into_iter().last();
+        let kind = last_param.and_then(|p| p.child_rule("TypeExpr")).map(text);
+        let result_kind =
+            t.dd.child_rule("KindSig")
+                .and_then(|sig| sig.child_rule("TypeExpr"))
+                .map(text);
+        let is_type =
+            |kind: Option<&str>| matches!(kind, None | Some("Type" | "Data.Kind.Type" | "*"));
+        let ctors = t.dd.child_rules("ConDef");
+        let [ctor] = ctors.as_slice() else {
+            return Err(unsupported());
+        };
+        if !is_newtype
+            || t.args.is_some()
+            || !is_type(kind.as_deref())
+            || !is_type(result_kind.as_deref())
+            || !field_types_at(ctor, &s.params, &args, t.synonyms)
+                .is_some_and(|types| types.as_slice() == std::slice::from_ref(last))
+        {
+            return Err(unsupported());
+        }
+        ("Generic1", "Rep1", "from1", "to1", "Par1", remaining)
+    } else {
+        ("Generic", "Rep", "from", "to", "K1", args.as_slice())
+    };
+    let ty = if instance_args.is_empty() {
         s.name.clone()
     } else {
-        format!("({} {})", s.name, args.join(" "))
+        format!("({} {})", s.name, instance_args.join(" "))
     };
     let mut sums = Vec::new();
     let (mut from, mut to) = (String::new(), String::new());
     for (i, (cd, (c, n, fields))) in t.dd.child_rules("ConDef").iter().zip(&s.ctors).enumerate() {
         let types = field_types_at(cd, &s.params, &args, t.synonyms).ok_or_else(|| {
             format!(
-                "cannot derive an instance of 'Generic' for '{}': a field of the constructor '{c}' has a type that is not supported",
+                "cannot derive an instance of '{class}' for '{}': a field of the constructor '{c}' has a type that is not supported",
                 s.name
             )
         })?;
@@ -89,8 +118,13 @@ pub(super) fn derive(t: &Stock<'_>) -> Result<String, String> {
             } else {
                 "DecidedLazy"
             };
+            let field_rep = if one {
+                format!("{P}Par1")
+            } else {
+                format!("({P}Rec0 {ty})")
+            };
             selectors.push(format!(
-                "({P}S1 ('{P}MetaSel {name} '{P}NoSourceUnpackedness '{P}{source} '{P}{decided}) ({P}Rec0 {ty}))"
+                "({P}S1 ('{P}MetaSel {name} '{P}NoSourceUnpackedness '{P}{source} '{P}{decided}) {field_rep})"
             ));
         }
         let fixity = if cd.child_rule(INFIX_CON).is_some() {
@@ -113,12 +147,14 @@ pub(super) fn derive(t: &Stock<'_>) -> Result<String, String> {
             promoted_bool(!fields.is_empty()),
             balanced(&selectors, ":*:", &format!("{P}U1"))
         ));
-        let values: Vec<String> = (0..*n).map(|i| format!("({P}M1 ({P}K1 a{i}))")).collect();
+        let values: Vec<String> = (0..*n)
+            .map(|i| format!("({P}M1 ({P}{field_ctor} a{i}))"))
+            .collect();
         let product = format!("({P}M1 {})", balanced(&values, ":*:", &format!("{P}U1")));
         let value = injected(product, i, s.ctors.len());
         let con = pat(c, *n, "a");
-        from.push_str(&format!("  from {con} = {P}M1 {value}\n"));
-        to.push_str(&format!("  to ({P}M1 {value}) = {con}\n"));
+        from.push_str(&format!("  {from_name} {con} = {P}M1 {value}\n"));
+        to.push_str(&format!("  {to_name} ({P}M1 {value}) = {con}\n"));
     }
     if s.ctors.is_empty() {
         from = format!("  from x = {P}M1 (case x of {{ }})\n");
@@ -126,7 +162,7 @@ pub(super) fn derive(t: &Stock<'_>) -> Result<String, String> {
     }
     let rep = balanced(&sums, ":+:", &format!("{P}V1"));
     Ok(format!(
-        "instance {P}Generic {ty} where\n  type {P}Rep {ty} = {P}D1 ('{P}MetaData {} {} \"main\" {}) {rep}\n{from}{to}",
+        "instance {P}{class} {ty} where\n  type {P}{rep_type} {ty} = {P}D1 ('{P}MetaData {} {} \"main\" {}) {rep}\n{from}{to}",
         literal(bare_name(&s.name)),
         literal(t.module),
         promoted_bool(is_newtype)

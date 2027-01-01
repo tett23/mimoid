@@ -44,7 +44,7 @@ instance Alternative Proxy where
 -- Only an IOException makes the second action run.
 instance Alternative IO where
   empty = ioError (userError "mzero")
-  m <|> n = m `catch` \e -> case e of IOException _ _ _ _ _ -> n
+  m <|> n = m `catch` \e -> case e of IOError _ _ _ _ _ _ -> n
 
 instance MonadPlus Maybe
 

@@ -31,10 +31,23 @@ module GHC.Internal.Exception
   , catch
   , try
   , evaluate
+  , MaskingState (..)
+  , getMaskingState
+  , prim'threadGetMask
+  , prim'threadSetMask
+  , prim'threadRaisePending
+  , prim'threadHoldDelta
+  , prim'threadGetExcAsync
+  , prim'threadSetExcAsync
+  , prim'catch
+  , prim'throwIO
+  , prim'holdTurn
+  , BlockedIndefinitelyOnSTM (..)
   , Prim'Str
   , unpackStr
   ) where
 
+import GHC.Internal.CInt (CInt)
 import GHC.Internal.Handle (Handle, handleNumber)
 
 -- Types at run time --------------------------------------------------------------------
@@ -336,17 +349,24 @@ instance Show IOErrorType where
     OtherError -> prim'strPack "failed"
     UnsatisfiedConstraints -> prim'strPack "unsatisfied constraints"))
 
--- The kind, the function, the description, the handle and the file.
-data IOException = IOException IOErrorType String String (Maybe Handle) (Maybe FilePath)
+-- Matches GHC 9.10.3's IOException record layout.
+data IOException = IOError
+  { ioe_handle :: Maybe Handle
+  , ioe_type :: IOErrorType
+  , ioe_location :: String
+  , ioe_description :: String
+  , ioe_errno :: Maybe CInt
+  , ioe_filename :: Maybe FilePath
+  }
 
 instance Eq IOException where
-  IOException t loc desc h file == IOException t' loc' desc' h' file' =
-    t == t' && loc == loc' && desc == desc' && h == h' && file == file'
+  IOError h t loc desc errno file == IOError h' t' loc' desc' errno' file' =
+    h == h' && t == t' && loc == loc' && desc == desc' && errno == errno' && file == file'
 
 type IOError = IOException
 
 instance Show IOException where
-  showsPrec _ (IOException t loc desc h file) =
+  showsPrec _ (IOError h t loc desc _ file) =
     (case (file, h) of
       (Just f, _) -> showString f . showString ": "
       (Nothing, Just n) -> shows n . showString ": "
@@ -358,7 +378,7 @@ instance Show IOException where
 instance Exception IOException
 
 userError :: String -> IOError
-userError s = IOException UserError "" s Nothing Nothing
+userError s = IOError Nothing UserError "" s Nothing Nothing
 
 -- Functions ----------------------------------------------------------------------------
 
@@ -366,6 +386,54 @@ prim'throw :: SomeException -> a
 prim'throwIO :: SomeException -> IO a
 prim'catch :: IO a -> (SomeException -> IO a) -> IO a
 prim'hPutBytes :: Int -> Prim'Str -> Int -> IO Int
+prim'threadGetMask :: IO Int
+prim'threadSetMask :: Int -> IO Int
+prim'threadRaisePending :: Int -> IO Int
+prim'threadHoldDelta :: Int -> IO Int
+prim'threadGetExcAsync :: IO Int
+prim'threadSetExcAsync :: Int -> IO Int
+
+data BlockedIndefinitelyOnSTM = BlockedIndefinitelyOnSTM
+
+instance Show BlockedIndefinitelyOnSTM where
+  showsPrec _ _ = showString "thread blocked indefinitely in an STM transaction"
+
+instance Exception BlockedIndefinitelyOnSTM
+
+data MaskingState
+  = Unmasked
+  | MaskedInterruptible
+  | MaskedUninterruptible
+
+tagMaskingState :: MaskingState -> Int
+tagMaskingState m = case m of
+  Unmasked -> 0
+  MaskedInterruptible -> 1
+  MaskedUninterruptible -> 2
+
+instance Eq MaskingState where
+  a == b = tagMaskingState a == tagMaskingState b
+
+instance Ord MaskingState where
+  compare a b = compare (tagMaskingState a) (tagMaskingState b)
+
+instance Show MaskingState where
+  showsPrec _ m = showString (case m of
+    Unmasked -> "Unmasked"
+    MaskedInterruptible -> "MaskedInterruptible"
+    MaskedUninterruptible -> "MaskedUninterruptible")
+
+getMaskingState :: IO MaskingState
+getMaskingState = do
+  m <- prim'threadGetMask
+  return (if m == 0 then Unmasked else if m == 1 then MaskedInterruptible else MaskedUninterruptible)
+
+prim'holdTurn :: IO a -> IO a
+prim'holdTurn io = do
+  _ <- prim'threadHoldDelta 1
+  r <- prim'catch io (\se -> prim'threadHoldDelta (0 - 1) >> prim'throwIO se)
+  _ <- prim'threadHoldDelta (0 - 1)
+  return r
 
 throw :: Exception e => e -> a
 throw e = prim'throw (toException e)
@@ -377,9 +445,17 @@ ioError :: IOError -> IO a
 ioError = throwIO
 
 catch :: Exception e => IO a -> (e -> IO a) -> IO a
-catch m h = prim'catch m (\se -> case fromException se of
-  Just e -> h e
-  Nothing -> prim'throwIO se)
+catch m h = do
+  prev <- prim'threadGetMask
+  prim'catch m (\se -> case fromException se of
+    Just e -> do
+      _ <- prim'threadSetExcAsync 0
+      let hmask = if prev < 1 then 1 else prev
+      _ <- prim'threadSetMask hmask
+      r <- prim'catch (h e) (\se2 -> prim'threadSetMask prev >> prim'throwIO se2)
+      _ <- prim'threadSetMask prev
+      if prev == 0 then prim'threadRaisePending 0 >> return r else return r
+    Nothing -> prim'throwIO se)
 
 try :: Exception e => IO a -> IO (Either e a)
 try m = catch (m >>= \a -> return (Right a)) (\e -> return (Left e))
@@ -429,7 +505,7 @@ uncaughtException (SomeException e) = case cast e of
   where
     outputVanished :: Maybe IOException -> Bool
     outputVanished r = case r of
-      Just (IOException ResourceVanished _ _ (Just h) _) -> handleNumber h == 1
+      Just (IOError (Just h) ResourceVanished _ _ _ _) -> handleNumber h == 1
       _ -> False
     first :: Int -> String -> String
     first n s = if n == 0 then "" else case s of

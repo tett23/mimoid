@@ -606,13 +606,13 @@ missing bytes: does not exist missing
     }
     assert_output("linked with C", &run, 0, &expected, b"");
 
-    // wasm32-wasip1 has no files.
+    // wasm32-wasip1 has no `.` preopen here and no write modes (ADR 0382).
     let src = format!(
         "{}  report \"open\" (openAndClose ReadMode \"a.txt\")\n  report \"write\" (writeFile \"a.txt\" \"\")\n",
         include_str!("adr0196/files_header.hs")
     );
     let run = run_wasi(&compile(&src), b"");
-    let expected = "open: unsupported operation a.txt\nwrite: unsupported operation a.txt\n";
+    let expected = "open: permission denied a.txt\nwrite: unsupported operation a.txt\n";
     assert_output("wasm32-wasip1", &run, 0, expected, b"");
 }
 
@@ -781,4 +781,53 @@ fn adr0197_i11_other_handles_match_ghc() {
     let run = run(&mut Linked::new(src).command(), stdin);
     assert_eq!(run.status.code(), Some(1), "{run:?}");
     assert_eq!(String::from_utf8_lossy(&run.stdout), stdout);
+}
+
+#[test]
+fn adr0379_i1_i2_i3_a1_a2_reads_lazy_text_files() {
+    let linked = Linked::new(
+        r#"
+module Main where
+import Control.Exception (IOException, evaluate, try)
+import Data.Int (Int64)
+import qualified Data.Text.Lazy as L
+import qualified Data.Text.Lazy.IO as TL
+import System.IO (IOMode(WriteMode), hClose, openFile)
+import System.IO.Error (isDoesNotExistError)
+
+main :: IO ()
+main = do
+  missing <- try (TL.readFile "missing") :: IO (Either IOException L.Text)
+  print (either isDoesNotExistError (const False) missing)
+  empty <- TL.readFile "empty"
+  print (L.null empty)
+  hClose =<< openFile "empty" WriteMode
+  valid <- TL.readFile "valid"
+  print (L.unpack (L.drop 4094 valid))
+  hClose =<< openFile "valid" WriteMode
+  invalid <- TL.readFile "invalid"
+  print (L.head invalid)
+  print (L.head invalid)
+  result <- try (evaluate (L.length invalid)) :: IO (Either IOException Int64)
+  print (either (const True) (const False) result)
+  hClose =<< openFile "invalid" WriteMode
+  putStrLn "closed"
+"#,
+    );
+    fs::write(linked.dir.join("empty"), b"").expect("write empty");
+    let mut valid = vec![b'a'; 4095];
+    valid.extend_from_slice("あ\nz".as_bytes());
+    fs::write(linked.dir.join("valid"), valid).expect("write valid");
+    let mut invalid = vec![b'a'; 65536];
+    invalid.push(255);
+    fs::write(linked.dir.join("invalid"), invalid).expect("write invalid");
+
+    let run = run(&mut linked.command(), b"");
+    assert_output(
+        "lazy text input",
+        &run,
+        0,
+        "True\nTrue\n\"a\\12354\\nz\"\n'a'\n'a'\nTrue\nclosed\n",
+        b"",
+    );
 }

@@ -135,6 +135,7 @@ pub(crate) fn inst_defs_uses(
             (Some(*dst), Vec::new(), Vec::new(), false)
         }
         SsaInst::ExcThrow { val } => (None, vec![*val], Vec::new(), false),
+        SsaInst::Safepoint => (None, Vec::new(), Vec::new(), false),
         SsaInst::AllocThunk { dst, captures, .. } => {
             (Some(*dst), Vec::new(), captures.clone(), true)
         }
@@ -828,9 +829,11 @@ pub enum RelocKind {
     Aarch64Call26,
     Aarch64Jump26,
     Aarch64AdrpAddPage21,
+    Aarch64AdrpLdrPage21,
     X86CallRel32,
     X86JmpRel32,
     X86LeaRipRel32,
+    X86CmpRipRel32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1079,6 +1082,12 @@ pub struct RodataPool {
     /// Data offset of the function that waits for a thunk that another thread evaluates, when
     /// the program makes threads (ADR 0216).
     pub thunk_wait: Option<usize>,
+    /// Data offset of the four opt-in safepoint thread-state words (`MASK`, `HOLD`, `THREAD`,
+    /// `EXC_ASYNC`) followed by the shared non-swapped request mark word (root ADR 0250, 0459).
+    pub safepoint_state: Option<usize>,
+    /// Data offset of the `rt_safepoint` function pointer, allocated only when `safepoints` is
+    /// enabled and the program contains at least one `SsaInst::Safepoint` (root ADR 0250).
+    pub safepoint_fn: Option<usize>,
 }
 
 /// Rodata and data-section layout used to report cyclic thunks (ADR 0161) and to place CAF
@@ -1123,6 +1132,46 @@ pub(crate) const THREAD_STATE_WORDS: [usize; 11] = [
     DATA_OFF_CALL_OWNER,
 ];
 
+/// Extra per-thread words appended after `THREAD_STATE_WORDS` when `safepoints` is enabled
+/// (root ADR 0250, 0459): `MASK`, `HOLD`, `THREAD`, `EXC_ASYNC`, followed by the shared
+/// non-swapped request mark word.
+pub(crate) const SAFEPOINT_EXTRA_WORDS: usize = 4;
+pub(crate) const SAFEPOINT_MASK_OFF: usize = 0;
+pub(crate) const SAFEPOINT_HOLD_OFF: usize = 8;
+pub(crate) const SAFEPOINT_THREAD_OFF: usize = 16;
+pub(crate) const SAFEPOINT_EXC_ASYNC_OFF: usize = 24;
+#[allow(dead_code)] // Read by safepoint fast-path lowering (root ADR 0250) and tests (0459).
+pub(crate) const SAFEPOINT_REQUEST_OFF: usize = 32;
+pub(crate) const SAFEPOINT_STATE_BYTES: usize = 5 * 8;
+pub(crate) const SWAP_THREAD_STATE_SYM: &str = "__mimoid_swap_thread_state";
+pub(crate) const SWAP_THREAD_STATE_SAFEPOINTS_SYM: &str = "__mimoid_swap_thread_state_15";
+
+pub(crate) fn thread_state_words(safepoint_state: Option<usize>) -> Vec<usize> {
+    let mut words = THREAD_STATE_WORDS.to_vec();
+    if let Some(base) = safepoint_state {
+        words.extend([
+            base + SAFEPOINT_MASK_OFF,
+            base + SAFEPOINT_HOLD_OFF,
+            base + SAFEPOINT_THREAD_OFF,
+            base + SAFEPOINT_EXC_ASYNC_OFF,
+        ]);
+    }
+    words
+}
+
+pub(crate) fn swap_thread_state_sym(safepoint_state: Option<usize>) -> &'static str {
+    if safepoint_state.is_some() {
+        SWAP_THREAD_STATE_SAFEPOINTS_SYM
+    } else {
+        SWAP_THREAD_STATE_SYM
+    }
+}
+
+const _: () = assert!(SAFEPOINT_EXTRA_WORDS == 4);
+const _: () = assert!(SAFEPOINT_REQUEST_OFF == SAFEPOINT_EXC_ASYNC_OFF + 8);
+const _: () = assert!(SAFEPOINT_STATE_BYTES == SAFEPOINT_REQUEST_OFF + 8);
+const _: () = assert!(SAFEPOINT_STATE_BYTES == (SAFEPOINT_EXTRA_WORDS + 1) * 8);
+
 /// The value of `DATA_OFF_DEPTH` before the first call.
 pub(crate) fn initial_depth(opts: &CompileOptions) -> u64 {
     match opts.limits.default_depth_limit {
@@ -1142,6 +1191,8 @@ impl RodataPool {
             + self.cycle_state.map_or(0, |_| CYCLE_STATE_BYTES)
             + self.bounce_slot.map_or(0, |(_, size)| size)
             + self.thunk_wait.map_or(0, |_| 8)
+            + self.safepoint_state.map_or(0, |_| SAFEPOINT_STATE_BYTES)
+            + self.safepoint_fn.map_or(0, |_| 8)
     }
 }
 
@@ -1461,6 +1512,7 @@ impl RodataPool {
         program: &SsaProgram,
         fn_lookup: &NativeFuncLookup<'_>,
         count_refs: bool,
+        safepoints: bool,
     ) -> Self {
         let mut bytes = Vec::new();
         let mut offsets = SymMap::new();
@@ -1553,6 +1605,8 @@ impl RodataPool {
             cycle_state: None,
             bounce_slot: None,
             thunk_wait: None,
+            safepoint_state: None,
+            safepoint_fn: None,
         };
         // After everything else, so that programs without a candidate keep their layout.
         if program_has_candidates(program, count_refs) {
@@ -1567,6 +1621,12 @@ impl RodataPool {
             .any(|h| h.op == THREAD_FORK_EFFECT)
         {
             pool.thunk_wait = Some(pool.data_size());
+        }
+        if safepoints {
+            pool.safepoint_state = Some(pool.data_size());
+            if program_has_safepoints(program) {
+                pool.safepoint_fn = Some(pool.data_size());
+            }
         }
         pool
     }
@@ -1585,6 +1645,16 @@ pub(crate) fn reachable_runtime_failures(program: &SsaProgram) -> Vec<RuntimeFai
         .into_iter()
         .filter(|&k| in_blocks(k))
         .collect()
+}
+
+/// Returns `true` if any function in `program` contains `SsaInst::Safepoint` (root ADR 0250).
+pub(crate) fn program_has_safepoints(program: &SsaProgram) -> bool {
+    program
+        .funcs
+        .iter()
+        .flat_map(|f| &f.blocks)
+        .flat_map(|b| &b.insts)
+        .any(|i| matches!(i, SsaInst::Safepoint))
 }
 
 fn program_has_thunks(program: &SsaProgram) -> bool {
@@ -1680,6 +1750,7 @@ const EFFECTS_WITH_C: &[(&str, &str)] = &[
     ),
     ("rt_path_access", "getPermissions"),
     ("rt_path_mkdir", "createDirectory"),
+    ("rt_koka_ensure_dir", "ensure-dir"),
     ("rt_path_unlink", "removeFile"),
     ("rt_path_rmdir", "removeDirectory"),
     (
@@ -2458,5 +2529,671 @@ mod tests {
         assert_eq!(payload.len(), 16);
         assert_eq!(&payload[..obj_bytes.len()], &obj_bytes);
         assert_eq!(archive_end, archive.len());
+    }
+
+    mod adr0459 {
+        use super::*;
+        use mimoid_ir::AbiManifest;
+        use mimoid_ir::mcore::{CoreHostEffect, Purity};
+        use mimoid_ir::mssa::{SsaBlock, SsaFunc, SsaTerm};
+        use std::collections::{BTreeMap, BTreeSet};
+        use std::fs;
+        use std::path::{Path, PathBuf};
+        use std::process::Command;
+
+        fn thread_program() -> SsaProgram {
+            let main_fn = SsaFunc {
+                name: "entry".to_owned(),
+                is_pub: true,
+                params: vec![],
+                borrowed_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
+                purity: Purity::TotalPure,
+                ret_type: ValType::SmallInt,
+                num_vregs: 1,
+                vreg_types: vec![ValType::SmallInt],
+                step_func: None,
+                returns_bounce: false,
+                blocks: vec![SsaBlock {
+                    id: 0,
+                    params: vec![],
+                    insts: vec![SsaInst::ConstInt { dst: 0, val: 1 }],
+                    term: SsaTerm::Return { val: 0 },
+                }],
+            };
+            SsaProgram {
+                closure_cycles: Default::default(),
+                origins: Vec::new(),
+                thunk_origins: Default::default(),
+                cafs: Vec::new(),
+                funcs: vec![main_fn],
+                ctors: BTreeMap::new(),
+                host_effects: vec![CoreHostEffect {
+                    eff: None,
+                    op: THREAD_FORK_EFFECT.to_owned(),
+                    params: vec![ValType::HeapPtr],
+                    ret: ValType::SmallInt,
+                    purity: Purity::MutOrHostEffect,
+                    import_module: None,
+                    import_name: None,
+                    metered: false,
+                }],
+                reachable_ctors: None,
+            }
+        }
+
+        fn lib_opts(target: TargetTriple, safepoints: bool) -> CompileOptions {
+            CompileOptions {
+                target,
+                emit: EmitKind::StaticLib,
+                safepoints,
+                ..CompileOptions::for_embedding()
+            }
+        }
+
+        fn emit_object(program: &SsaProgram, opts: &CompileOptions) -> (RodataPool, NativeObject) {
+            let fn_lookup = NativeFuncLookup::from_program(program);
+            let rodata = RodataPool::collect(
+                program,
+                &fn_lookup,
+                opts.counts_mutable_cells(),
+                opts.safepoints,
+            );
+            let obj = match opts.target {
+                TargetTriple::Aarch64AppleDarwin => aarch64::emit_aarch64_program_with_options(
+                    program,
+                    NativeOsKind::Darwin,
+                    opts,
+                    false,
+                ),
+                TargetTriple::Aarch64UnknownLinuxGnu => aarch64::emit_aarch64_program_with_options(
+                    program,
+                    NativeOsKind::LinuxGnu,
+                    opts,
+                    false,
+                ),
+                TargetTriple::X86_64UnknownLinuxGnu => x86_64::emit_x86_64_program_with_options(
+                    program,
+                    NativeOsKind::LinuxGnu,
+                    opts,
+                    false,
+                ),
+                TargetTriple::X86_64UnknownLinuxMusl => x86_64::emit_x86_64_program_with_options(
+                    program,
+                    NativeOsKind::LinuxMusl,
+                    opts,
+                    false,
+                ),
+                TargetTriple::X86_64PcWindowsGnu => x86_64::emit_x86_64_program_with_options(
+                    program,
+                    NativeOsKind::WindowsGnu,
+                    opts,
+                    false,
+                ),
+                TargetTriple::X86_64PcWindowsMsvc => x86_64::emit_x86_64_program_with_options(
+                    program,
+                    NativeOsKind::WindowsMsvc,
+                    opts,
+                    false,
+                ),
+                other => panic!("unsupported native target: {other:?}"),
+            }
+            .expect("emit native object");
+            (rodata, obj)
+        }
+
+        fn sym_exists(obj: &NativeObject, name: &str) -> bool {
+            obj.symbols.iter().any(|s| s.name == name)
+        }
+
+        fn global_sym_exists(obj: &NativeObject, name: &str, darwin: bool) -> bool {
+            let expected = if darwin {
+                format!("_{name}")
+            } else {
+                name.to_owned()
+            };
+            obj.symbols
+                .iter()
+                .any(|s| s.is_global && s.name == expected)
+        }
+
+        fn temp_dir(tag: &str) -> PathBuf {
+            let dir = std::env::temp_dir().join(format!(
+                "mimoid_adr0459_{tag}_{}_{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).expect("create temp dir");
+            dir
+        }
+
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        fn host_target() -> TargetTriple {
+            TargetTriple::Aarch64AppleDarwin
+        }
+        #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+        fn host_target() -> TargetTriple {
+            TargetTriple::Aarch64UnknownLinuxGnu
+        }
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        fn host_target() -> TargetTriple {
+            TargetTriple::X86_64UnknownLinuxGnu
+        }
+
+        fn threads_c_path() -> PathBuf {
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../languages/common/src/threads.c")
+        }
+
+        fn write_threads_unit(dir: &Path, file_name: &str, extra_body: &str) -> PathBuf {
+            let threads_src = fs::read_to_string(threads_c_path()).expect("read threads.c");
+            let path = dir.join(file_name);
+            let src = format!(
+                r#"#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+enum {{ RC_FULL = -6 }};
+static void t_sleep(int64_t us) {{ (void)us; }}
+{threads_src}
+int64_t _hs_run_thread(int64_t a) {{ return a; }}
+{extra_body}
+"#
+            );
+            fs::write(&path, src).expect("write threads test unit");
+            path
+        }
+
+        #[test]
+        fn root_adr0459_a1_preserves_default_thread_state_abi() {
+            assert!(!CompileOptions::default().safepoints);
+            assert_eq!(THREAD_STATE_WORDS.len(), 11);
+            assert_eq!(THREAD_STATE_WORDS[9], DATA_OFF_LIB_CALL_DEPTH);
+            assert_eq!(THREAD_STATE_WORDS[10], DATA_OFF_CALL_OWNER);
+            assert_eq!(DATA_OFF_LIB_CALL_DEPTH, 272);
+            assert_eq!(DATA_OFF_CALL_OWNER, 280);
+            assert_eq!(thread_state_words(None), THREAD_STATE_WORDS);
+
+            let program = thread_program();
+            for target in [
+                TargetTriple::Aarch64AppleDarwin,
+                TargetTriple::Aarch64UnknownLinuxGnu,
+                TargetTriple::X86_64UnknownLinuxGnu,
+                TargetTriple::X86_64PcWindowsGnu,
+                TargetTriple::X86_64PcWindowsMsvc,
+            ] {
+                let darwin = target == TargetTriple::Aarch64AppleDarwin;
+                let opts_off = lib_opts(target, false);
+                let opts_on = lib_opts(target, true);
+                let (ro_off, obj_off) = emit_object(&program, &opts_off);
+                let (_ro_on, obj_on) = emit_object(&program, &opts_on);
+
+                assert!(ro_off.safepoint_state.is_none(), "{target:?}");
+                assert_eq!(obj_off.data_size, NATIVE_DATA_SIZE + 8, "{target:?}");
+                assert_eq!(ro_off.data_size(), obj_off.data_size, "{target:?}");
+                assert_eq!(
+                    obj_on.data_size,
+                    obj_off.data_size + SAFEPOINT_STATE_BYTES,
+                    "{target:?}"
+                );
+                assert!(
+                    sym_exists(&obj_off, SWAP_THREAD_STATE_SYM),
+                    "{target:?}: missing {SWAP_THREAD_STATE_SYM}"
+                );
+                assert!(
+                    global_sym_exists(&obj_off, SWAP_THREAD_STATE_SYM, darwin),
+                    "{target:?}: missing global {SWAP_THREAD_STATE_SYM}"
+                );
+                assert!(
+                    !sym_exists(&obj_off, SWAP_THREAD_STATE_SAFEPOINTS_SYM),
+                    "{target:?}: unexpected {SWAP_THREAD_STATE_SAFEPOINTS_SYM}"
+                );
+            }
+
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            {
+                let dir = temp_dir("a1");
+                let target = host_target();
+                let opts = lib_opts(target, false);
+                let (_, obj) = emit_object(&program, &opts);
+                let lib = emit_native_with_options(&program, &opts, &AbiManifest::default())
+                    .expect("emit static lib");
+                let lib_path = dir.join("libmod.a");
+                fs::write(&lib_path, lib).expect("write libmod.a");
+                let depth = initial_depth(&opts);
+                let c_src = format!(
+                    r#"#include <mach-o/getsect.h>
+#include <mach-o/ldsyms.h>
+#include <stdint.h>
+#include <stdio.h>
+extern void __mimoid_swap_thread_state(int64_t *save, const int64_t *load);
+int main(void) {{
+    unsigned long sec_size = 0;
+    uint8_t *data = getsectiondata(&_mh_execute_header, "__DATA", "__data", &sec_size);
+    if (!data || sec_size != {data_size}UL) {{
+        fprintf(stderr, "unexpected data section size: %lu\n", sec_size);
+        return 1;
+    }}
+    const int64_t guard = (int64_t)0x51A7E001C0FFEE55ULL;
+    int64_t a[13], b[13], out[13];
+    a[0] = guard; a[12] = guard;
+    b[0] = guard; b[12] = guard;
+    out[0] = guard; out[12] = guard;
+    for (int i = 0; i < 11; i++) {{
+        a[1 + i] = 1000 + i;
+        b[1 + i] = 2000 + i;
+        out[1 + i] = -1;
+    }}
+    __mimoid_swap_thread_state(NULL, &a[1]);
+    __mimoid_swap_thread_state(&out[1], &b[1]);
+    if (out[0] != guard || out[12] != guard) return 2;
+    for (int i = 0; i < 11; i++) if (out[1 + i] != a[1 + i]) return 10 + i;
+    __mimoid_swap_thread_state(&out[1], NULL);
+    for (int i = 0; i < 11; i++) if (out[1 + i] != b[1 + i]) return 30 + i;
+    __mimoid_swap_thread_state(&out[1], &a[1]);
+    if (out[0] != guard || out[12] != guard) return 3;
+    if (out[1] != (int64_t){depth}LL) return 4;
+    for (int i = 1; i < 11; i++) if (out[1 + i] != 0) return 50 + i;
+    if (a[0] != guard || a[12] != guard || b[0] != guard || b[12] != guard) return 5;
+    return 0;
+}}
+"#,
+                    data_size = obj.data_size,
+                    depth = depth,
+                );
+                let c_path = dir.join("test_a1.c");
+                let exe_path = dir.join("test_a1");
+                fs::write(&c_path, c_src).expect("write test_a1.c");
+                let link = Command::new("cc")
+                    .args(["-O2"])
+                    .arg(&c_path)
+                    .arg(&lib_path)
+                    .arg("-o")
+                    .arg(&exe_path)
+                    .output()
+                    .expect("run cc");
+                assert!(
+                    link.status.success(),
+                    "cc failed: {}",
+                    String::from_utf8_lossy(&link.stderr)
+                );
+                let run = Command::new(&exe_path).output().expect("run test_a1");
+                let _ = fs::remove_dir_all(&dir);
+                assert!(
+                    run.status.success(),
+                    "test_a1 failed ({}): {}",
+                    run.status,
+                    String::from_utf8_lossy(&run.stderr)
+                );
+            }
+        }
+
+        #[test]
+        fn root_adr0459_a2_swaps_opt_in_thread_state_without_touching_the_request_mark() {
+            let program = thread_program();
+            for target in [
+                TargetTriple::Aarch64AppleDarwin,
+                TargetTriple::Aarch64UnknownLinuxGnu,
+                TargetTriple::X86_64UnknownLinuxGnu,
+                TargetTriple::X86_64PcWindowsGnu,
+                TargetTriple::X86_64PcWindowsMsvc,
+            ] {
+                let darwin = target == TargetTriple::Aarch64AppleDarwin;
+                let opts_off = lib_opts(target, false);
+                let opts_on = lib_opts(target, true);
+                let (_, obj_off) = emit_object(&program, &opts_off);
+                let (ro_on, obj_on) = emit_object(&program, &opts_on);
+
+                let base = ro_on.safepoint_state.expect("safepoint_state allocated");
+                assert_eq!(base, obj_off.data_size, "{target:?}");
+                assert_eq!(base % 8, 0, "{target:?}");
+                assert_eq!(obj_on.data_size, base + SAFEPOINT_STATE_BYTES, "{target:?}");
+
+                let words = thread_state_words(Some(base));
+                assert_eq!(words.len(), 15, "{target:?}");
+                assert_eq!(&words[..11], &THREAD_STATE_WORDS, "{target:?}");
+                assert_eq!(
+                    &words[11..],
+                    &[
+                        base + SAFEPOINT_MASK_OFF,
+                        base + SAFEPOINT_HOLD_OFF,
+                        base + SAFEPOINT_THREAD_OFF,
+                        base + SAFEPOINT_EXC_ASYNC_OFF,
+                    ],
+                    "{target:?}"
+                );
+                assert!(
+                    !words.contains(&(base + SAFEPOINT_REQUEST_OFF)),
+                    "{target:?}: request mark must not be swapped"
+                );
+                assert!(
+                    sym_exists(&obj_on, SWAP_THREAD_STATE_SAFEPOINTS_SYM),
+                    "{target:?}: missing {SWAP_THREAD_STATE_SAFEPOINTS_SYM}"
+                );
+                assert!(
+                    global_sym_exists(&obj_on, SWAP_THREAD_STATE_SAFEPOINTS_SYM, darwin),
+                    "{target:?}: missing global {SWAP_THREAD_STATE_SAFEPOINTS_SYM}"
+                );
+                assert!(
+                    !sym_exists(&obj_on, SWAP_THREAD_STATE_SYM),
+                    "{target:?}: unexpected {SWAP_THREAD_STATE_SYM}"
+                );
+                assert!(
+                    obj_on
+                        .relocs
+                        .iter()
+                        .any(|r| r.target == RelocTarget::Data(base)),
+                    "{target:?}: expected relocation referencing safepoint_state base {base}"
+                );
+            }
+
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            {
+                let dir = temp_dir("a2");
+                let target = host_target();
+                let opts = lib_opts(target, true);
+                let (ro, obj) = emit_object(&program, &opts);
+                let base = ro.safepoint_state.unwrap();
+                let lib = emit_native_with_options(&program, &opts, &AbiManifest::default())
+                    .expect("emit static lib");
+                let lib_path = dir.join("libmod.a");
+                fs::write(&lib_path, lib).expect("write libmod.a");
+                let depth = initial_depth(&opts);
+                let word_offs = thread_state_words(Some(base))
+                    .iter()
+                    .map(|o| o.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let c_src = format!(
+                    r#"#include <mach-o/getsect.h>
+#include <mach-o/ldsyms.h>
+#include <stdint.h>
+#include <stdio.h>
+extern void __mimoid_swap_thread_state_15(int64_t *save, const int64_t *load);
+int main(void) {{
+    unsigned long sec_size = 0;
+    uint8_t *data = getsectiondata(&_mh_execute_header, "__DATA", "__data", &sec_size);
+    if (!data || sec_size != {data_size}UL) {{
+        fprintf(stderr, "unexpected data section size: %lu\n", sec_size);
+        return 1;
+    }}
+    static const size_t offs[15] = {{ {word_offs} }};
+    const int64_t req_off = {req_off};
+    const int64_t mark = (int64_t)0x5AFECAFE12345678ULL;
+    const int64_t guard = (int64_t)0xDEADBEEF00C0FFEEULL;
+    *(int64_t *)(data + req_off) = mark;
+
+    int64_t a[17], b[17], saved_a[17], saved_b[17], fresh_out[17];
+    a[0] = guard; a[16] = guard;
+    b[0] = guard; b[16] = guard;
+    saved_a[0] = guard; saved_a[16] = guard;
+    saved_b[0] = guard; saved_b[16] = guard;
+    fresh_out[0] = guard; fresh_out[16] = guard;
+    for (int i = 0; i < 15; i++) {{
+        a[1 + i] = 10000 + i * 17;
+        b[1 + i] = 20000 + i * 23;
+        saved_a[1 + i] = -1;
+        saved_b[1 + i] = -2;
+        fresh_out[1 + i] = -3;
+    }}
+
+    /* 1. Load A */
+    __mimoid_swap_thread_state_15(NULL, &a[1]);
+    if (*(int64_t *)(data + req_off) != mark) return 2;
+    for (int i = 0; i < 15; i++) {{
+        if (*(int64_t *)(data + offs[i]) != a[1 + i]) return 10 + i;
+    }}
+
+    /* 2. Save A, load B */
+    __mimoid_swap_thread_state_15(&saved_a[1], &b[1]);
+    if (*(int64_t *)(data + req_off) != mark) return 3;
+    if (saved_a[0] != guard || saved_a[16] != guard) return 4;
+    for (int i = 0; i < 15; i++) {{
+        if (saved_a[1 + i] != a[1 + i]) return 30 + i;
+        if (*(int64_t *)(data + offs[i]) != b[1 + i]) return 50 + i;
+    }}
+
+    /* 3. Save B, fresh init */
+    __mimoid_swap_thread_state_15(&saved_b[1], NULL);
+    if (*(int64_t *)(data + req_off) != mark) return 5;
+    if (saved_b[0] != guard || saved_b[16] != guard) return 6;
+    for (int i = 0; i < 15; i++) {{
+        if (saved_b[1 + i] != b[1 + i]) return 70 + i;
+    }}
+    if (*(int64_t *)(data + offs[0]) != (int64_t){depth}LL) return 7;
+    for (int i = 1; i < 15; i++) {{
+        if (*(int64_t *)(data + offs[i]) != 0) return 90 + i;
+    }}
+
+    /* 4. Save fresh, restore A */
+    __mimoid_swap_thread_state_15(&fresh_out[1], &a[1]);
+    if (*(int64_t *)(data + req_off) != mark) return 8;
+    if (fresh_out[0] != guard || fresh_out[16] != guard) return 9;
+    if (fresh_out[1] != (int64_t){depth}LL) return 110;
+    for (int i = 1; i < 15; i++) {{
+        if (fresh_out[1 + i] != 0) return 120 + i;
+    }}
+    for (int i = 0; i < 15; i++) {{
+        if (*(int64_t *)(data + offs[i]) != a[1 + i]) return 140 + i;
+    }}
+    if (a[0] != guard || a[16] != guard || b[0] != guard || b[16] != guard) return 160;
+    return 0;
+}}
+"#,
+                    data_size = obj.data_size,
+                    word_offs = word_offs,
+                    req_off = base + SAFEPOINT_REQUEST_OFF,
+                    depth = depth,
+                );
+                let c_path = dir.join("test_a2.c");
+                let exe_path = dir.join("test_a2");
+                fs::write(&c_path, c_src).expect("write test_a2.c");
+                let link = Command::new("cc")
+                    .args(["-O2"])
+                    .arg(&c_path)
+                    .arg(&lib_path)
+                    .arg("-o")
+                    .arg(&exe_path)
+                    .output()
+                    .expect("run cc");
+                assert!(
+                    link.status.success(),
+                    "cc failed: {}",
+                    String::from_utf8_lossy(&link.stderr)
+                );
+                let run = Command::new(&exe_path).output().expect("run test_a2");
+                let _ = fs::remove_dir_all(&dir);
+                assert!(
+                    run.status.success(),
+                    "test_a2 failed ({}): {}",
+                    run.status,
+                    String::from_utf8_lossy(&run.stderr)
+                );
+            }
+        }
+
+        #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), target_os = "linux"))]
+        #[test]
+        fn root_adr0459_a3_rejects_mixed_thread_state_layouts() {
+            let dir = temp_dir("a3");
+            let program = thread_program();
+            let target = host_target();
+
+            let opts_11 = lib_opts(target, false);
+            let opts_15 = lib_opts(target, true);
+            let lib_11_path = dir.join("lib11.a");
+            let lib_15_path = dir.join("lib15.a");
+            fs::write(
+                &lib_11_path,
+                emit_native_with_options(&program, &opts_11, &AbiManifest::default())
+                    .expect("emit lib11"),
+            )
+            .expect("write lib11.a");
+            fs::write(
+                &lib_15_path,
+                emit_native_with_options(&program, &opts_15, &AbiManifest::default())
+                    .expect("emit lib15"),
+            )
+            .expect("write lib15.a");
+
+            let unit = write_threads_unit(
+                &dir,
+                "threads_unit.c",
+                r#"int main(void) {
+    if (sizeof(t_main.state) != (size_t)T_STATE_WORDS * sizeof(int64_t)) return 1;
+    int64_t own[T_STATE_WORDS];
+    T_SWAP_THREAD_STATE(own, NULL);
+    T_SWAP_THREAD_STATE(t_main.state, own);
+    return 0;
+}"#,
+            );
+
+            // Compile-time rejections for invalid or contradictory definitions.
+            for (flags, expected_err) in [
+                (&["-DT_STATE_WORDS=13"][..], "unsupported T_STATE_WORDS"),
+                (
+                    &["-DH_SAFEPOINTS=1", "-DT_STATE_WORDS=11"][..],
+                    "H_SAFEPOINTS requires T_STATE_WORDS == 15",
+                ),
+                (
+                    &["-DH_SAFEPOINTS=0", "-DT_STATE_WORDS=15"][..],
+                    "T_STATE_WORDS must be 11 when H_SAFEPOINTS is 0",
+                ),
+            ] {
+                let out = Command::new("cc")
+                    .args(["-c", "-pthread"])
+                    .args(flags)
+                    .arg(&unit)
+                    .arg("-o")
+                    .arg(dir.join("bad.o"))
+                    .output()
+                    .expect("run cc -c");
+                assert!(
+                    !out.status.success(),
+                    "expected compile failure for {flags:?}"
+                );
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                assert!(
+                    stderr.contains(expected_err),
+                    "flags {flags:?}: expected `{expected_err}` in stderr: {stderr}"
+                );
+            }
+
+            // Link-time rejections for mismatched codegen and C runtime word counts.
+            for (flags, lib_path, expected_sym) in [
+                (
+                    &["-DH_SAFEPOINTS=0"][..],
+                    &lib_15_path,
+                    SWAP_THREAD_STATE_SYM,
+                ),
+                (
+                    &["-DH_SAFEPOINTS=1"][..],
+                    &lib_11_path,
+                    SWAP_THREAD_STATE_SAFEPOINTS_SYM,
+                ),
+            ] {
+                let out = Command::new("cc")
+                    .args(["-O2", "-pthread"])
+                    .args(flags)
+                    .arg(&unit)
+                    .arg(lib_path)
+                    .arg("-o")
+                    .arg(dir.join("mixed"))
+                    .output()
+                    .expect("run cc link");
+                assert!(
+                    !out.status.success(),
+                    "expected link failure for {flags:?} with {}",
+                    lib_path.display()
+                );
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                assert!(
+                    stderr.contains(expected_sym),
+                    "expected missing `{expected_sym}` in stderr: {stderr}"
+                );
+            }
+
+            // Matched 11-word link succeeds.
+            let ok_11 = Command::new("cc")
+                .args(["-O2", "-pthread", "-DH_SAFEPOINTS=0"])
+                .arg(&unit)
+                .arg(&lib_11_path)
+                .arg("-o")
+                .arg(dir.join("ok11"))
+                .output()
+                .expect("link ok11");
+            assert!(
+                ok_11.status.success(),
+                "ok11 link failed: {}",
+                String::from_utf8_lossy(&ok_11.stderr)
+            );
+            let run_11 = Command::new(dir.join("ok11")).output().expect("run ok11");
+            assert!(run_11.status.success(), "ok11 failed: {}", run_11.status);
+
+            // Matched 15-word link succeeds and preserves LIB_CALL_DEPTH & CALL_OWNER across swap.
+            let unit_15 = write_threads_unit(
+                &dir,
+                "threads_15_check.c",
+                r#"int main(void) {
+    if (T_STATE_WORDS != 15) return 1;
+    if (sizeof(t_main.state) != 15 * sizeof(int64_t)) return 2;
+    struct thread t1 = {0}, t2 = {0};
+    for (int i = 0; i < 15; i++) {
+        t1.state[i] = 100 + i;
+        t2.state[i] = 200 + i;
+    }
+    /* Explicit ADR 0193 LIB_CALL_DEPTH (index 9) and ADR 0194 CALL_OWNER (index 10). */
+    t1.state[9] = 3;
+    t1.state[10] = 11;
+    t1.state[11] = 1; /* MASK */
+    t1.state[12] = 2; /* HOLD */
+    t1.state[13] = 11; /* THREAD */
+    t1.state[14] = 1; /* EXC_ASYNC */
+
+    t2.state[9] = 7;
+    t2.state[10] = 22;
+    t2.state[11] = 2;
+    t2.state[12] = 0;
+    t2.state[13] = 22;
+    t2.state[14] = 0;
+
+    int64_t saved1[15] = {0}, saved2[15] = {0};
+    T_SWAP_THREAD_STATE(NULL, t1.state);
+    T_SWAP_THREAD_STATE(saved1, t2.state);
+    T_SWAP_THREAD_STATE(saved2, saved1);
+    int64_t roundtrip1[15] = {0};
+    T_SWAP_THREAD_STATE(roundtrip1, NULL);
+
+    if (saved1[9] != 3 || saved1[10] != 11) return 3;
+    if (saved2[9] != 7 || saved2[10] != 22) return 4;
+    if (roundtrip1[9] != 3 || roundtrip1[10] != 11) return 5;
+    for (int i = 11; i < 15; i++) {
+        if (saved1[i] != t1.state[i]) return 10 + i;
+        if (saved2[i] != t2.state[i]) return 20 + i;
+        if (roundtrip1[i] != t1.state[i]) return 30 + i;
+    }
+    return 0;
+}"#,
+            );
+            let ok_15 = Command::new("cc")
+                .args(["-O2", "-pthread", "-DH_SAFEPOINTS=1"])
+                .arg(&unit_15)
+                .arg(&lib_15_path)
+                .arg("-o")
+                .arg(dir.join("ok15"))
+                .output()
+                .expect("link ok15");
+            assert!(
+                ok_15.status.success(),
+                "ok15 link failed: {}",
+                String::from_utf8_lossy(&ok_15.stderr)
+            );
+            let run_15 = Command::new(dir.join("ok15")).output().expect("run ok15");
+            let _ = fs::remove_dir_all(&dir);
+            assert!(run_15.status.success(), "ok15 failed: {}", run_15.status);
+        }
     }
 }

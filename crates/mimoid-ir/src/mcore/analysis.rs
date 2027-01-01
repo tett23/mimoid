@@ -136,10 +136,19 @@ pub fn collect_free_vars(expr: &CoreExpr, out: &mut BTreeSet<SymId>) {
         | CoreExpr::BuiltinCall { args, .. }
         | CoreExpr::MakeCon { fields: args, .. }
         | CoreExpr::HostCall { args, .. }
-        | CoreExpr::Perform { args, .. }
         | CoreExpr::Jump { args, .. } => {
             for a in args {
                 collect_free_vars(a, out);
+            }
+        }
+        CoreExpr::Perform {
+            effect_key, args, ..
+        } => {
+            for arg in args {
+                collect_free_vars(arg, out);
+            }
+            if let Some(key) = effect_key {
+                collect_key_free_vars(key, out);
             }
         }
         CoreExpr::If {
@@ -215,6 +224,9 @@ pub fn collect_free_vars(expr: &CoreExpr, out: &mut BTreeSet<SymId>) {
             for h in handlers {
                 let mut hfv = BTreeSet::new();
                 collect_free_vars(&h.body, &mut hfv);
+                if let Some(matcher) = &h.effect_match {
+                    collect_match_free_vars(matcher, &mut hfv);
+                }
                 for p in &h.params {
                     hfv.remove(p);
                 }
@@ -250,7 +262,8 @@ pub fn collect_free_vars(expr: &CoreExpr, out: &mut BTreeSet<SymId>) {
         | CoreExpr::BigIntLit { .. }
         | CoreExpr::FloatLit(_)
         | CoreExpr::UnitLit
-        | CoreExpr::Erased => {}
+        | CoreExpr::Erased
+        | CoreExpr::MakeEffectWitness { .. } => {}
     }
 }
 
@@ -378,7 +391,8 @@ pub(super) fn collect_app_targets(expr: &CoreExpr, calls: &mut BTreeSet<SymId>) 
         | CoreExpr::BigIntLit { .. }
         | CoreExpr::FloatLit(_)
         | CoreExpr::UnitLit
-        | CoreExpr::Erased => {}
+        | CoreExpr::Erased
+        | CoreExpr::MakeEffectWitness { .. } => {}
     }
 }
 
@@ -497,7 +511,8 @@ pub(super) fn collect_app_target_ids(
             | CoreExpr::BigIntLit { .. }
             | CoreExpr::FloatLit(_)
             | CoreExpr::UnitLit
-            | CoreExpr::Erased => {}
+            | CoreExpr::Erased
+            | CoreExpr::MakeEffectWitness { .. } => {}
         }
     }
 }
@@ -623,6 +638,7 @@ pub(super) fn occurs_in_expr(target: SymId, expr: &CoreExpr) -> bool {
         | CoreExpr::BigIntLit { .. }
         | CoreExpr::FloatLit(_)
         | CoreExpr::UnitLit
-        | CoreExpr::Erased => false,
+        | CoreExpr::Erased
+        | CoreExpr::MakeEffectWitness { .. } => false,
     }
 }

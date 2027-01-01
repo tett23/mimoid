@@ -338,6 +338,13 @@ impl FixityMap {
     }
 }
 
+/// A non-interface value context `(name : T) =>` of an implementation (ADR 0449).
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct ValueContextParam {
+    pub name: Option<String>,
+    pub ty: Ty,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(super) struct Tables {
     /// Data and record types of this file: (namespace, name) -> qualified type name.
@@ -369,6 +376,10 @@ pub(super) struct Tables {
     pub type_defs: BTreeMap<(ModulePath, String), TypeDef>,
     /// Imported `Type`-returning definitions: (module, name) -> TypeDef.
     pub imported_type_defs: BTreeMap<(ModulePath, String), TypeDef>,
+    /// Closed quantity-0 `List Type` constants of this file, by (namespace, name) (ADR 0457).
+    pub type_list_defs: BTreeMap<(ModulePath, String), TypeDef>,
+    /// Imported closed quantity-0 `List Type` constants: (module, name) -> TypeDef (ADR 0457).
+    pub imported_type_list_defs: BTreeMap<(ModulePath, String), TypeDef>,
     /// Imported data and record types: (module, name) -> qualified type name.
     pub imported_types: BTreeMap<(ModulePath, String), String>,
     /// Imported interfaces: (module, name) -> qualified interface name.
@@ -380,6 +391,10 @@ pub(super) struct Tables {
     pub dependent_types: BTreeMap<String, Ty>,
     /// Whether reading a type keeps the applications of `type_fns`.
     pub keep_type_fns: bool,
+    /// Non-interface value contexts `(x : T) =>` of implementations, by impl symbol (ADR 0449).
+    pub impl_value_contexts: BTreeMap<String, Vec<ValueContextParam>>,
+    /// Visible non-erased `%hint` function symbols (ADR 0449).
+    pub hints: BTreeSet<String>,
 }
 
 impl Tables {
@@ -413,6 +428,28 @@ impl Tables {
             .map(|(k, v)| (k.clone(), v.iface.clone()))
             .collect()
     }
+
+    pub(super) fn lookup_type_def_by_canonical(&self, canonical: &str) -> Option<&TypeDef> {
+        let key = canonical_key(canonical);
+        self.type_defs
+            .get(&key)
+            .or_else(|| self.imported_type_defs.get(&key))
+    }
+
+    pub(super) fn lookup_type_list_def_by_canonical(&self, canonical: &str) -> Option<&TypeDef> {
+        let key = canonical_key(canonical);
+        self.type_list_defs
+            .get(&key)
+            .or_else(|| self.imported_type_list_defs.get(&key))
+            .filter(|d| d.body_ty.is_some())
+    }
+}
+
+fn canonical_key(canonical: &str) -> (ModulePath, String) {
+    match split_qualified(canonical) {
+        Some((ns, name)) => (ModulePath::from_dotted(ns), name.to_owned()),
+        None => (ModulePath(Vec::new()), canonical.to_owned()),
+    }
 }
 
 // Encoding of the tables in the name tables of a module (ADR 0052). The names start with
@@ -423,11 +460,21 @@ const GS: char = '\u{1d}';
 
 pub(super) const TYPE_PREFIX: &str = "%ty:";
 pub(super) const TYPEDEF_PREFIX: &str = "%tdef:";
+pub(super) const TYPELIST_PREFIX: &str = "%tlist:";
+/// Canonical symbol for standard `Prelude.id` from Idris 2 commit
+/// `89ba32eb5eb325909bacd0d5411076ac28d166bb` (`libs/prelude/Prelude/Basics.idr`, lines 30-31,
+/// sha256 `df02cf48425728d2377695d36508ae68afe25e245dcbfa2d93aeee8e8efa6827`; referenced by
+/// `libs/base/Data/List/Quantifiers.idr`, lines 205-207,
+/// sha256 `01bd35d4a7e899182e4e712745f606e5673c97608d13aa76d5ac49abde6bc9e5`).
+pub(super) const PRELUDE_ID: &str = "Prelude.id";
+const MAX_TYPE_LIST_DEPTH: usize = 64;
 pub(super) const IFACE_PREFIX: &str = "%iface:";
 pub(super) const FN_PREFIX: &str = "%fn:";
 pub(super) const CTOR_PREFIX: &str = "%ctor:";
 pub(super) const REC_PREFIX: &str = "%rec:";
 pub(super) const IMPL_PREFIX: &str = "%impl:";
+pub(super) const IMPL_VC_PREFIX: &str = "%ivc:";
+pub(super) const HINT_PREFIX: &str = "%hint:";
 pub(super) const FIX_PREFIX: &str = "%fix:";
 /// The hidden names of the operators that are declared `prefix`.
 const PREFIX_PREFIX: &str = "%prefix:";
@@ -470,6 +517,7 @@ pub(super) fn op_fixity(fixities: &FixityMap, op: &str) -> (u8, bool) {
         "||" | "<$>" | "$>" | "<$" => (4, true),
         "&&" => (5, true),
         "==" | "/=" | "<" | "<=" | ">" | ">=" | "===" | "=" | "~=~" => (6, false),
+        "<>>" => (6, true),
         "::" | "++" | "**" => (7, true),
         ":<" => (7, false),
         "+" | "-" | "<+>" => (8, false),
@@ -825,6 +873,29 @@ fn dec_instance(s: &str) -> Option<Instance> {
     })
 }
 
+fn enc_value_contexts(vcs: &[ValueContextParam]) -> String {
+    enc_list(vcs.iter().map(|vc| {
+        format!(
+            "{}{GS}{}",
+            vc.name.clone().unwrap_or_default(),
+            vc.ty.encode()
+        )
+    }))
+}
+
+fn dec_value_contexts(s: &str) -> Option<Vec<ValueContextParam>> {
+    dec_list(s)
+        .into_iter()
+        .map(|item| {
+            let (name, ty_s) = item.split_once(GS)?;
+            Some(ValueContextParam {
+                name: (!name.is_empty()).then(|| name.to_owned()),
+                ty: Ty::decode(ty_s)?,
+            })
+        })
+        .collect()
+}
+
 fn hidden(name: String, symbol: String, public: bool) -> ExportedName {
     ExportedName {
         name,
@@ -839,6 +910,18 @@ pub(super) fn is_exported(decl: &CstNode) -> bool {
     decl.find_all("VisOption")
         .iter()
         .any(|v| v.has_token("export"))
+}
+
+fn has_hint_opt(lc: &CstNode) -> bool {
+    lc.child_rules("VisOpt")
+        .into_iter()
+        .filter_map(|v| v.child_rule("FnDirectOpt"))
+        .any(|o| {
+            o.collect_text()
+                .trim()
+                .strip_prefix('%')
+                .is_some_and(|w| w.trim() == "hint")
+        })
 }
 
 fn is_public_data(decl: &CstNode) -> bool {
@@ -997,6 +1080,7 @@ fn iface_params(id: &CstNode) -> Vec<String> {
 pub(super) struct ImplHeader<'a> {
     pub named: Option<String>,
     pub context: Vec<&'a CstNode>,
+    pub value_contexts: Vec<(Option<String>, &'a CstNode)>,
     pub iface: &'a CstNode,
     pub heads: Vec<&'a CstNode>,
     pub using_names: Vec<String>,
@@ -1004,7 +1088,7 @@ pub(super) struct ImplHeader<'a> {
 }
 
 pub(super) enum ReadImpl {
-    Instance(Instance),
+    Instance(Instance, Vec<ValueContextParam>),
     Skipped,
     Malformed,
 }
@@ -1018,10 +1102,13 @@ pub(super) fn impl_header(idecl: &CstNode) -> Option<ImplHeader<'_>> {
         (None, *names.first()?)
     };
     let mut context = Vec::new();
+    let mut value_contexts = Vec::new();
     let mut cur = body.child_rule("Constraints");
     while let Some(c) = cur {
         if let Some(ae) = c.child_rule("AppExpr") {
             context.push(ae);
+        } else if let (Some(nm), Some(te)) = (c.child_rule("Name"), c.child_rule("TypeExpr")) {
+            value_contexts.push((Some(clean_idr_name(nm)), te));
         }
         cur = c.child_rule("Constraints");
     }
@@ -1043,6 +1130,7 @@ pub(super) fn impl_header(idecl: &CstNode) -> Option<ImplHeader<'_>> {
     Some(ImplHeader {
         named,
         context,
+        value_contexts,
         iface,
         heads: body.child_rules("SimpleExpr"),
         using_names,
@@ -1110,25 +1198,45 @@ impl LowerCtx {
         self.import_tables(&mut t);
         t.qualify_imported();
         self.register_builtins(&mut t);
-        // Type definitions, so that declared types can unfold them.
+        // Type definitions and closed quantity-0 `List Type` candidates, so that declared types
+        // can reference their canonical names before unfolding (ADR 0457).
+        let mut type_list_claims: BTreeMap<(ModulePath, String), &CstNode> = BTreeMap::new();
         for (i, (ns, td)) in top_decls.iter().enumerate() {
             if let Some(lc) = td.child_rule("LocalClaim")
                 && let Some(tyd) = lc.child_rule("TyDecls")
                 && let Some(te) = tyd.child_rule("TypeExpr")
-                && returns_type(te)
             {
-                for nm in tyd.child_rules("Name") {
-                    let raw = clean_idr_name(nm);
-                    let defs: Vec<&CstNode> = top_decls[i..]
-                        .iter()
-                        .filter(|(n2, _)| n2 == ns)
-                        .filter_map(|(_, d)| d.child_rule("Definition"))
-                        .filter(|d| {
-                            extract_clause_lhs(d, &t.fixities).is_some_and(|l| l.head == raw)
-                        })
-                        .collect();
-                    t.type_defs
-                        .insert((ns.clone(), raw.clone()), type_def_of(&defs, ns));
+                if returns_type(te) {
+                    for nm in tyd.child_rules("Name") {
+                        let raw = clean_idr_name(nm);
+                        let defs: Vec<&CstNode> = top_decls[i..]
+                            .iter()
+                            .filter(|(n2, _)| n2 == ns)
+                            .filter_map(|(_, d)| d.child_rule("Definition"))
+                            .filter(|d| {
+                                extract_clause_lhs(d, &t.fixities).is_some_and(|l| l.head == raw)
+                            })
+                            .collect();
+                        t.type_defs
+                            .insert((ns.clone(), raw.clone()), type_def_of(&defs, ns));
+                    }
+                } else if super::erased::is_zero(lc) && looks_like_list_type(te) {
+                    for nm in tyd.child_rules("Name") {
+                        let raw = clean_idr_name(nm);
+                        let defs: Vec<&CstNode> = top_decls[i..]
+                            .iter()
+                            .filter(|(n2, _)| n2 == ns)
+                            .filter_map(|(_, d)| d.child_rule("Definition"))
+                            .filter(|d| {
+                                extract_clause_lhs(d, &t.fixities).is_some_and(|l| l.head == raw)
+                            })
+                            .collect();
+                        let def = type_def_of(&defs, ns);
+                        if def.params.is_empty() && def.body.is_some() {
+                            type_list_claims.insert((ns.clone(), raw.clone()), te);
+                            t.type_list_defs.insert((ns.clone(), raw), def);
+                        }
+                    }
                 }
             }
         }
@@ -1148,6 +1256,9 @@ impl LowerCtx {
                 let fty = self.block_fn_type(td, fty, &t);
                 for nm in tyd.child_rules("Name") {
                     let sym = qualified_symbol(ns, &clean_idr_name(nm));
+                    if has_hint_opt(lc) && !super::erased::is_zero(lc) {
+                        t.hints.insert(sym.clone());
+                    }
                     t.fn_types.insert(sym, fty.clone());
                 }
             }
@@ -1159,7 +1270,12 @@ impl LowerCtx {
                 let index = impl_index;
                 impl_index += 1;
                 match self.read_impl_decl(ns, idecl, index, &t) {
-                    ReadImpl::Instance(inst) => t.instances.push(inst),
+                    ReadImpl::Instance(inst, vcs) => {
+                        if !vcs.is_empty() {
+                            t.impl_value_contexts.insert(inst.symbol.clone(), vcs);
+                        }
+                        t.instances.push(inst);
+                    }
                     ReadImpl::Skipped => {}
                     ReadImpl::Malformed if strict => return Err(unsupported_declaration(idecl)),
                     ReadImpl::Malformed => {}
@@ -1184,6 +1300,31 @@ impl LowerCtx {
                 self.cur_ns = saved;
                 if let Some(entry) = t.type_defs.get_mut(&k) {
                     entry.body_ty = Some(ty);
+                }
+            }
+        }
+        let tl_keys: Vec<(ModulePath, String)> = t.type_list_defs.keys().cloned().collect();
+        for k in tl_keys {
+            let valid = (|| {
+                let def = t.type_list_defs.get(&k)?.clone();
+                let claim_te = type_list_claims.get(&k)?;
+                let body = def.body.as_ref()?;
+                let saved = std::mem::replace(&mut self.cur_ns, def.ns.clone());
+                let ok_claim = self.is_standard_list_type_claim(claim_te, &t);
+                let list_ty = ok_claim
+                    .then(|| self.read_closed_type_list(body, &t, 0))
+                    .flatten();
+                self.cur_ns = saved;
+                list_ty
+            })();
+            match valid {
+                Some(ty) => {
+                    if let Some(entry) = t.type_list_defs.get_mut(&k) {
+                        entry.body_ty = Some(ty);
+                    }
+                }
+                None => {
+                    t.type_list_defs.remove(&k);
                 }
             }
         }
@@ -1234,6 +1375,28 @@ impl LowerCtx {
                 }
             } else {
                 *arity = (*arity).max(clause_arity);
+            }
+        }
+        // Re-check float parameters after normalizing aliases whose bodies were computed above.
+        for (key, (sym, _, _)) in self.mod_fns.iter() {
+            if let Some(f) = t.fn_types.get(sym.as_str()) {
+                let mut floats = Vec::new();
+                let mut cur = super::check::normalize_ty(&t, &f.ty);
+                while let Ty::Pi {
+                    implicit, dom, cod, ..
+                } = cur
+                {
+                    if !implicit {
+                        let dom_norm = super::check::normalize_ty(&t, &dom);
+                        floats.push(matches!(dom_norm, Ty::Con(c) if c == "Double"));
+                    }
+                    cur = super::check::normalize_ty(&t, &cod);
+                }
+                if !floats.is_empty()
+                    && let Some(sig) = self.fn_sigs.get_mut(key)
+                {
+                    sig.param_is_float = floats;
+                }
             }
         }
         self.tables = std::rc::Rc::new(t);
@@ -1306,6 +1469,11 @@ impl LowerCtx {
                         t.imported_type_defs
                             .insert((m.clone(), name.to_owned()), def);
                     }
+                } else if let Some(name) = n.name.strip_prefix(TYPELIST_PREFIX) {
+                    if let Some(def) = dec_typedef(sym) {
+                        t.imported_type_list_defs
+                            .insert((m.clone(), name.to_owned()), def);
+                    }
                 } else if let Some(name) = n.name.strip_prefix(IFACE_PREFIX) {
                     if let Some(info) = dec_iface(sym) {
                         t.imported_ifaces
@@ -1360,6 +1528,12 @@ impl LowerCtx {
                     && !t.instances.iter().any(|o| o.symbol == i.symbol)
                 {
                     t.instances.push(i);
+                } else if let Some(isym) = n.name.strip_prefix(IMPL_VC_PREFIX)
+                    && let Some(vcs) = dec_value_contexts(sym)
+                {
+                    t.impl_value_contexts.insert(isym.to_owned(), vcs);
+                } else if n.name.starts_with(HINT_PREFIX) {
+                    t.hints.insert(sym.to_owned());
                 }
             }
         }
@@ -1455,10 +1629,17 @@ impl LowerCtx {
                 let public = is_exported(lc);
                 for nm in tyd.child_rules("Name") {
                     let raw = clean_idr_name(nm);
-                    if let Some(f) = t.fn_types.get(&qualified_symbol(ns, &raw)) {
+                    let fsym = qualified_symbol(ns, &raw);
+                    if let Some(f) = t.fn_types.get(&fsym) {
                         out.push((
                             ns.clone(),
                             hidden(format!("{FN_PREFIX}{raw}"), enc_fn_type(f), public),
+                        ));
+                    }
+                    if t.hints.contains(&fsym) {
+                        out.push((
+                            ns.clone(),
+                            hidden(format!("{HINT_PREFIX}{raw}"), fsym.clone(), public),
                         ));
                     }
                     if let Some(def) = t.type_defs.get(&(ns.clone(), raw.clone()))
@@ -1467,6 +1648,14 @@ impl LowerCtx {
                         out.push((
                             ns.clone(),
                             hidden(format!("{TYPEDEF_PREFIX}{raw}"), enc, public),
+                        ));
+                    }
+                    if let Some(def) = t.type_list_defs.get(&(ns.clone(), raw.clone()))
+                        && let Some(enc) = enc_typedef(def)
+                    {
+                        out.push((
+                            ns.clone(),
+                            hidden(format!("{TYPELIST_PREFIX}{raw}"), enc, public),
                         ));
                     }
                 }
@@ -1483,6 +1672,16 @@ impl LowerCtx {
                             is_exported(idecl),
                         ),
                     ));
+                    if let Some(vcs) = t.impl_value_contexts.get(&sym) {
+                        out.push((
+                            ns.clone(),
+                            hidden(
+                                format!("{IMPL_VC_PREFIX}{sym}"),
+                                enc_value_contexts(vcs),
+                                is_exported(idecl),
+                            ),
+                        ));
+                    }
                 }
             } else if let Some(red) = td.child_rule("RunElabDecl")
                 && let Some(derived) = t.derived_impls.get(&red.span.start.offset)
@@ -1791,13 +1990,26 @@ impl LowerCtx {
             .iter()
             .flat_map(|c| self.read_constraints_app_expr_bound(c, t, &bound))
             .collect();
-        ReadImpl::Instance(Instance {
-            iface,
-            head,
-            context,
-            symbol: impl_symbol(ns, index, h.named.as_deref()),
-            named: h.named,
-        })
+        let mut vcs = Vec::new();
+        for (name, te) in &h.value_contexts {
+            let ty = self.read_node_bound(te, t, 0, &bound);
+            if ty_to_constraint(&ty, t).is_none() && ty != Ty::Undetermined {
+                vcs.push(ValueContextParam {
+                    name: name.clone(),
+                    ty,
+                });
+            }
+        }
+        ReadImpl::Instance(
+            Instance {
+                iface,
+                head,
+                context,
+                symbol: impl_symbol(ns, index, h.named.as_deref()),
+                named: h.named,
+            },
+            vcs,
+        )
     }
 
     /// The qualified name of an interface named `raw` from the current namespace.
@@ -2004,6 +2216,7 @@ impl LowerCtx {
                 vec!["a"],
                 vec![(":::", vec![a(), Ty::app(Ty::con("List"), a())])],
             ),
+            ("NonEmpty", vec!["xs"], vec![("IsNonEmpty", vec![])]),
             ("Pair", vec!["a", "b"], vec![("_Tuple2", vec![a(), b()])]),
             ("Unit", vec![], vec![("MkUnit", vec![])]),
             (
@@ -2124,6 +2337,42 @@ impl LowerCtx {
         };
         let list = |t: Ty| Ty::app(Ty::con("List"), t);
         let stream = |t: Ty| Ty::app(Ty::con("Stream"), t);
+        if !has_ty(t, "Subset") {
+            t.types.insert(
+                (ModulePath(Vec::new()), "Subset".to_owned()),
+                "Subset".to_owned(),
+            );
+            let tag = self.ctors.get_or_register("Element", 2);
+            let res_ty = Ty::apps(Ty::con("Subset"), vec![a(), Ty::var("p")]);
+            let pred_ty = Ty::app(Ty::var("p"), a());
+            let ctor_ty = Ty::Pi {
+                name: Some("fst".to_owned()),
+                implicit: false,
+                quantity: Quantity::Many,
+                dom: Box::new(a()),
+                cod: Box::new(Ty::Pi {
+                    name: Some("snd".to_owned()),
+                    implicit: false,
+                    quantity: Quantity::Zero,
+                    dom: Box::new(pred_ty.clone()),
+                    cod: Box::new(res_ty),
+                }),
+            };
+            t.ctor_types
+                .entry("Element".to_owned())
+                .or_insert_with(|| FnType::plain(ctor_ty));
+            t.data_defs.entry("Subset".to_owned()).or_insert(DataInfo {
+                name: "Subset".to_owned(),
+                params: vec!["a".to_owned(), "p".to_owned()],
+                ctors: vec![DataCtorInfo {
+                    name: "Element".to_owned(),
+                    sym: "Element".to_owned(),
+                    tag,
+                    arg_tys: vec![a(), pred_ty],
+                }],
+            });
+        }
+
         let builtin_ifaces: Vec<BuiltinIfaceDef<'_>> = vec![
             (
                 "Interpolation",
@@ -2464,6 +2713,18 @@ impl LowerCtx {
             });
         }
 
+        if let Some(sg_iface) = self.lookup_iface("Semigroup", t)
+            && t.builtin_ifaces.contains(&sg_iface)
+        {
+            t.instances.push(Instance {
+                iface: sg_iface,
+                head: vec![str_ty()],
+                context: Vec::new(),
+                symbol: "__bi_Semigroup_String".to_owned(),
+                named: None,
+            });
+        }
+
         // An implementation of `Monad` holds the other two, so they are there together.
         let classes = ["Functor", "Applicative", "Monad"];
         let builtin = classes.map(|class| {
@@ -2488,6 +2749,20 @@ impl LowerCtx {
                     named: None,
                 });
             }
+        }
+
+        if let Some(q) = self
+            .lookup_iface("Functor", t)
+            .filter(|q| t.builtin_ifaces.contains(q))
+            && self.imports.stdlib.contains("Data.Colist")
+        {
+            t.instances.push(Instance {
+                iface: q,
+                head: vec![Ty::con("Colist")],
+                context: Vec::new(),
+                symbol: "__bi_Functor_Colist".to_owned(),
+                named: None,
+            });
         }
 
         let prims = [
@@ -2585,6 +2860,15 @@ impl LowerCtx {
                         })
                         .collect(),
                     symbol: format!("__bi_{class}_{name}"),
+                    named: None,
+                });
+            }
+            if matches!(class, "Eq" | "Ord") {
+                t.instances.push(Instance {
+                    iface: q.clone(),
+                    head: vec![Ty::app(Ty::con("Fin"), a())],
+                    context: Vec::new(),
+                    symbol: format!("__bi_{class}_Fin"),
                     named: None,
                 });
             }
@@ -2878,11 +3162,25 @@ impl LowerCtx {
                     // Nothing compares the sides.
                     return Ty::apps(Ty::con("Equal"), vec![Ty::Undetermined; 2]);
                 }
+                if tail.has_token("$")
+                    && let Some(te) = tail.child_rule("TypeExpr")
+                {
+                    let rhs = self.read_node_bound(te, t, depth, bound);
+                    return Ty::app(lhs, rhs);
+                }
                 match (tail.child_rule("IOperator"), tail.child_rule("Expr")) {
                     (Some(op), Some(e)) => {
                         let op = op.collect_text().trim().to_owned();
                         let rhs = self.read_node_bound(e, t, depth, bound);
-                        Ty::apps(Ty::Con(op), vec![lhs, rhs])
+                        let head = if !op.starts_with('`')
+                            && !bound.contains(&op)
+                            && let Some((canonical, _)) = self.lookup_type_def(&op, t)
+                        {
+                            Ty::Con(canonical)
+                        } else {
+                            Ty::Con(op)
+                        };
+                        Ty::apps(head, vec![lhs, rhs])
                     }
                     _ => Ty::Undetermined,
                 }
@@ -2915,13 +3213,20 @@ impl LowerCtx {
                         return Ty::apps(head, args);
                     }
                     if !bound.contains(&raw)
-                        && let Some(def) = self.lookup_type_def(&raw, t)
+                        && let Some((canonical, _)) = self.lookup_type_def(&raw, t)
                     {
                         let arg_tys: Vec<Ty> = args
                             .iter()
                             .map(|a| self.read_node_bound(a, t, depth + 1, bound))
                             .collect();
-                        return self.unfold_type_def(&def, arg_tys, t, depth);
+                        return Ty::apps(Ty::Con(canonical), arg_tys);
+                    }
+                    if !bound.contains(&raw) && self.is_resolved_prelude_id(&raw, t) {
+                        let arg_tys: Vec<Ty> = args
+                            .iter()
+                            .map(|a| self.read_node_bound(a, t, depth + 1, bound))
+                            .collect();
+                        return Ty::apps(Ty::Con(PRELUDE_ID.to_owned()), arg_tys);
                     }
                     let arg_tys: Vec<Ty> = args
                         .iter()
@@ -3007,6 +3312,15 @@ impl LowerCtx {
                         .collect();
                     return tuple_ty(tys);
                 }
+                if let Some(list) = super::plain_list(node) {
+                    return list.child_rules("Expr").into_iter().rev().fold(
+                        Ty::con("Nil"),
+                        |tail, item| {
+                            let head = self.read_node_bound(item, t, depth + 1, bound);
+                            Ty::apps(Ty::con("::"), vec![head, tail])
+                        },
+                    );
+                }
                 if let Some(sl) = node.child_rule("StrLit") {
                     let txt = sl.collect_text();
                     let inner = txt
@@ -3037,7 +3351,13 @@ impl LowerCtx {
         )
     }
 
-    fn read_atom(&mut self, a: &CstNode, t: &Tables, depth: usize, bound: &BTreeSet<String>) -> Ty {
+    fn read_atom(
+        &mut self,
+        a: &CstNode,
+        t: &Tables,
+        _depth: usize,
+        bound: &BTreeSet<String>,
+    ) -> Ty {
         if a.has_token("Type") {
             return Ty::con("Type");
         }
@@ -3057,9 +3377,17 @@ impl LowerCtx {
         let raw = clean_idr_name(nm);
         let last = raw.rsplit('.').next().unwrap_or(&raw);
         if !bound.contains(&raw)
-            && let Some(def) = self.lookup_type_def(&raw, t)
+            && let Some((canonical, _)) = self.lookup_type_def(&raw, t)
         {
-            return self.unfold_type_def(&def, Vec::new(), t, depth);
+            return Ty::Con(canonical);
+        }
+        if !bound.contains(&raw)
+            && let Some((canonical, _)) = self.lookup_type_list_def(&raw, t)
+        {
+            return Ty::Con(canonical);
+        }
+        if !bound.contains(&raw) && self.is_resolved_prelude_id(&raw, t) {
+            return Ty::Con(PRELUDE_ID.to_owned());
         }
         if last.starts_with(|c: char| c.is_ascii_lowercase() || c == '_') && !raw.contains('.') {
             return Ty::Var(raw);
@@ -3073,28 +3401,395 @@ impl LowerCtx {
         }
     }
 
-    pub(super) fn lookup_type_def(&self, raw: &str, t: &Tables) -> Option<TypeDef> {
+    /// Resolve a `Type`-returning alias or `List Type` constant in scope to its canonical name.
+    fn lookup_def_in_scope(
+        &self,
+        raw: &str,
+        local: &BTreeMap<(ModulePath, String), TypeDef>,
+        imported: &BTreeMap<(ModulePath, String), TypeDef>,
+        t: &Tables,
+        shadowed_by_types: bool,
+    ) -> Option<(String, TypeDef)> {
         if let Some((q, name)) = split_qualified(raw) {
             let m = self.qualifier_module(q)?;
-            return t
-                .type_defs
-                .get(&(m.clone(), name.to_owned()))
-                .or_else(|| t.imported_type_defs.get(&(m, name.to_owned())))
-                .cloned();
+            if shadowed_by_types && t.types.contains_key(&(m.clone(), name.to_owned())) {
+                return None;
+            }
+            let key = (m.clone(), name.to_owned());
+            let def = local.get(&key).or_else(|| imported.get(&key)).cloned()?;
+            return Some((qualified_name(&m, name), def));
         }
-        if let Some(d) = self
-            .cur_ns
-            .ancestors()
-            .find_map(|m| t.type_defs.get(&(m, raw.to_owned())).cloned())
-        {
-            return Some(d);
-        }
-        for m in &self.imports.unqualified {
-            if let Some(d) = t.imported_type_defs.get(&(m.clone(), raw.to_owned())) {
-                return Some(d.clone());
+        for m in self.cur_ns.ancestors() {
+            let key = (m.clone(), raw.to_owned());
+            if shadowed_by_types && t.types.contains_key(&key) {
+                return None;
+            }
+            if let Some(d) = local.get(&key) {
+                return Some((qualified_name(&m, raw), d.clone()));
             }
         }
-        None
+        let mut own_hits: Vec<(String, TypeDef)> = Vec::new();
+        for m in &self.file_modules {
+            let key = (m.clone(), raw.to_owned());
+            if let Some(d) = local.get(&key) {
+                let canon = qualified_name(m, raw);
+                if !own_hits.iter().any(|(c, _)| c == &canon) {
+                    own_hits.push((canon, d.clone()));
+                }
+            }
+        }
+        if own_hits.len() == 1 {
+            return own_hits.into_iter().next();
+        }
+        if own_hits.len() > 1 {
+            return None;
+        }
+        let mut imp_hits: Vec<(String, TypeDef)> = Vec::new();
+        for m in self.unqualified_imported_modules() {
+            let key = (m.clone(), raw.to_owned());
+            if let Some(d) = imported.get(&key) {
+                let canon = qualified_name(&m, raw);
+                if !imp_hits.iter().any(|(c, _)| c == &canon) {
+                    imp_hits.push((canon, d.clone()));
+                }
+            }
+        }
+        (imp_hits.len() == 1)
+            .then(|| imp_hits.into_iter().next())
+            .flatten()
+    }
+
+    fn unqualified_imported_modules(&self) -> Vec<ModulePath> {
+        let mut modules = self.imports.unqualified.clone();
+        let mut extra = Vec::new();
+        for m in &modules {
+            for p in self.names.modules.keys() {
+                if p.0.starts_with(&m.0) && p != m && !modules.contains(p) && !extra.contains(p) {
+                    extra.push(p.clone());
+                }
+            }
+        }
+        modules.extend(extra);
+        modules.retain(|m| !self.file_modules.contains(m));
+        modules
+    }
+
+    pub(super) fn lookup_type_def(&self, raw: &str, t: &Tables) -> Option<(String, TypeDef)> {
+        self.lookup_def_in_scope(raw, &t.type_defs, &t.imported_type_defs, t, true)
+    }
+
+    pub(super) fn lookup_type_list_def(&self, raw: &str, t: &Tables) -> Option<(String, TypeDef)> {
+        self.lookup_def_in_scope(raw, &t.type_list_defs, &t.imported_type_list_defs, t, true)
+    }
+
+    /// True iff `raw` uniquely resolves to the pinned skipped-stdlib `Prelude.id` (ADR 0457).
+    fn is_resolved_prelude_id(&self, raw: &str, t: &Tables) -> bool {
+        let is_prelude_path = |p: &ModulePath| {
+            matches!(p.dotted().as_str(), "Prelude" | "Prelude.Basics")
+                && !self.file_modules.contains(p)
+                && !self.names.has_module(p)
+        };
+        if let Some((q, name)) = split_qualified(raw) {
+            if name != "id" {
+                return false;
+            }
+            if let Some(m) = self.qualifier_module(q) {
+                return is_prelude_path(&m);
+            }
+            if let Some(m) = self.imports.stdlib_aliases.get(q) {
+                return is_prelude_path(m);
+            }
+            let qp = ModulePath::from_dotted(q);
+            return is_prelude_path(&qp);
+        }
+        if raw != "id" {
+            return false;
+        }
+        // Reject when any input module overrides `Prelude`/`Prelude.Basics`.
+        if self
+            .file_modules
+            .iter()
+            .any(|m| matches!(m.dotted().as_str(), "Prelude" | "Prelude.Basics"))
+            || self.names.has_module(&ModulePath::from_dotted("Prelude"))
+            || self
+                .names
+                .has_module(&ModulePath::from_dotted("Prelude.Basics"))
+        {
+            return false;
+        }
+        // Reject when any declaration in this file defines `id`.
+        if self.file_modules.iter().any(|m| {
+            let key = (m.clone(), "id".to_owned());
+            self.mod_fns.contains_key(&key)
+                || self.known_ctors.contains_key(&key)
+                || t.types.contains_key(&key)
+                || t.type_defs.contains_key(&key)
+                || t.type_list_defs.contains_key(&key)
+        }) {
+            return false;
+        }
+        // Reject when any unqualified imported module exports `id`.
+        !self.unqualified_imported_modules().iter().any(|m| {
+            let key = (m.clone(), "id".to_owned());
+            t.imported_type_defs.contains_key(&key)
+                || t.imported_type_list_defs.contains_key(&key)
+                || self
+                    .names
+                    .names(m)
+                    .is_some_and(|ns| ns.iter().any(|n| n.public && n.name == "id"))
+        })
+    }
+
+    fn is_standard_list_name(&self, raw: &str, t: &Tables) -> bool {
+        let is_std_list_path = |p: &ModulePath| {
+            matches!(
+                p.dotted().as_str(),
+                "Prelude" | "Prelude.Basics" | "Data.List"
+            ) && !self.file_modules.contains(p)
+                && !self.names.has_module(p)
+        };
+        let shadowed = t
+            .types
+            .iter()
+            .any(|((m, n), q)| n == "List" && (!m.0.is_empty() || q != "List"))
+            || t.imported_types.keys().any(|(_, n)| n == "List")
+            || t.type_defs.keys().any(|(_, n)| n == "List")
+            || t.imported_type_defs.keys().any(|(_, n)| n == "List");
+        if let Some((q, name)) = split_qualified(raw) {
+            if name != "List" {
+                return false;
+            }
+            if let Some(m) = self.qualifier_module(q) {
+                return is_std_list_path(&m);
+            }
+            if let Some(m) = self.imports.stdlib_aliases.get(q) {
+                return is_std_list_path(m);
+            }
+            return is_std_list_path(&ModulePath::from_dotted(q));
+        }
+        raw == "List" && !shadowed
+    }
+
+    fn is_standard_list_type_claim(&mut self, claim_te: &CstNode, t: &Tables) -> bool {
+        if claim_te.child_rule("Binder").is_some() || claim_te.child_rule("BindSymbol").is_some() {
+            return false;
+        }
+        let Some(expr) = claim_te.child_rule("Expr") else {
+            return false;
+        };
+        let Some(ae) = single_app_expr(expr) else {
+            return false;
+        };
+        let Some(se) = ae.child_rule("SimpleExpr") else {
+            return false;
+        };
+        let Some(nm) = simple_name(se) else {
+            return false;
+        };
+        let raw_head = clean_idr_name(nm);
+        if !self.is_standard_list_name(&raw_head, t) {
+            return false;
+        }
+        let args = ae.child_rules("ArgExpr");
+        let [arg] = args.as_slice() else {
+            return false;
+        };
+        let arg_ty = self.read_node_bound(arg, t, 0, &BTreeSet::new());
+        arg_ty == Ty::Con("Type".to_owned())
+    }
+
+    fn is_valid_closed_type_elem(&self, ty: &Ty, t: &Tables) -> bool {
+        let is_known_type_con = |c: &str| {
+            matches!(
+                c,
+                "Type"
+                    | "Int"
+                    | "Int8"
+                    | "Int16"
+                    | "Int32"
+                    | "Int64"
+                    | "Bits8"
+                    | "Bits16"
+                    | "Bits32"
+                    | "Bits64"
+                    | "Integer"
+                    | "Nat"
+                    | "Double"
+                    | "Char"
+                    | "String"
+                    | "Bool"
+                    | "Unit"
+                    | "Void"
+                    | "IO"
+                    | "List"
+                    | "List1"
+                    | "Maybe"
+                    | "Either"
+                    | "Pair"
+                    | "DPair"
+                    | "Dec"
+                    | "Equal"
+                    | "Exists"
+                    | "Subset"
+                    | "Fin"
+                    | "LTE"
+                    | "SnocList"
+                    | "Reflects"
+                    | "Ordering"
+                    | "File"
+                    | "IORes"
+                    | "Identity"
+                    | "Prec"
+                    | "Lazy"
+                    | "Inf"
+            ) || c == PRELUDE_ID
+                || t.data_defs.contains_key(c)
+                || t.records.contains_key(c)
+                || t.ifaces.contains_key(c)
+                || t.types.values().any(|q| q == c)
+                || t.imported_types.values().any(|q| q == c)
+                || t.lookup_type_def_by_canonical(c).is_some()
+                || t.lookup_type_list_def_by_canonical(c).is_some()
+        };
+        fn check_closed_ty(
+            ty: &Ty,
+            allow_lit_or_idx: bool,
+            is_known_type_con: &dyn Fn(&str) -> bool,
+        ) -> bool {
+            match ty {
+                Ty::Undetermined | Ty::Meta(_) | Ty::Var(_) => false,
+                Ty::Lit(_) => allow_lit_or_idx,
+                Ty::Con(c) => is_known_type_con(c) || allow_lit_or_idx,
+                Ty::App(f, a) => {
+                    let (head, args) = ty.spine();
+                    let Ty::Con(c) = head else {
+                        return false;
+                    };
+                    let _ = (f, a);
+                    is_known_type_con(c)
+                        && args
+                            .iter()
+                            .all(|arg| check_closed_ty(arg, true, is_known_type_con))
+                }
+                Ty::Pi { dom, cod, .. } => {
+                    check_closed_ty(dom, false, is_known_type_con)
+                        && check_closed_ty(cod, false, is_known_type_con)
+                }
+            }
+        }
+        check_closed_ty(ty, false, &is_known_type_con)
+    }
+
+    fn read_closed_type_elem(&mut self, node: &CstNode, t: &Tables) -> Option<Ty> {
+        if node.find_first("Hole").is_some()
+            || node.find_first("Underscore").is_some()
+            || node.find_first("Search").is_some()
+            || node.find_first("Let").is_some()
+            || node.find_first("Case").is_some()
+            || node.find_first("If").is_some()
+            || node.find_first("DoBlock").is_some()
+            || node.find_first("Lam").is_some()
+            || node.find_first("PostfixProj").is_some()
+        {
+            return None;
+        }
+        let trimmed = node.collect_text();
+        if trimmed.trim() == "_" || trimmed.trim().starts_with('?') {
+            return None;
+        }
+        let ty = self.read_node_bound(node, t, 0, &BTreeSet::new());
+        self.is_valid_closed_type_elem(&ty, t).then_some(ty)
+    }
+
+    fn read_closed_type_list(&mut self, node: &CstNode, t: &Tables, depth: usize) -> Option<Ty> {
+        if depth > MAX_TYPE_LIST_DEPTH {
+            return None;
+        }
+        match node.kind.as_str() {
+            "TypeExpr" => {
+                if node.child_rule("Binder").is_some() || node.child_rule("BindSymbol").is_some() {
+                    return None;
+                }
+                self.read_closed_type_list(node.child_rule("Expr")?, t, depth + 1)
+            }
+            "Expr" => {
+                if node.child_rule("Let").is_some() || node.child_rule("Rewrite").is_some() {
+                    return None;
+                }
+                self.read_closed_type_list(node.child_rule("OpExpr")?, t, depth + 1)
+            }
+            "OpExpr" => self.read_closed_type_list(node.child_rule("OpExprBase")?, t, depth + 1),
+            "OpExprBase" => {
+                let ae = node.child_rule("AppExpr")?;
+                let Some(tail) = node.child_rule("OpTail") else {
+                    return self.read_closed_type_list(ae, t, depth + 1);
+                };
+                let op = tail.child_rule("IOperator")?.collect_text();
+                if op.trim() != "::" {
+                    return None;
+                }
+                let head = self.read_closed_type_elem(ae, t)?;
+                let rest = self.read_closed_type_list(tail.child_rule("Expr")?, t, depth + 1)?;
+                Some(Ty::apps(Ty::con("::"), vec![head, rest]))
+            }
+            "AppExpr" => {
+                let se = node.child_rule("SimpleExpr")?;
+                let args = node.child_rules("ArgExpr");
+                if args.is_empty() {
+                    return self.read_closed_type_list(se, t, depth + 1);
+                }
+                let nm = simple_name(se)?;
+                let raw = clean_idr_name(nm);
+                if raw == "Cons" && args.len() == 2 {
+                    let head = self.read_closed_type_elem(args[0], t)?;
+                    let rest = self.read_closed_type_list(args[1], t, depth + 1)?;
+                    return Some(Ty::apps(Ty::con("::"), vec![head, rest]));
+                }
+                None
+            }
+            "ArgExpr" => self.read_closed_type_list(node.child_rule("SimpleExpr")?, t, depth + 1),
+            "SimpleExpr" => {
+                if node.child_rule("PostfixProj").is_some() {
+                    return None;
+                }
+                self.read_closed_type_list(node.child_rule("SimplerExpr")?, t, depth + 1)
+            }
+            "SimplerExpr" => {
+                if let Some(list) = super::plain_list(node) {
+                    let mut acc = Ty::con("Nil");
+                    for item in list.child_rules("Expr").into_iter().rev() {
+                        let head = self.read_closed_type_elem(item, t)?;
+                        acc = Ty::apps(Ty::con("::"), vec![head, acc]);
+                    }
+                    return Some(acc);
+                }
+                if let Some(be) = node.child_rule("BracketedExpr") {
+                    if be.has_token("**")
+                        || be.child_rule("DPairType").is_some()
+                        || be.child_rule("IOperator").is_some()
+                        || be
+                            .child_rule("Tuple")
+                            .and_then(|x| x.child_rule("NonEmptyTuple"))
+                            .is_some()
+                        || be.child_rule("NonEmptyTuple").is_some()
+                    {
+                        return None;
+                    }
+                    let tes = be.child_rules("TypeExpr");
+                    return (tes.len() == 1)
+                        .then(|| self.read_closed_type_list(tes[0], t, depth + 1))
+                        .flatten();
+                }
+                if let Some(nm) = node.child_rule("Atom").and_then(|a| a.child_rule("Name")) {
+                    let raw = clean_idr_name(nm);
+                    if raw == "Nil" || raw == "Prelude.Nil" || raw == "Prelude.Basics.Nil" {
+                        return Some(Ty::con("Nil"));
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
     }
 
     /// One step of unfolding: a one-clause definition whose result, with the arguments
@@ -3215,8 +3910,52 @@ pub(super) fn tuple_ty(mut tys: Vec<Ty>) -> Ty {
 }
 
 fn returns_type(te: &CstNode) -> bool {
+    let mut cur = te;
+    loop {
+        if let Some(b) = cur.child_rule("Binder") {
+            let Some(pi) = b.children.iter().find(|c| !c.is_token) else {
+                return false;
+            };
+            if !matches!(
+                pi.kind.as_str(),
+                "Forall" | "ImplicitPi" | "DefaultImplicitPi" | "ExplicitPi" | "AutoImplicitPi"
+            ) {
+                return false;
+            }
+            let Some(rest) = pi
+                .child_rule("TypeExpr")
+                .or_else(|| pi.children.iter().rfind(|c| c.kind == "TypeExpr"))
+            else {
+                return false;
+            };
+            cur = rest;
+            continue;
+        }
+        if cur.child_rule("BindSymbol").is_some()
+            && let Some(rest) = cur.child_rule("TypeExpr")
+        {
+            cur = rest;
+            continue;
+        }
+        let inner = super::check::lazy::core(cur);
+        if !std::ptr::eq(inner, cur) {
+            cur = inner;
+            continue;
+        }
+        if cur.child_rule("PostfixProj").is_some() {
+            return false;
+        }
+        let Some(sre) = cur.child_rule("SimplerExpr") else {
+            return false;
+        };
+        return sre.child_rule("Atom").is_some_and(|a| a.has_token("Type"));
+    }
+}
+
+fn looks_like_list_type(te: &CstNode) -> bool {
     let txt = te.collect_text();
-    txt.rsplit("->").next().is_some_and(|r| r.trim() == "Type")
+    let trimmed = txt.trim();
+    !trimmed.contains("->") && !trimmed.contains("=>") && trimmed.ends_with("Type")
 }
 
 fn type_def_of(defs: &[&CstNode], ns: &ModulePath) -> TypeDef {
@@ -3240,8 +3979,12 @@ fn type_def_of(defs: &[&CstNode], ns: &ModulePath) -> TypeDef {
         return none;
     };
     let mut params = Vec::new();
-    for a in ae.child_rules("ArgExpr") {
+    for (i, a) in ae.child_rules("ArgExpr").into_iter().enumerate() {
         let txt = a.collect_text().trim().to_owned();
+        if txt == "_" {
+            params.push(format!("%wild{i}"));
+            continue;
+        }
         if !txt.starts_with(|c: char| c.is_ascii_lowercase()) || txt.contains(' ') {
             return none;
         }

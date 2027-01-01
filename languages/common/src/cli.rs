@@ -109,6 +109,13 @@ fn thread_function(op: &str) -> Option<&'static str> {
         "rt_thread_unpark" => "t_unpark",
         "rt_thread_yield" => "t_yield",
         "rt_thread_delay" => "t_delay",
+        "rt_thread_throw_to" => "t_throw_to",
+        "rt_thread_get_mask" => "t_get_mask",
+        "rt_thread_set_mask" => "t_set_mask",
+        "rt_thread_raise_pending" => "t_raise_pending",
+        "rt_thread_hold_delta" => "t_hold_delta",
+        "rt_thread_get_exc_async" => "t_get_exc_async",
+        "rt_thread_set_exc_async" => "t_set_exc_async",
         _ => return None,
     })
 }
@@ -131,6 +138,7 @@ fn path_function(op: &str) -> Option<&'static str> {
         "rt_path_stat" => "f_stat",
         "rt_path_access" => "f_access",
         "rt_path_mkdir" => "f_mkdir",
+        "rt_koka_ensure_dir" => "f_koka_ensure_dir",
         "rt_path_unlink" => "f_unlink",
         "rt_path_rmdir" => "f_rmdir",
         "rt_path_rename" => "f_rename",
@@ -157,7 +165,15 @@ pub fn system_effect_without_c(op: &str) -> Option<i64> {
         | "rt_proc_signal" | "rt_pipe" | "rt_getpid" => -3,
         "rt_thread_self" => 1,
         "rt_thread_park" => -1,
-        "rt_thread_unpark" | "rt_thread_yield" => 0,
+        "rt_thread_unpark"
+        | "rt_thread_yield"
+        | "rt_thread_throw_to"
+        | "rt_thread_get_mask"
+        | "rt_thread_set_mask"
+        | "rt_thread_raise_pending"
+        | "rt_thread_hold_delta"
+        | "rt_thread_get_exc_async"
+        | "rt_thread_set_exc_async" => 0,
         _ => return None,
     })
 }
@@ -249,6 +265,15 @@ fn link_with_c(
         return Ok(());
     }
 
+    let safepoints = base.safepoints
+        || (artifact == CArtifact::Exe
+            && module.source_lang.as_deref() == Some("haskell")
+            && module
+                .host_effects
+                .iter()
+                .any(|h| matches!(h.op.as_str(), "rt_thread_fork" | "rt_thread_throw_to"))
+            && !base.target.as_str().starts_with("wasm32")
+            && !base.target.as_str().contains("windows"));
     let out = compile_frontend_core(
         module,
         &CompileOptions {
@@ -256,6 +281,7 @@ fn link_with_c(
             host_dispatch: HostDispatchMode::ContextTable,
             // An executable must say why it stopped (ADR 0234).
             exit_on_runtime_failure: artifact == CArtifact::Exe,
+            safepoints,
             ..base.clone()
         },
     )
@@ -487,7 +513,11 @@ fn link_with_c(
         }
     }
     let threads = if has_threads {
-        "#include <pthread.h>\n#define H_THREADS 1\n"
+        if safepoints {
+            "#include <pthread.h>\n#define H_THREADS 1\n#define H_SAFEPOINTS 1\n"
+        } else {
+            "#include <pthread.h>\n#define H_THREADS 1\n#define H_SAFEPOINTS 0\n"
+        }
     } else {
         "#define H_THREADS 0\n"
     };

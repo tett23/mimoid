@@ -1,4 +1,5 @@
 mod analysis;
+mod effect_keys;
 mod effects;
 mod inline;
 mod ir;
@@ -11,7 +12,7 @@ mod tailrec;
 mod thunk;
 
 pub use analysis::{collect_free_vars, collect_free_vars_and_calls};
-pub use effects::{TAG_EVIDENCE_VEC, program_has_effects};
+pub use effects::{TAG_EFF_RAW_CTX, TAG_EVIDENCE_VEC, program_has_effects};
 pub use inline::{InlineBudget, inline_small_funcs, inline_small_funcs_with_budget};
 pub use ir::{
     CafDecl, ConstraintPred, CoreAlt, CoreExpr, CoreFunc, CoreHandler, CoreHostEffect, CoreProgram,
@@ -30,6 +31,7 @@ pub use thunk::{
 };
 
 use analysis::*;
+use effect_keys::*;
 use effects::*;
 use inline::*;
 use prune::*;
@@ -59,6 +61,7 @@ pub fn optimize_core_program_profiled(
     optimize: bool,
     mut timings: Option<&mut PassTimingUs>,
 ) -> (CoreProgram, OptimizationStats) {
+    lower_witnesses(&mut program);
     let mut fresh = 0usize;
     let mut stats = OptimizationStats::default();
     if optimize {
@@ -846,6 +849,7 @@ mod tests {
             CoreExpr::Perform {
                 eff: Some(s_state),
                 op: s_get,
+                effect_key: None,
                 args: vec![CoreExpr::Var(s_x)],
             },
         ));
