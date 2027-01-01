@@ -31,9 +31,9 @@ CI の `budget-check` は最初の表だけを読むので、次の表は測ら�
 | 証明の控えがそろったビルド | 届く関数が 1,000 個、定理が 100 個の入力で、`--proofs` が増やすビルド時間（秒、CI の Linux） | <= | 0.2 | `bin/proof-key-cost` | [ADR 0471 A5](adr/0471-check-lean-proofs-about-mcore-at-compile-time.md) |
 
 次の予算は、CI の `formal` のジョブで `scripts/ci/check-threads-model.sh` が掛かった時間である。
-値は仮のもので、実装するときに CI で測る。
+2027-01-02 に一度測った値は、PR が 100 秒、毎晩が 815 秒である（[ADR 0476](adr/0476-replay-three-threads-only-at-night.md)）。
 
 | 名前 | 指標と単位 | 比較 | 値 | 計測のコマンド | ADR |
 | --- | --- | --- | --- | --- | --- |
-| スレッドのモデルと実装の照合（PR） | PR の `formal` のジョブに足す時間（秒、CI の Linux） | <= | 300 | `scripts/ci/check-threads-model.sh` | [ADR 0475 A6](adr/0475-check-the-thread-model-against-the-runtime.md) |
-| スレッドのモデルと実装の照合（毎晩） | 毎晩のジョブに足す時間（秒、CI の Linux） | <= | 900 | `scripts/ci/check-threads-model.sh` | [ADR 0475 A6](adr/0475-check-the-thread-model-against-the-runtime.md) |
+| スレッドのモデルと実装の照合（PR） | PR の `formal` のジョブに足す時間（秒、CI の Linux） | <= | 300 | `scripts/ci/check-threads-model.sh` | [ADR 0475 A6](adr/0475-check-the-thread-model-against-the-runtime.md), [ADR 0476 A1](adr/0476-replay-three-threads-only-at-night.md) |
+| スレッドのモデルと実装の照合（毎晩） | 毎晩のジョブに足す時間（秒、CI の Linux） | <= | 900 | `scripts/ci/check-threads-model.sh` | [ADR 0475 A6](adr/0475-check-the-thread-model-against-the-runtime.md), [ADR 0476 A1](adr/0476-replay-three-threads-only-at-night.md) |

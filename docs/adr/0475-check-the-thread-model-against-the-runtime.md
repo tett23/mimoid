@@ -1,6 +1,6 @@
 # ADR 0475: TLA+ のモデルと Haskell のスレッドの実行時を、両方の向きに照らす
 
-Status: accepted-pending {"depends":["docs/adr/0216-run-haskell-threads-and-processes.md","docs/adr/0250-stop-haskell-computation-at-safepoints.md"]}
+Status: superseded-pending [{"part":"「モデルの全ての遷移を再生する」の、`threads.c`、`Conc.hs`、モデルのどれかを変えた PR で 3 スレッドも動かすこと","by":["docs/adr/0476-replay-three-threads-only-at-night.md"],"kind":"replace"}]
 
 ## 文脈
 
