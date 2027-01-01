@@ -1496,6 +1496,7 @@ impl LowerCtx {
                 DataInfo {
                     name: r.name.clone(),
                     params: r.params.clone(),
+                    implicit_params: Vec::new(),
                     ctors: vec![DataCtorInfo {
                         name: r
                             .ctor_sym
