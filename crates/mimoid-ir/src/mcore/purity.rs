@@ -146,7 +146,7 @@ pub(super) fn infer_expr_purity_with_funcs(expr: &CoreExpr, ctx: PurityEnv<'_>) 
         | CoreExpr::Erased
         | CoreExpr::MakeEffectWitness { .. }
         | CoreExpr::Closure { .. } => Purity::TotalPure,
-        CoreExpr::Prim { op, args } => {
+        CoreExpr::Prim { op, args, .. } => {
             let mut p = if matches!(
                 op,
                 PrimOp::RefNew

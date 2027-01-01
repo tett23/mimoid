@@ -6901,6 +6901,7 @@ impl LowerCtx {
                 let FrontendExpr::Prim {
                     op: PrimOp::RefGet,
                     args,
+                    ..
                 } = &mut current.expr
                 else {
                     return Ok(None);

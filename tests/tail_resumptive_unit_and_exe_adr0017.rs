@@ -2,7 +2,7 @@ use mimoid::builtins::ValType;
 use mimoid::frontend_ir::{
     FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendHandler, MCORE_IR_SCHEMA_VERSION,
 };
-use mimoid::mcore::{HandlerKind, PrimOp};
+use mimoid::mcore::{HandlerKind, IntKind, PrimOp};
 use mimoid::{CompileOptions, EmitKind, TargetTriple, compile_frontend_core, compile_mcore_binary};
 use std::collections::BTreeSet;
 use std::fs;
@@ -166,6 +166,7 @@ fn adr0017_i1_unit_arg_tail_resumptive_in_same_fn_and_cross_fn() {
         FrontendExpr::Handle {
             body: Box::new(FrontendExpr::Prim {
                 op: PrimOp::Add,
+                kind: IntKind::Unresolved,
                 args: vec![
                     FrontendExpr::Perform {
                         eff: Some("State".to_owned()),
@@ -232,6 +233,7 @@ fn adr0017_i1_unit_arg_tail_resumptive_in_same_fn_and_cross_fn() {
             FrontendExpr::Handle {
                 body: Box::new(FrontendExpr::Prim {
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     args: vec![
                         FrontendExpr::App {
                             func: "get_unit".to_owned(),
@@ -240,6 +242,7 @@ fn adr0017_i1_unit_arg_tail_resumptive_in_same_fn_and_cross_fn() {
                         },
                         FrontendExpr::Prim {
                             op: PrimOp::Add,
+                            kind: IntKind::Unresolved,
                             args: vec![
                                 FrontendExpr::App {
                                     func: "get_empty".to_owned(),
@@ -314,6 +317,7 @@ fn adr0017_i1_extra_args_eval_order_and_missing_arg_rejected() {
                     kind: HandlerKind::TailResumptive,
                     body: FrontendExpr::Resume(Box::new(FrontendExpr::Prim {
                         op: PrimOp::Mul,
+                        kind: IntKind::Unresolved,
                         args: vec![FrontendExpr::Var("x".to_owned()), FrontendExpr::IntLit(100)],
                     })),
                 }],
@@ -326,9 +330,11 @@ fn adr0017_i1_extra_args_eval_order_and_missing_arg_rejected() {
                 kind: HandlerKind::GeneralCont,
                 body: FrontendExpr::Prim {
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     args: vec![
                         FrontendExpr::Prim {
                             op: PrimOp::Mul,
+                            kind: IntKind::Unresolved,
                             args: vec![
                                 FrontendExpr::Resume(Box::new(FrontendExpr::Var("n".to_owned()))),
                                 FrontendExpr::IntLit(10),
@@ -372,6 +378,7 @@ fn adr0017_i1_extra_args_eval_order_and_missing_arg_rejected() {
                     FrontendExpr::If {
                         cond: Box::new(FrontendExpr::Prim {
                             op: PrimOp::Eq,
+                            kind: IntKind::Unresolved,
                             args: vec![
                                 FrontendExpr::Var("div_rhs".to_owned()),
                                 FrontendExpr::IntLit(0),
@@ -383,6 +390,7 @@ fn adr0017_i1_extra_args_eval_order_and_missing_arg_rejected() {
                         }),
                         else_br: Box::new(FrontendExpr::Prim {
                             op: PrimOp::Div,
+                            kind: IntKind::Unresolved,
                             args: vec![
                                 FrontendExpr::IntLit(100),
                                 FrontendExpr::Var("div_rhs".to_owned()),
@@ -408,6 +416,7 @@ fn adr0017_i1_extra_args_eval_order_and_missing_arg_rejected() {
                     kind: HandlerKind::TailResumptive,
                     body: FrontendExpr::Resume(Box::new(FrontendExpr::Prim {
                         op: PrimOp::Add,
+                        kind: IntKind::Unresolved,
                         args: vec![FrontendExpr::Var("x".to_owned()), FrontendExpr::IntLit(5)],
                     })),
                 }],
@@ -430,6 +439,7 @@ fn adr0017_i1_extra_args_eval_order_and_missing_arg_rejected() {
                     kind: HandlerKind::TailResumptive,
                     body: FrontendExpr::Resume(Box::new(FrontendExpr::Prim {
                         op: PrimOp::Add,
+                        kind: IntKind::Unresolved,
                         args: vec![FrontendExpr::Var("x".to_owned()), FrontendExpr::IntLit(5)],
                     })),
                 }],
@@ -441,6 +451,7 @@ fn adr0017_i1_extra_args_eval_order_and_missing_arg_rejected() {
             vec![],
             FrontendExpr::Prim {
                 op: PrimOp::Add,
+                kind: IntKind::Unresolved,
                 args: vec![
                     FrontendExpr::App {
                         func: "pure_extra_prog".to_owned(),
@@ -755,6 +766,7 @@ fn adr0017_i4_multi_shot_resume_and_uncaught_perform_still_rejected() {
                 kind: HandlerKind::GeneralCont,
                 body: FrontendExpr::Prim {
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     args: vec![
                         FrontendExpr::Resume(Box::new(FrontendExpr::BoolLit(true))),
                         FrontendExpr::Resume(Box::new(FrontendExpr::BoolLit(false))),

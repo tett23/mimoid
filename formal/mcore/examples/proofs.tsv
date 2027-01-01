@@ -1,0 +1,5 @@
+# What docs/adr/0471 A1 checks. See formal/mcore/examples/Totals.hs.
+lean	Main__solve	TotalsSpec.Solve	TotalsProof.solve_ok
+lean	Main__movedBy	TotalsSpec.MovedBy	TotalsProof.movedBy_ok
+lean	Main__solve,Main__movedBy	TotalsSpec.Reuse	TotalsProof.reuse_ok
+require	Main__solve	-	-

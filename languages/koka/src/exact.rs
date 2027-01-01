@@ -7,7 +7,7 @@
 //! meets them.
 
 use crate::externs::{
-    and, bind, cell, euclid, get, not, or, p1, p2, seq, set, trailing_zeros, tuple2,
+    and, bind, cell, euclid, get, not, or, p1, p2, seq, set, trailing_zeros, tuple2, w2,
 };
 use mimoid::frontend_ir::{FrontendExpr, PrimOp as P};
 pub(crate) use mimoid_lang_common::exact::{
@@ -26,12 +26,12 @@ pub(crate) fn untag(f: &mut Fresh, x: FrontendExpr) -> FrontendExpr {
         let pos = if_else(
             ex(P::Ge, var(x), lit(1 << 63)),
             int(i64::MAX),
-            p2(P::Add, raw(ex(P::Sub, var(x), p62())), int(1 << 62)),
+            w2(P::Add, raw(ex(P::Sub, var(x), p62())), int(1 << 62)),
         );
         let neg = if_else(
             ex(P::Lt, var(x), lit(-(1 << 63))),
             int(i64::MIN),
-            p2(P::Sub, raw(ex(P::Add, var(x), p62())), int(1 << 62)),
+            w2(P::Sub, raw(ex(P::Add, var(x), p62())), int(1 << 62)),
         );
         if_else(
             is_small(x),
@@ -56,7 +56,7 @@ pub(crate) fn abs(f: &mut Fresh, x: FrontendExpr) -> FrontendExpr {
 pub(crate) fn is_zero(f: &mut Fresh, x: FrontendExpr) -> FrontendExpr {
     // An exact integer is normalized: zero is the small immediate 0.
     bind(f, x, |_, x| {
-        if_else(is_small(x), p2(P::Eq, raw(var(x)), int(0)), bool_lit(false))
+        if_else(is_small(x), w2(P::Eq, raw(var(x)), int(0)), bool_lit(false))
     })
 }
 
@@ -157,12 +157,12 @@ pub(crate) fn trailing_decimal_zeros(f: &mut Fresh, x: FrontendExpr) -> Frontend
         let s = show(f, var(x));
         let slow = bind(f, s, |f, s| {
             cell(f, p1(P::StrLen, var(s)), |f, i| {
-                let last = p2(P::StrByteAt, var(s), p2(P::Sub, get(i), int(1)));
+                let last = p2(P::StrByteAt, var(s), w2(P::Sub, get(i), int(1)));
                 let lp = while_loop(
-                    and(p2(P::Gt, get(i), int(0)), p2(P::Eq, last, int(48))),
-                    set(i, p2(P::Sub, get(i), int(1))),
+                    and(w2(P::Gt, get(i), int(0)), w2(P::Eq, last, int(48))),
+                    set(i, w2(P::Sub, get(i), int(1))),
                 );
-                let n = tag(f, p2(P::Sub, p1(P::StrLen, var(s)), get(i)));
+                let n = tag(f, w2(P::Sub, p1(P::StrLen, var(s)), get(i)));
                 seq(f, vec![lp], n)
             })
         });
@@ -196,7 +196,7 @@ pub(crate) fn mul_exp10(f: &mut Fresh, i: FrontendExpr, n: FrontendExpr) -> Fron
         let quotient = quot(magnitude, divisor);
         // `10^k` is above `2^(3 k)`, and so above `|i|` when `3 k` is at least the bits of `i`.
         let third = p2(P::Div, bit_length(var(i)), int(3));
-        let bound = tag_fit(p2(P::Sub, int(-1), third));
+        let bound = tag_fit(w2(P::Sub, int(-1), third));
         let vanishes = cmp(f, P::Le, var(n), bound);
         let quotient = if_else(vanishes, lit(0), quotient);
         let divided = bind(f, quotient, |f, q| {
@@ -216,7 +216,7 @@ pub(crate) fn is_odd(f: &mut Fresh, x: FrontendExpr) -> FrontendExpr {
         let odd = not(is_zero(f, rem(var(x), lit(2))));
         if_else(
             is_small(x),
-            p2(P::Ne, p2(P::BitAnd, raw(var(x)), int(1)), int(0)),
+            w2(P::Ne, p2(P::BitAnd, raw(var(x)), int(1)), int(0)),
             odd,
         )
     })
@@ -233,7 +233,7 @@ pub(crate) fn to_float(f: &mut Fresh, x: FrontendExpr) -> FrontendExpr {
         let big = bind2(f, isn, ax, |f, isn, ax| {
             // The top 62 bits, with a sticky bit for the ones below: their rounding to 53 bits
             // is the rounding of `|x|`.
-            let below = p2(P::Sub, bit_length(var(ax)), int(62));
+            let below = w2(P::Sub, bit_length(var(ax)), int(62));
             bind(f, below, |f, k| {
                 bind(f, shr(var(ax), var(k)), |f, q| {
                     let inexact = cmp(f, P::Ne, shl(var(q), var(k)), var(ax));
@@ -242,11 +242,11 @@ pub(crate) fn to_float(f: &mut Fresh, x: FrontendExpr) -> FrontendExpr {
                     cell(f, top, |f, acc| {
                         cell(f, var(k), |f, k| {
                             let scale = while_loop(
-                                p2(P::Gt, get(k), int(0)),
+                                w2(P::Gt, get(k), int(0)),
                                 seq(
                                     f,
                                     vec![set(acc, p2(P::FMul, get(acc), float_lit(2.0)))],
-                                    set(k, p2(P::Sub, get(k), int(1))),
+                                    set(k, w2(P::Sub, get(k), int(1))),
                                 ),
                             );
                             let v =
@@ -297,7 +297,7 @@ pub(crate) fn from_float(f: &mut Fresh, d: FrontendExpr) -> FrontendExpr {
                         seq(
                             f,
                             vec![set(fr, p2(P::FMul, get(fr), float_lit(0.5)))],
-                            set(e, p2(P::Add, get(e), int(1))),
+                            set(e, w2(P::Add, get(e), int(1))),
                         ),
                     );
                     let m = tag_fit(p1(P::FloatToInt, get(fr)));

@@ -67,6 +67,8 @@ macro_rules! define_expr_node {
             },
             Prim {
                 op: $crate::mcore::PrimOp,
+                /// Always `Unresolved` unless [`$crate::mcore::PrimOp::has_int_kind`] (root ADR 0471).
+                kind: $crate::mcore::IntKind,
                 args: Vec<Self>,
             },
             MakeCon {

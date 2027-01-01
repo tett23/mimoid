@@ -7,7 +7,7 @@ use std::path::Path;
 
 fn collect_primops(expr: &FrontendExpr, out: &mut Vec<PrimOp>) {
     match expr {
-        FrontendExpr::Prim { op, args } => {
+        FrontendExpr::Prim { op, args, .. } => {
             out.push(*op);
             for a in args {
                 collect_primops(a, out);

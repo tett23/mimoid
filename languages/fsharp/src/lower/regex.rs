@@ -402,7 +402,7 @@ impl Compiler {
 fn eval_const_int(expr: &FrontendExpr) -> Option<i64> {
     match expr {
         FrontendExpr::IntLit(v) => Some(*v),
-        FrontendExpr::Prim { op, args } => match (op, args.as_slice()) {
+        FrontendExpr::Prim { op, args, .. } => match (op, args.as_slice()) {
             (P::BitOr, [l, r]) => Some(eval_const_int(l)? | eval_const_int(r)?),
             (P::BitAnd, [l, r]) => Some(eval_const_int(l)? & eval_const_int(r)?),
             (P::BitXor, [l, r]) => Some(eval_const_int(l)? ^ eval_const_int(r)?),

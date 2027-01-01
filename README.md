@@ -12,6 +12,7 @@ README.ja.md is a Japanese translation of it.
 
 `mimoid` is an embeddable, pure-Rust compiler backend (`Cargo.toml` `[dependencies]` empty) targeting all nine Tier-1 targets across `mcore-ir v1/v2` (`MCOR`) input and extended Emet.
 Its pipeline provides `mCore` and `mSSA` optimizations (DCE, control-flow compaction, integer arithmetic reassociation, and compiler-wide symbol interning), automatic CPS and consolidated bounce-closure trampolines, general `LetRec` and updatable thunks (`TAG_THUNK`), unboxed `Float64`/bitwise/string/mutable primitives, `While`/`Throw`/`TryCatch`, deterministic fuel and depth metering, library emit modes with reachable `AbiManifest` constructors, built-in compile/IR/size profiling (`--profile`, `--profile-json`), and multi-module `MCOR` static linking (`mimoid link`, `--link-mcor`).
+With `--proofs <file>`, the language compilers check Lean proofs about mCore functions before they write the output ([specifications](docs/specifications.md)).
 Design decisions and invariants are recorded in `docs/adr/`, current behavior in [docs/specifications.md](docs/specifications.md), and upcoming work in [docs/roadmap.md](docs/roadmap.md).
 
 - [Current specification](docs/specifications.md) (in Japanese)

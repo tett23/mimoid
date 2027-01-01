@@ -23,18 +23,16 @@
 - **循環の回収の速さの改善**：循環を作るプログラムの命令数は、回収なしの最大 2.78 倍である（[計測の記録](benchmarks/2026-12-24-adr0302-cycle-cost.md)）。
   言語の機能の実装が全て済んだ後に着手し、上限の値はその時の ADR で決める（[ADR 0302](adr/0302-record-the-cost-of-collecting-cycles.md)）。
   試作の枝 `impl/adr-0209-cost` は、ネイティブの比を `Fibs` で 1.14 倍、`Deep` で 1.22 倍、`Big` で 1.57 倍まで減らした。
+- **同期の例外の後始末と、非同期の例外の競合**：マスクの外の `onException` で、本体の例外がハンドラに入る前に `killThread` などの例外が届くと、後始末が動かない。
+  いつも順番を渡す検査用の設定（`T_YIELD_ALWAYS`）で 150 回中 21 回起き、ふつうのビルドでは 150 回中 0 回だった。
+  ハンドラの入口に安全点を置かないか、`catch` に費用を足すかを、ADR で決める（[ADR 0250](adr/0250-stop-haskell-computation-at-safepoints.md)）。
 - **Haskell の出力の大きさと速さの改善**：`putStrLn "a"` だけのプログラムの Wasm は 93,795 バイトで、1 文字の `putStr` の命令数は、入出力をライブラリのコードにする前の 1.14 倍である（[計測の記録](benchmarks/2026-12-24-adr0196-output-cost.md)）。
   機能の実装が済んだ後に着手し、上限の値はその時の ADR で決める（[ADR 0318](adr/0318-record-the-cost-of-haskell-output.md)）。
   次の案は、どれも効果を確かめていない。
   - 標準の三つの `Handle` だけを使うプログラムから、`Handle` の名前と表示のコードを外す。
   - 書き込みの失敗だけが例外を投げるプログラムで、例外を表示するコードを小さくする。
   - 1 文字を書くときに、区切りの長さを数える処理と、バッファを作る処理を省く。
-- **同期の例外の後始末と、非同期の例外の競合**：マスクの外の `e `onException` 後始末` で、`e` の例外がハンドラに入る前に `killThread` などの例外が届くと、後始末が動かない。
-  いつも順番を渡す検査用の設定（`T_YIELD_ALWAYS`）で 150 回中 21 回起き、ふつうのビルドでは 150 回中 0 回だった。
-  ハンドラの入口に安全点を置かないか、`catch` に費用を足すかを、ADR で決める（[ADR 0250](adr/0250-stop-haskell-computation-at-safepoints.md)）。
-- **mCore についての証明のコンパイル時検査**：（未実装）[ADR 0471](adr/0471-check-lean-proofs-about-mcore-at-compile-time.md) の三つの段階で進める。
-  段階 1 は、整数の演算の印、mCore の意味の定義、`--proofs` による検査、合格の控えである。
-  段階 2（TLA+）と段階 3（例外、文字列、配列など）は、golem の組版の関数の一つで証明と検査が通った後に着手する。
+- **mCore についての証明のコンパイル時検査**：（未実装）[ADR 0471](adr/0471-check-lean-proofs-about-mcore-at-compile-time.md) の段階 2（TLA+）と段階 3（例外、文字列、配列など）が残る。
   Lean などの証明側の型は `opaque` とし、実装コードからは見えなくして検査が通ることだけを目的とする（[ADR 0471](adr/0471-check-lean-proofs-about-mcore-at-compile-time.md) の `ProofTable` および `Proof` と整合させる）。
   既存の `dev` および `prod` ビルドに加え、`proof` ビルドとしてコンパイル時に検査する位置づけも加える（[ADR 0471](adr/0471-check-lean-proofs-about-mcore-at-compile-time.md) の `--proofs` との統合方法は着手時に整理する）。
 

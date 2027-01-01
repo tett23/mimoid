@@ -38,7 +38,7 @@ use crate::types::{
 };
 use mimoid::frontend_ir::{
     CycleMode, FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendValType,
-    InlineHint, MAX_EXACT_INT_WORDS, PrimOp,
+    InlineHint, IntKind, MAX_EXACT_INT_WORDS, PrimOp,
 };
 use mimoid::mcore::{CafDecl, OriginId, Purity, RuntimeOrigin};
 use mimoid_lang_common::ast_kit::{collect_free_vars, collect_free_vars_with};
@@ -47,8 +47,8 @@ use mimoid_lang_common::exact;
 use mimoid_lang_common::ir::{
     CtorRegistry, Fresh, app, bool_lit, call_closure, case_expr, closure, ctor_hash, float_lit,
     host_call, if_else, int, join_expr, jump_expr, let_in, let_rec, make_con, make_module, prim,
-    rename_func_refs_map, rt_host_effect, simple_fn, str_lit, throw_expr, try_catch,
-    unescape_haskell_string, unit, var, visit_mut,
+    prim_of_kind, prim_w64, rename_func_refs_map, rt_host_effect, simple_fn, str_lit, throw_expr,
+    try_catch, unescape_haskell_string, unit, var, visit_mut,
 };
 use mimoid_lang_common::names::{derived_symbol, symbol, symbol_part};
 use mimoid_lang_common::peghs::CstNode;
@@ -2394,7 +2394,7 @@ fn normalize(ty: FixedInt, e: E) -> E {
 /// A unary operation of a fixed-width type on an evaluated value.
 fn fixed_unop(op: FixedOp, ty: FixedInt, a: E) -> E {
     match op {
-        FixedOp::Neg => normalize(ty, prim(PrimOp::Neg, vec![a])),
+        FixedOp::Neg => normalize(ty, prim_w64(PrimOp::Neg, vec![a])),
         FixedOp::Not => normalize(ty, prim(PrimOp::BitXor, vec![a, int(-1)])),
         FixedOp::Narrow => normalize(ty, a),
         _ => a,
@@ -2641,7 +2641,7 @@ fn body_without_host(op: &str, reachable: &BTreeSet<String>, exports: bool) -> O
         return Some(int(n));
     }
     let handle = || force(var("a0"));
-    let is = |n: i64, e: E| prim(PrimOp::Eq, vec![e, int(n)]);
+    let is = |n: i64, e: E| prim_w64(PrimOp::Eq, vec![e, int(n)]);
     match op {
         "rt_handle_encoding" if !reachable.contains("_hs_io_handle_set_encoding") => Some(int(0)),
         "rt_hcheck"
@@ -2671,7 +2671,7 @@ fn body_without_host(op: &str, reachable: &BTreeSet<String>, exports: bool) -> O
 /// 0196: 0 is UTF-8, 1 is UTF-8 with escaped bytes, 2 is one byte). The result is the number of
 /// bytes, or 0 if the encoding does not have the character.
 fn put_char() -> E {
-    let op = |op: PrimOp, a: E, b: E| prim(op, vec![a, b]);
+    let op = |op: PrimOp, a: E, b: E| prim_w64(op, vec![a, b]);
     let below = |n: i64| op(PrimOp::Lt, var("n"), int(n));
     let bits = |shift: i64| {
         op(
@@ -2909,7 +2909,7 @@ fn runtime_funcs() -> Vec<FrontendFunc> {
                 "t",
                 ["m", "n"],
                 if_else(
-                    prim(
+                    prim_w64(
                         PrimOp::Eq,
                         vec![prim(PrimOp::StrLen, vec![var("m")]), int(0)],
                     ),
@@ -3274,7 +3274,7 @@ impl Lw<'_> {
     fn is_safe_prim_arg(&self, e: &E) -> bool {
         match e {
             E::IntLit(_) | E::BoolLit(_) | E::FloatLit(_) | E::StrLit(_) | E::UnitLit => true,
-            E::Prim { op, args } => {
+            E::Prim { op, args, .. } => {
                 is_pure_scalar_primop(*op) && args.iter().all(|a| self.is_safe_prim_arg(a))
             }
             E::App { func, .. } => self.out.unlifted_ret_funcs.contains(func),
@@ -3289,7 +3289,7 @@ impl Lw<'_> {
         }
         match e {
             E::App { func, .. } => self.out.unlifted_ret_funcs.contains(func),
-            E::Prim { op, args } => {
+            E::Prim { op, args, .. } => {
                 is_pure_scalar_primop(*op) && args.iter().all(|a| self.is_safe_prim_arg(a))
             }
             E::Force(inner) => self.is_strict_scalar_or_unlifted(inner),
@@ -3787,10 +3787,16 @@ impl Lw<'_> {
         if let Some(op) = binop(name) {
             let a = force(next());
             let b = force(next());
-            return Ok(prim(op, vec![a, b]));
+            // The operands of `sameIORef` are references, which have no integer kind.
+            let kind = if name == "sameIORef" {
+                IntKind::Unresolved
+            } else {
+                IntKind::Wrap64
+            };
+            return Ok(prim_of_kind(op, kind, vec![a, b]));
         }
         if let Some(op) = unop(name) {
-            return Ok(prim(op, vec![force(next())]));
+            return Ok(prim_w64(op, vec![force(next())]));
         }
         if let Some(e) = exact_prim(&mut self.out.exact_names, name, &mut next) {
             return Ok(e);
@@ -3912,7 +3918,7 @@ impl Lw<'_> {
             FixedOp::Ge => (pick(PrimOp::Ge, PrimOp::UGe), false),
             _ => return self.division(op, ty, a, b),
         };
-        let r = prim(prim_op, vec![force(a), force(b)]);
+        let r = prim_w64(prim_op, vec![force(a), force(b)]);
         if wraps { normalize(ty, r) } else { r }
     }
 
@@ -3933,7 +3939,7 @@ impl Lw<'_> {
         }
         let n = self.fresh("_n");
         let d = self.fresh("_d");
-        let is = |v: &String, i: i64| prim(PrimOp::Eq, vec![var(v), int(i)]);
+        let is = |v: &String, i: i64| prim_w64(PrimOp::Eq, vec![var(v), int(i)]);
         let by_zero = |rest| if_else(is(&d, 0), Failure::DivideByZero.throw(Vec::new()), rest);
         let quotient = self.quotient(op, ty, var(&n), var(&d));
         // GHC evaluates the dividend after the check for zero.
@@ -3943,12 +3949,12 @@ impl Lw<'_> {
                 _ => if_else(
                     is(&n, ty.min_value()),
                     Failure::Overflow.throw(Vec::new()),
-                    prim(PrimOp::Neg, vec![var(&n)]),
+                    prim_w64(PrimOp::Neg, vec![var(&n)]),
                 ),
             };
             if is_atomic(&a) {
                 // One unsigned comparison finds both 0 and -1.
-                let above = prim(PrimOp::Add, vec![var(&d), int(1)]);
+                let above = prim_w64(PrimOp::Add, vec![var(&d), int(1)]);
                 if_else(
                     prim(PrimOp::ULt, vec![above, int(2)]),
                     by_zero(let_strict(n.clone(), force(a.clone()), by_minus_one)),
@@ -3979,12 +3985,12 @@ impl Lw<'_> {
         // The remainder of the truncating division is moved to the sign of the divisor.
         let r = self.fresh("_r");
         let moves = |r: E, b: &E| match b {
-            E::IntLit(i) if *i > 0 => prim(PrimOp::Lt, vec![r, int(0)]),
-            E::IntLit(_) => prim(PrimOp::Gt, vec![r, int(0)]),
+            E::IntLit(i) if *i > 0 => prim_w64(PrimOp::Lt, vec![r, int(0)]),
+            E::IntLit(_) => prim_w64(PrimOp::Gt, vec![r, int(0)]),
             _ => if_else(
-                prim(PrimOp::Eq, vec![r.clone(), int(0)]),
+                prim_w64(PrimOp::Eq, vec![r.clone(), int(0)]),
                 E::BoolLit(false),
-                prim(
+                prim_w64(
                     PrimOp::Lt,
                     vec![prim(PrimOp::BitXor, vec![r, b.clone()]), int(0)],
                 ),
@@ -3992,7 +3998,7 @@ impl Lw<'_> {
         };
         let test = moves(var(&r), &b);
         if op == FixedOp::Mod {
-            let moved = prim(PrimOp::Add, vec![var(&r), b.clone()]);
+            let moved = prim_w64(PrimOp::Add, vec![var(&r), b.clone()]);
             return let_strict(
                 r.clone(),
                 prim(rem, vec![a, b]),
@@ -4000,10 +4006,10 @@ impl Lw<'_> {
             );
         }
         let q = self.fresh("_q");
-        let moved = prim(PrimOp::Sub, vec![var(&q), int(1)]);
-        let rest = prim(
+        let moved = prim_w64(PrimOp::Sub, vec![var(&q), int(1)]);
+        let rest = prim_w64(
             PrimOp::Sub,
-            vec![a.clone(), prim(PrimOp::Mul, vec![var(&q), b.clone()])],
+            vec![a.clone(), prim_w64(PrimOp::Mul, vec![var(&q), b.clone()])],
         );
         let body = let_strict(r, rest, if_else(test, moved, var(&q)));
         let_strict(q, prim(div, vec![a, b]), body)
@@ -4247,7 +4253,7 @@ fn pick(i: &str, first: i64, values: &[E]) -> E {
     let (low, high) = values.split_at(values.len() / 2);
     let middle = first + low.len() as i64;
     if_else(
-        prim(PrimOp::Lt, vec![var(i), int(middle)]),
+        prim_w64(PrimOp::Lt, vec![var(i), int(middle)]),
         pick(i, first, low),
         pick(i, middle, high),
     )
@@ -4570,10 +4576,10 @@ impl Lw<'_> {
         Ok(match lt {
             LitTy::Int => match e {
                 E::IntLit(i) => int(i.wrapping_neg()),
-                _ => prim(PrimOp::Neg, vec![force(e)]),
+                _ => prim_w64(PrimOp::Neg, vec![force(e)]),
             },
             LitTy::Integer => exact::neg(&mut self.out.exact_names, force(e)),
-            LitTy::Fixed(t) => normalize(t, prim(PrimOp::Neg, vec![force(e)])),
+            LitTy::Fixed(t) => normalize(t, prim_w64(PrimOp::Neg, vec![force(e)])),
             LitTy::Double | LitTy::Float => match e {
                 E::FloatLit(f) => float_lit(-f),
                 _ => prim(PrimOp::FNeg, vec![force(e)]),
@@ -6126,7 +6132,7 @@ impl Lw<'_> {
             Pat::Char(c) | Pat::UnboxedInt(c) => {
                 let yes = k(self)?;
                 Ok(if_else(
-                    prim(PrimOp::Eq, vec![force(var(v)), int(*c)]),
+                    prim_w64(PrimOp::Eq, vec![force(var(v)), int(*c)]),
                     yes,
                     fail.clone(),
                 ))
@@ -6140,7 +6146,7 @@ impl Lw<'_> {
                     .ok_or("internal: no type for a literal pattern")?;
                 let lit = self.num_lit(n.clone(), &lt)?;
                 let test = match lt {
-                    LitTy::Int | LitTy::Fixed(_) => prim(PrimOp::Eq, vec![force(var(v)), lit]),
+                    LitTy::Int | LitTy::Fixed(_) => prim_w64(PrimOp::Eq, vec![force(var(v)), lit]),
                     LitTy::Integer => {
                         let names = &mut self.out.exact_names;
                         exact::cmp(names, PrimOp::Eq, force(var(v)), lit)

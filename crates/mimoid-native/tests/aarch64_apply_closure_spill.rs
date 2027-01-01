@@ -2,7 +2,7 @@
 mod busy_exe;
 
 use mimoid_ir::builtins::ValType;
-use mimoid_ir::mcore::{PrimOp, Purity};
+use mimoid_ir::mcore::{IntKind, PrimOp, Purity};
 use mimoid_ir::mssa::{SsaBlock, SsaFunc, SsaInst, SsaProgram, SsaTerm};
 use mimoid_ir::{AbiManifest, CompileOptions, EmitKind, TargetTriple};
 use mimoid_native::emit_native_with_options;
@@ -109,6 +109,7 @@ fn make_weighted_sum12_func() -> SsaFunc {
         insts.push(SsaInst::BinOp {
             dst: prod,
             op: PrimOp::Mul,
+            kind: IntKind::Unresolved,
             lhs: k,
             rhs: w,
         });
@@ -122,6 +123,7 @@ fn make_weighted_sum12_func() -> SsaFunc {
                 insts.push(SsaInst::BinOp {
                     dst: sum,
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     lhs: prev,
                     rhs: prod,
                 });

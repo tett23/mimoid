@@ -268,12 +268,14 @@ fn pure_loop_program() -> SsaProgram {
                     SsaInst::BinOp {
                         dst: 6,
                         op: PrimOp::Sub,
+                        kind: mimoid_ir::mcore::IntKind::Unresolved,
                         lhs: 2,
                         rhs: 5,
                     },
                     SsaInst::BinOp {
                         dst: 7,
                         op: PrimOp::Add,
+                        kind: mimoid_ir::mcore::IntKind::Unresolved,
                         lhs: 3,
                         rhs: 2,
                     },

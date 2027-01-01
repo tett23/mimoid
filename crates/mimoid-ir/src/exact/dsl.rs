@@ -2,7 +2,7 @@
 
 use crate::builtins::ValType;
 use crate::frontend_ir::FrontendExpr;
-use crate::mcore::{PrimOp, Purity};
+use crate::mcore::{IntKind, PrimOp, Purity};
 use std::ops;
 
 /// An expression of the library. The operators work on raw 64-bit integers and wrap.
@@ -28,6 +28,7 @@ pub(super) fn k(n: i64) -> X {
 fn prim(op: PrimOp, args: Vec<X>) -> X {
     X(FrontendExpr::Prim {
         op,
+        kind: IntKind::Unresolved,
         args: args.into_iter().map(|x| x.0).collect(),
     })
 }

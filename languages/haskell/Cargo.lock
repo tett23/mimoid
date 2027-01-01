@@ -17,6 +17,7 @@ version = "0.1.0"
 dependencies = [
  "mimoid",
  "mimoid-lang-common",
+ "mimoid-proof",
 ]
 
 [[package]]
@@ -28,10 +29,18 @@ name = "mimoid-lang-common"
 version = "0.1.0"
 dependencies = [
  "mimoid",
+ "mimoid-proof",
 ]
 
 [[package]]
 name = "mimoid-native"
+version = "0.1.0"
+dependencies = [
+ "mimoid-ir",
+]
+
+[[package]]
+name = "mimoid-proof"
 version = "0.1.0"
 dependencies = [
  "mimoid-ir",

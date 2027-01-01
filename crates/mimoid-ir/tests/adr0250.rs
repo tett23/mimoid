@@ -3,7 +3,7 @@
 use mimoid_ir::builtins::ValType;
 use mimoid_ir::frontend_ir::InlineHint;
 use mimoid_ir::mcore::{
-    CoreExpr, CoreFunc, CoreProgram, CycleMode, OptimizationStats, PrimOp, Purity,
+    CoreExpr, CoreFunc, CoreProgram, CycleMode, IntKind, OptimizationStats, PrimOp, Purity,
 };
 use mimoid_ir::mssa::{
     LowerToSsaOptions, SsaInst, analyze_exceptions, analyze_exceptions_with_safepoints,
@@ -47,6 +47,7 @@ fn core_with_cycle_and_leaf() -> CoreProgram {
         vec!["x"],
         CoreExpr::Prim {
             op: PrimOp::Add,
+            kind: IntKind::Unresolved,
             args: vec![CoreExpr::Var(x), CoreExpr::IntLit(1)],
         },
     );
@@ -58,6 +59,7 @@ fn core_with_cycle_and_leaf() -> CoreProgram {
         CoreExpr::If {
             cond: Box::new(CoreExpr::Prim {
                 op: PrimOp::Le,
+                kind: IntKind::Unresolved,
                 args: vec![CoreExpr::Var(n), CoreExpr::IntLit(0)],
             }),
             then_br: Box::new(CoreExpr::App {
@@ -69,6 +71,7 @@ fn core_with_cycle_and_leaf() -> CoreProgram {
                 func: b,
                 args: vec![CoreExpr::Prim {
                     op: PrimOp::Sub,
+                    kind: IntKind::Unresolved,
                     args: vec![CoreExpr::Var(n), CoreExpr::IntLit(1)],
                 }],
                 is_tail: true,
@@ -118,6 +121,7 @@ fn core_with_cycle_and_leaf() -> CoreProgram {
                 }),
                 body: Box::new(CoreExpr::Prim {
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     args: vec![
                         CoreExpr::App {
                             func: a,

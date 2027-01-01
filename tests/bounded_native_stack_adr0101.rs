@@ -6,7 +6,7 @@ use mimoid::frontend_ir::{
     CycleMode, FrontendCoreModule, FrontendCtor, FrontendExpr, FrontendFunc,
     MCORE_IR_SCHEMA_VERSION,
 };
-use mimoid::mcore::{PrimOp, Purity};
+use mimoid::mcore::{IntKind, PrimOp, Purity};
 use mimoid::mssa::{BlockId, SsaBlock, SsaFunc, SsaInst, SsaProgram, SsaTerm};
 use mimoid::native::NativeOsKind;
 use mimoid::native::aarch64::emit_aarch64_program;
@@ -142,6 +142,7 @@ fn tail_and_thunk_module() -> FrontendCoreModule {
         FrontendExpr::If {
             cond: Box::new(FrontendExpr::Prim {
                 op: PrimOp::Le,
+                kind: IntKind::Unresolved,
                 args: vec![FrontendExpr::Var("n".to_owned()), FrontendExpr::IntLit(0)],
             }),
             then_br: Box::new(FrontendExpr::Var("acc".to_owned())),
@@ -150,10 +151,12 @@ fn tail_and_thunk_module() -> FrontendCoreModule {
                 args: vec![
                     FrontendExpr::Prim {
                         op: PrimOp::Sub,
+                        kind: IntKind::Unresolved,
                         args: vec![FrontendExpr::Var("n".to_owned()), FrontendExpr::IntLit(1)],
                     },
                     FrontendExpr::Prim {
                         op: PrimOp::Add,
+                        kind: IntKind::Unresolved,
                         args: vec![
                             FrontendExpr::Var("acc".to_owned()),
                             FrontendExpr::Var("n".to_owned()),
@@ -174,6 +177,7 @@ fn tail_and_thunk_module() -> FrontendCoreModule {
         FrontendExpr::If {
             cond: Box::new(FrontendExpr::Prim {
                 op: PrimOp::Le,
+                kind: IntKind::Unresolved,
                 args: vec![FrontendExpr::Var("n".to_owned()), FrontendExpr::IntLit(0)],
             }),
             then_br: Box::new(FrontendExpr::MakeCon {
@@ -186,9 +190,11 @@ fn tail_and_thunk_module() -> FrontendCoreModule {
                 value: Box::new(FrontendExpr::If {
                     cond: Box::new(FrontendExpr::Prim {
                         op: PrimOp::Eq,
+                        kind: IntKind::Unresolved,
                         args: vec![
                             FrontendExpr::Prim {
                                 op: PrimOp::Mod,
+                                kind: IntKind::Unresolved,
                                 args: vec![
                                     FrontendExpr::Var("n".to_owned()),
                                     FrontendExpr::IntLit(2),
@@ -212,10 +218,12 @@ fn tail_and_thunk_module() -> FrontendCoreModule {
                     args: vec![
                         FrontendExpr::Prim {
                             op: PrimOp::Sub,
+                            kind: IntKind::Unresolved,
                             args: vec![FrontendExpr::Var("n".to_owned()), FrontendExpr::IntLit(1)],
                         },
                         FrontendExpr::Prim {
                             op: PrimOp::Add,
+                            kind: IntKind::Unresolved,
                             args: vec![
                                 FrontendExpr::Var("acc".to_owned()),
                                 FrontendExpr::IntLit(1),
@@ -236,6 +244,7 @@ fn tail_and_thunk_module() -> FrontendCoreModule {
         FrontendExpr::If {
             cond: Box::new(FrontendExpr::Prim {
                 op: PrimOp::Le,
+                kind: IntKind::Unresolved,
                 args: vec![FrontendExpr::Var("n".to_owned()), FrontendExpr::IntLit(0)],
             }),
             then_br: Box::new(FrontendExpr::MakeCon {
@@ -248,9 +257,11 @@ fn tail_and_thunk_module() -> FrontendCoreModule {
                 value: Box::new(FrontendExpr::If {
                     cond: Box::new(FrontendExpr::Prim {
                         op: PrimOp::Eq,
+                        kind: IntKind::Unresolved,
                         args: vec![
                             FrontendExpr::Prim {
                                 op: PrimOp::Mod,
+                                kind: IntKind::Unresolved,
                                 args: vec![
                                     FrontendExpr::Var("n".to_owned()),
                                     FrontendExpr::IntLit(2),
@@ -274,10 +285,12 @@ fn tail_and_thunk_module() -> FrontendCoreModule {
                     args: vec![
                         FrontendExpr::Prim {
                             op: PrimOp::Sub,
+                            kind: IntKind::Unresolved,
                             args: vec![FrontendExpr::Var("n".to_owned()), FrontendExpr::IntLit(1)],
                         },
                         FrontendExpr::Prim {
                             op: PrimOp::Add,
+                            kind: IntKind::Unresolved,
                             args: vec![
                                 FrontendExpr::Var("acc".to_owned()),
                                 FrontendExpr::IntLit(2),
@@ -326,6 +339,7 @@ fn tail_and_thunk_module() -> FrontendCoreModule {
         FrontendExpr::If {
             cond: Box::new(FrontendExpr::Prim {
                 op: PrimOp::Le,
+                kind: IntKind::Unresolved,
                 args: vec![FrontendExpr::Var("n".to_owned()), FrontendExpr::IntLit(0)],
             }),
             then_br: Box::new(FrontendExpr::Var("cur".to_owned())),
@@ -342,6 +356,7 @@ fn tail_and_thunk_module() -> FrontendCoreModule {
                     args: vec![
                         FrontendExpr::Prim {
                             op: PrimOp::Sub,
+                            kind: IntKind::Unresolved,
                             args: vec![FrontendExpr::Var("n".to_owned()), FrontendExpr::IntLit(1)],
                         },
                         FrontendExpr::Var("t".to_owned()),
@@ -394,6 +409,7 @@ fn tail_and_thunk_module() -> FrontendCoreModule {
                     }),
                     body: Box::new(FrontendExpr::Prim {
                         op: PrimOp::Add,
+                        kind: IntKind::Unresolved,
                         args: vec![
                             FrontendExpr::Var("v1".to_owned()),
                             FrontendExpr::Var("v2".to_owned()),
@@ -439,10 +455,12 @@ fn tail_and_thunk_module() -> FrontendCoreModule {
                     }),
                     body: Box::new(unboxed_scalar(FrontendExpr::Prim {
                         op: PrimOp::Add,
+                        kind: IntKind::Unresolved,
                         args: vec![
                             FrontendExpr::Var("a".to_owned()),
                             FrontendExpr::Prim {
                                 op: PrimOp::Add,
+                                kind: IntKind::Unresolved,
                                 args: vec![
                                     FrontendExpr::Var("b".to_owned()),
                                     FrontendExpr::Var("c".to_owned()),
@@ -644,17 +662,20 @@ fn non_tail_only_module() -> FrontendCoreModule {
             FrontendExpr::If {
                 cond: Box::new(FrontendExpr::Prim {
                     op: PrimOp::Le,
+                    kind: IntKind::Unresolved,
                     args: vec![FrontendExpr::Var("n".to_owned()), FrontendExpr::IntLit(0)],
                 }),
                 then_br: Box::new(FrontendExpr::IntLit(0)),
                 else_br: Box::new(FrontendExpr::Prim {
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     args: vec![
                         FrontendExpr::Var("n".to_owned()),
                         FrontendExpr::App {
                             func: "sum_nt".to_owned(),
                             args: vec![FrontendExpr::Prim {
                                 op: PrimOp::Sub,
+                                kind: IntKind::Unresolved,
                                 args: vec![
                                     FrontendExpr::Var("n".to_owned()),
                                     FrontendExpr::IntLit(1),
@@ -715,6 +736,7 @@ fn make_sequential_local_alloc_program(count: usize) -> SsaProgram {
         insts.push(SsaInst::BinOp {
             dst: next_acc,
             op: PrimOp::Add,
+            kind: IntKind::Unresolved,
             lhs: acc,
             rhs: fld,
         });

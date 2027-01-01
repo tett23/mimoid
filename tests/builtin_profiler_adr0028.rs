@@ -1,8 +1,8 @@
 #[cfg(feature = "emet-frontend")]
 use mimoid::compile_ast_json;
 use mimoid::frontend_ir::{
-    FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendValType, MCORE_IR_SCHEMA_VERSION,
-    PrimOp,
+    FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendValType, IntKind,
+    MCORE_IR_SCHEMA_VERSION, PrimOp,
 };
 #[cfg(feature = "emet-frontend")]
 use mimoid::json::{JsonValue, parse_json};
@@ -48,6 +48,7 @@ fn minimal_frontend_module() -> FrontendCoreModule {
             inline_hint: Default::default(),
             body: FrontendExpr::Prim {
                 op: PrimOp::Add,
+                kind: IntKind::Unresolved,
                 args: vec![FrontendExpr::Var("x".to_owned()), FrontendExpr::IntLit(1)],
             },
         }],
@@ -58,18 +59,21 @@ fn non_tail_frontend_module() -> FrontendCoreModule {
     // non_tail(n) = if n <= 0 then 0 else 1 + non_tail(n - 1)
     let cond = FrontendExpr::Prim {
         op: PrimOp::Le,
+        kind: IntKind::Unresolved,
         args: vec![FrontendExpr::Var("n".to_owned()), FrontendExpr::IntLit(0)],
     };
     let rec_call = FrontendExpr::App {
         func: "non_tail".to_owned(),
         args: vec![FrontendExpr::Prim {
             op: PrimOp::Sub,
+            kind: IntKind::Unresolved,
             args: vec![FrontendExpr::Var("n".to_owned()), FrontendExpr::IntLit(1)],
         }],
         is_tail: false,
     };
     let else_branch = FrontendExpr::Prim {
         op: PrimOp::Add,
+        kind: IntKind::Unresolved,
         args: vec![FrontendExpr::IntLit(1), rec_call],
     };
     FrontendCoreModule {

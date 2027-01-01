@@ -1,6 +1,6 @@
 use mimoid::frontend_ir::{
     CycleMode, FrontendAlt, FrontendCoreModule, FrontendCtor, FrontendExpr, FrontendFunc,
-    FrontendHandler, FrontendValType, HandlerKind, MCORE_IR_SCHEMA_VERSION,
+    FrontendHandler, FrontendValType, HandlerKind, IntKind, MCORE_IR_SCHEMA_VERSION,
     MCORE_IR_SCHEMA_VERSION_V2, PrimOp, parse_frontend_core_binary,
 };
 use mimoid::{
@@ -63,7 +63,11 @@ fn fn_def(
 }
 
 fn prim(op: PrimOp, args: Vec<FrontendExpr>) -> FrontendExpr {
-    FrontendExpr::Prim { op, args }
+    FrontendExpr::Prim {
+        op,
+        kind: IntKind::Unresolved,
+        args,
+    }
 }
 
 fn let_(name: &str, value: FrontendExpr, body: FrontendExpr) -> FrontendExpr {

@@ -1,7 +1,7 @@
 use mimoid::builtins::{CtorInfo, ValType};
 use mimoid::frontend_ir::{
     FrontendAlt, FrontendCoreModule, FrontendCtor, FrontendExpr, FrontendFunc, FrontendValType,
-    MCORE_IR_SCHEMA_VERSION_V2, PrimOp as FPrimOp,
+    IntKind, MCORE_IR_SCHEMA_VERSION_V2, PrimOp as FPrimOp,
 };
 use mimoid::mcore::{CoreAlt, CoreExpr, CoreFunc, CoreProgram, OptimizationStats, PrimOp, Purity};
 use mimoid::mssa::{SsaInst, SsaProgram, lower_to_ssa};
@@ -253,6 +253,7 @@ fn adr0127_i1_borrowed_params_elides_rc() {
                         bindings: vec![syms.intern("a"), syms.intern("b")],
                         body: CoreExpr::Prim {
                             op: PrimOp::Add,
+                            kind: IntKind::Unresolved,
                             args: vec![
                                 CoreExpr::Var(syms.intern("a")),
                                 CoreExpr::Var(syms.intern("b")),
@@ -271,6 +272,7 @@ fn adr0127_i1_borrowed_params_elides_rc() {
                 Purity::MutOrHostEffect,
                 CoreExpr::Prim {
                     op: PrimOp::ArrayLen,
+                    kind: IntKind::Unresolved,
                     args: vec![CoreExpr::Var(syms.intern("arr"))],
                 },
             ),
@@ -313,6 +315,7 @@ fn adr0127_i1_borrowed_params_elides_rc() {
                         purity: Purity::MutOrHostEffect,
                         value: Box::new(CoreExpr::Prim {
                             op: PrimOp::ArrayNew,
+                            kind: IntKind::Unresolved,
                             args: vec![CoreExpr::IntLit(4), CoreExpr::IntLit(7)],
                         }),
                         body: Box::new(CoreExpr::Let {
@@ -352,6 +355,7 @@ fn adr0127_i1_borrowed_params_elides_rc() {
                                     }),
                                     body: Box::new(CoreExpr::Prim {
                                         op: PrimOp::Add,
+                                        kind: IntKind::Unresolved,
                                         args: vec![
                                             CoreExpr::Var(syms.intern("s1")),
                                             CoreExpr::Var(syms.intern("s2")),
@@ -507,10 +511,12 @@ fn adr0127_i2_freelist_minimal_zero_no_stale_ptr() {
                         bindings: vec!["x".to_owned(), "y".to_owned(), "z".to_owned()],
                         body: FrontendExpr::Prim {
                             op: FPrimOp::Add,
+                            kind: IntKind::Unresolved,
                             args: vec![
                                 FrontendExpr::Var("x".to_owned()),
                                 FrontendExpr::Prim {
                                     op: FPrimOp::Add,
+                                    kind: IntKind::Unresolved,
                                     args: vec![
                                         FrontendExpr::Var("y".to_owned()),
                                         FrontendExpr::Var("z".to_owned()),
@@ -590,6 +596,7 @@ fn adr0127_i3_repeated_parse_bounded_rss() {
                 FrontendExpr::If {
                     cond: Box::new(FrontendExpr::Prim {
                         op: FPrimOp::Ge,
+                        kind: IntKind::Unresolved,
                         args: vec![
                             FrontendExpr::Var("i".to_owned()),
                             FrontendExpr::Var("n".to_owned()),
@@ -612,6 +619,7 @@ fn adr0127_i3_repeated_parse_bounded_rss() {
                             purity: None,
                             value: Box::new(FrontendExpr::Prim {
                                 op: FPrimOp::RefSet,
+                                kind: IntKind::Unresolved,
                                 args: vec![
                                     FrontendExpr::Var("r".to_owned()),
                                     FrontendExpr::Var("node".to_owned()),
@@ -622,10 +630,12 @@ fn adr0127_i3_repeated_parse_bounded_rss() {
                                 purity: None,
                                 value: Box::new(FrontendExpr::Prim {
                                     op: FPrimOp::ArraySet,
+                                    kind: IntKind::Unresolved,
                                     args: vec![
                                         FrontendExpr::Var("arr".to_owned()),
                                         FrontendExpr::Prim {
                                             op: FPrimOp::Mod,
+                                            kind: IntKind::Unresolved,
                                             args: vec![
                                                 FrontendExpr::Var("i".to_owned()),
                                                 FrontendExpr::IntLit(8),
@@ -639,6 +649,7 @@ fn adr0127_i3_repeated_parse_bounded_rss() {
                                     purity: None,
                                     value: Box::new(FrontendExpr::Prim {
                                         op: FPrimOp::RefGet,
+                                        kind: IntKind::Unresolved,
                                         args: vec![FrontendExpr::Var("r".to_owned())],
                                     }),
                                     body: Box::new(FrontendExpr::App {
@@ -648,6 +659,7 @@ fn adr0127_i3_repeated_parse_bounded_rss() {
                                             FrontendExpr::Var("arr".to_owned()),
                                             FrontendExpr::Prim {
                                                 op: FPrimOp::Add,
+                                                kind: IntKind::Unresolved,
                                                 args: vec![
                                                     FrontendExpr::Var("i".to_owned()),
                                                     FrontendExpr::IntLit(1),
@@ -683,6 +695,7 @@ fn adr0127_i3_repeated_parse_bounded_rss() {
                         purity: None,
                         value: Box::new(FrontendExpr::Prim {
                             op: FPrimOp::RefNew,
+                            kind: IntKind::Unresolved,
                             args: vec![FrontendExpr::Var("nil".to_owned())],
                         }),
                         body: Box::new(FrontendExpr::Let {
@@ -690,6 +703,7 @@ fn adr0127_i3_repeated_parse_bounded_rss() {
                             purity: None,
                             value: Box::new(FrontendExpr::Prim {
                                 op: FPrimOp::ArrayNew,
+                                kind: IntKind::Unresolved,
                                 args: vec![
                                     FrontendExpr::IntLit(8),
                                     FrontendExpr::Var("nil".to_owned()),
@@ -777,10 +791,12 @@ fn adr0127_i4_mt_closure_rc_safety() {
                         bindings: vec!["a".to_owned(), "b".to_owned()],
                         body: FrontendExpr::Prim {
                             op: FPrimOp::Add,
+                            kind: IntKind::Unresolved,
                             args: vec![
                                 FrontendExpr::Var("arg".to_owned()),
                                 FrontendExpr::Prim {
                                     op: FPrimOp::Add,
+                                    kind: IntKind::Unresolved,
                                     args: vec![
                                         FrontendExpr::Var("a".to_owned()),
                                         FrontendExpr::Var("b".to_owned()),

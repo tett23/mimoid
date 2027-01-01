@@ -228,7 +228,7 @@ pub fn share_locals(func: &SsaFunc, locals: &mut [u32], skip: &[bool], next: u32
 mod tests {
     use super::*;
     use crate::builtins::ValType;
-    use crate::mcore::{PrimOp, Purity};
+    use crate::mcore::{IntKind, PrimOp, Purity};
 
     fn func(params: usize, num_vregs: usize, blocks: Vec<SsaBlock>) -> SsaFunc {
         SsaFunc {
@@ -258,6 +258,7 @@ mod tests {
         SsaInst::BinOp {
             dst,
             op: PrimOp::Add,
+            kind: IntKind::Unresolved,
             lhs,
             rhs,
         }

@@ -6,7 +6,7 @@ use mimoid_ir::frontend_ir::{
     MCORE_BIN_FLAG_CAFS_V2, MCORE_IR_SCHEMA_VERSION_V2, OriginId, Purity, RuntimeOrigin,
     lower_frontend_core,
 };
-use mimoid_ir::mcore::optimize_core_program_profiled;
+use mimoid_ir::mcore::{IntKind, optimize_core_program_profiled};
 use mimoid_ir::mssa::{
     CAF_ENTRY_PREFIX, SsaInst, SsaProgram, lower_to_ssa_profiled_with_worklist_and_simd,
 };
@@ -63,6 +63,7 @@ fn module(cafs: Vec<CafDecl>) -> FrontendCoreModule {
                 &[],
                 FrontendExpr::Prim {
                     op: mimoid_ir::mcore::PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     args: vec![FrontendExpr::IntLit(41), FrontendExpr::IntLit(1)],
                 },
             ),
@@ -73,6 +74,7 @@ fn module(cafs: Vec<CafDecl>) -> FrontendCoreModule {
                 &["n"],
                 FrontendExpr::Prim {
                     op: mimoid_ir::mcore::PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     args: vec![FrontendExpr::Var("n".to_owned()), FrontendExpr::IntLit(1)],
                 },
             ),

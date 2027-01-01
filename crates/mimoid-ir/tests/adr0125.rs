@@ -1,5 +1,5 @@
 use mimoid_ir::builtins::{CtorInfo, ValType};
-use mimoid_ir::frontend_ir::{InlineHint, PrimOp};
+use mimoid_ir::frontend_ir::{InlineHint, IntKind, PrimOp};
 use mimoid_ir::mcore::{CoreAlt, CoreExpr, CoreFunc, CoreProgram, Purity, optimize_core_program};
 use std::collections::BTreeMap;
 
@@ -47,6 +47,7 @@ fn adr0125_ir_force_stripped_and_utuple_usum_fused() {
                 bindings: vec![s_a, s_b],
                 body: CoreExpr::Prim {
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     args: vec![CoreExpr::Var(s_a), CoreExpr::Var(s_b)],
                 },
             }],

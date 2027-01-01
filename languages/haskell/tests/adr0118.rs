@@ -1,5 +1,5 @@
 use mimoid::frontend_ir::{
-    CycleMode, FrontendAlt, FrontendExpr, FrontendFunc, FrontendValType, PrimOp,
+    CycleMode, FrontendAlt, FrontendExpr, FrontendFunc, FrontendValType, IntKind, PrimOp,
     force_thunk_boundary, wrap_strict_to_lazy_call, wrap_thunk_boundary,
 };
 use mimoid_hs::program::{
@@ -209,6 +209,7 @@ takeRepeatOne n = take n (repeat 1)
                     bindings: vec!["h".to_owned(), "t".to_owned()],
                     body: FrontendExpr::Prim {
                         op: PrimOp::Add,
+                        kind: IntKind::Unresolved,
                         args: vec![
                             force_thunk_boundary(FrontendExpr::Var("h".to_owned())),
                             FrontendExpr::App {
@@ -244,9 +245,11 @@ takeRepeatOne n = take n (repeat 1)
     };
     let line_expr = FrontendExpr::Prim {
         op: PrimOp::Append,
+        kind: IntKind::Unresolved,
         args: vec![
             FrontendExpr::Prim {
                 op: PrimOp::IntToStr,
+                kind: IntKind::Unresolved,
                 args: vec![sum_expr],
             },
             FrontendExpr::StrLit("\n".to_owned()),

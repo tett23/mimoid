@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub use crate::builtins::BuiltinKind;
 pub use crate::mcore::{
-    CafDecl, ConstraintPred, CoreHostEffect, CycleMode, HandlerKind, OriginId, PrimOp, Purity,
-    RuntimeOrigin,
+    CafDecl, ConstraintPred, CoreHostEffect, CycleMode, HandlerKind, IntKind, OriginId, PrimOp,
+    Purity, RuntimeOrigin,
 };
 
 pub const MCORE_IR_SCHEMA_VERSION: u32 = 1;
@@ -40,13 +40,16 @@ pub const MCORE_BIN_KNOWN_FLAGS_V2: u16 = MCORE_BIN_FLAG_HOST_EFFECTS
     | MCORE_BIN_FLAG_HOST_CALL_V2
     | MCORE_BIN_FLAG_ORIGINS_V2
     | MCORE_BIN_FLAG_CAFS_V2
-    | MCORE_BIN_FLAG_EFFECT_KEYS_V2;
+    | MCORE_BIN_FLAG_EFFECT_KEYS_V2
+    | MCORE_BIN_FLAG_INT_KINDS_V2;
 pub const MCORE_MAX_EXPR_DEPTH: usize = 4096;
 /// The most 64-bit words of a `BigIntLit` (root ADR 0185).
 pub const MAX_EXACT_INT_WORDS: usize = 65_536;
 
 pub type FrontendValType = ValType;
 pub const MCORE_BIN_FLAG_EFFECT_KEYS_V2: u16 = 0x0400;
+/// The integer operations of the module carry an [`IntKind`] (root ADR 0471).
+pub const MCORE_BIN_FLAG_INT_KINDS_V2: u16 = 0x0800;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LiteralIdentity {
@@ -480,8 +483,19 @@ impl PartialEq for FrontendExpr {
                         stack.push((x, y));
                     }
                 }
-                (Self::Prim { op: o1, args: a1 }, Self::Prim { op: o2, args: a2 }) => {
-                    if o1 != o2 || a1.len() != a2.len() {
+                (
+                    Self::Prim {
+                        op: o1,
+                        kind: k1,
+                        args: a1,
+                    },
+                    Self::Prim {
+                        op: o2,
+                        kind: k2,
+                        args: a2,
+                    },
+                ) => {
+                    if o1 != o2 || k1 != k2 || a1.len() != a2.len() {
                         return false;
                     }
                     for (x, y) in a1.iter().zip(a2.iter()) {
@@ -1081,8 +1095,9 @@ pub fn core_expr_to_frontend(expr: &CoreExpr, syms: &SymTable) -> FrontendExpr {
                 .map(|a| core_expr_to_frontend(a, syms))
                 .collect(),
         },
-        CoreExpr::Prim { op, args } => FrontendExpr::Prim {
+        CoreExpr::Prim { op, kind, args } => FrontendExpr::Prim {
             op: *op,
+            kind: *kind,
             args: args
                 .iter()
                 .map(|a| core_expr_to_frontend(a, syms))
@@ -1656,8 +1671,9 @@ pub(crate) fn lower_frontend_expr(
             name: syms.intern(name),
             args: lower_frontend_exprs(args, builtins, syms)?,
         }),
-        FrontendExpr::Prim { op, args } => Ok(CoreExpr::Prim {
+        FrontendExpr::Prim { op, kind, args } => Ok(CoreExpr::Prim {
             op: *op,
+            kind: *kind,
             args: lower_frontend_exprs(args, builtins, syms)?,
         }),
         FrontendExpr::MakeCon {
@@ -1725,6 +1741,7 @@ pub(crate) fn lower_frontend_expr(
                 if binfo.kind == BuiltinKind::Div && lowered_args.len() == 2 {
                     return Ok(CoreExpr::Prim {
                         op: PrimOp::Div,
+                        kind: IntKind::Unresolved,
                         args: lowered_args,
                     });
                 }
@@ -2010,6 +2027,15 @@ impl FrontendCoreModule {
                     f.name
                 ));
             }
+            if expr_any(
+                &f.body,
+                &|e| matches!(e, FrontendExpr::Prim { op, kind, .. } if *kind != IntKind::Unresolved && !op.has_int_kind()),
+            ) {
+                return Err(format!(
+                    "func '{}' has an integer kind on an operation that has none",
+                    f.name
+                ));
+            }
         }
 
         Ok(())
@@ -2149,7 +2175,9 @@ impl FrontendCoreModule {
                 f.param_types.contains(&FrontendValType::EffectWitness)
                     || f.ret_type == FrontendValType::EffectWitness
             });
+        let has_int_kinds_v2 = self.funcs.iter().any(|f| expr_has_int_kinds(&f.body));
         let has_v2_only = has_effect_keys_v2
+            || has_int_kinds_v2
             || has_origins_v2
             || has_cafs_v2
             || has_host_effects
@@ -2206,6 +2234,9 @@ impl FrontendCoreModule {
             }
             if has_effect_keys_v2 {
                 flags |= MCORE_BIN_FLAG_EFFECT_KEYS_V2;
+            }
+            if has_int_kinds_v2 {
+                flags |= MCORE_BIN_FLAG_INT_KINDS_V2;
             }
             let ver = if has_v2_only {
                 MCORE_IR_SCHEMA_VERSION_V2 as u16
@@ -3387,6 +3418,13 @@ fn expr_has_blackhole_at(root: &FrontendExpr) -> bool {
     })
 }
 
+fn expr_has_int_kinds(root: &FrontendExpr) -> bool {
+    expr_any(
+        root,
+        &|e| matches!(e, FrontendExpr::Prim { kind, .. } if *kind != IntKind::Unresolved),
+    )
+}
+
 fn expr_has_letrec(root: &FrontendExpr) -> bool {
     expr_any(root, &|e| matches!(e, FrontendExpr::LetRec { .. }))
 }
@@ -3832,6 +3870,31 @@ fn decode_handler_kind(tag: u8) -> Result<HandlerKind, String> {
         2 => Ok(HandlerKind::GeneralCont),
         3 => Ok(HandlerKind::CaptureCont),
         _ => Err(format!("invalid HandlerKind tag {tag}")),
+    }
+}
+
+const fn int_kind_tag(kind: IntKind) -> u8 {
+    match kind {
+        IntKind::Unresolved => 0,
+        IntKind::Wrap64 => 1,
+        IntKind::Exact => 2,
+    }
+}
+
+/// Reads the kind that follows the tag of `op` in a module with `MCORE_BIN_FLAG_INT_KINDS_V2`.
+fn decode_int_kind(
+    op: PrimOp,
+    flags: u16,
+    cursor: &mut BinaryCursor<'_>,
+) -> Result<IntKind, String> {
+    if flags & MCORE_BIN_FLAG_INT_KINDS_V2 == 0 || !op.has_int_kind() {
+        return Ok(IntKind::Unresolved);
+    }
+    match cursor.read_u8()? {
+        0 => Ok(IntKind::Unresolved),
+        1 => Ok(IntKind::Wrap64),
+        2 => Ok(IntKind::Exact),
+        tag => Err(format!("invalid integer kind tag {tag}")),
     }
 }
 
@@ -4420,9 +4483,12 @@ fn encode_expr(root: &FrontendExpr, strings: &StringInterner<'_>, flags: u16, ou
                         stack.push(EncodeWork::Expr(a));
                     }
                 }
-                FrontendExpr::Prim { op, args } => {
+                FrontendExpr::Prim { op, kind, args } => {
                     out.push(11);
                     out.push(prim_op_tag(*op));
+                    if flags & MCORE_BIN_FLAG_INT_KINDS_V2 != 0 && op.has_int_kind() {
+                        out.push(int_kind_tag(*kind));
+                    }
                     encode_uleb128(args.len() as u64, out);
                     for a in args.iter().rev() {
                         stack.push(EncodeWork::Expr(a));
@@ -4801,6 +4867,7 @@ enum DecodeFrame {
     Prim {
         depth: usize,
         op: PrimOp,
+        kind: IntKind,
         total: usize,
         args: Vec<FrontendExpr>,
     },
@@ -5015,16 +5082,19 @@ fn decode_expr(
             }
             11 => {
                 let op = decode_prim_op(cursor.read_u8()?, version)?;
+                let kind = decode_int_kind(op, flags, cursor)?;
                 let count = cursor.read_count()?;
                 if count == 0 {
                     completed = Some(FrontendExpr::Prim {
                         op,
+                        kind,
                         args: Vec::new(),
                     });
                 } else {
                     frames.push(DecodeFrame::Prim {
                         depth: next_depth,
                         op,
+                        kind,
                         total: count,
                         args: Vec::with_capacity(count),
                     });
@@ -5477,6 +5547,7 @@ fn decode_expr(
                 DecodeFrame::Prim {
                     depth,
                     op,
+                    kind,
                     total,
                     mut args,
                 } => {
@@ -5485,13 +5556,14 @@ fn decode_expr(
                         frames.push(DecodeFrame::Prim {
                             depth,
                             op,
+                            kind,
                             total,
                             args,
                         });
                         next_depth = depth + 1;
                         continue 'outer;
                     }
-                    expr = FrontendExpr::Prim { op, args };
+                    expr = FrontendExpr::Prim { op, kind, args };
                 }
                 DecodeFrame::MakeCon {
                     depth,

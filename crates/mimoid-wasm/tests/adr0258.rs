@@ -4,7 +4,7 @@
 mod memory_limit;
 
 use mimoid_ir::builtins::ValType;
-use mimoid_ir::mcore::{PrimOp, Purity};
+use mimoid_ir::mcore::{IntKind, PrimOp, Purity};
 use mimoid_ir::mssa::{ConcurrencyMode, SsaBlock, SsaFunc, SsaInst, SsaProgram, SsaTerm};
 use mimoid_ir::{AbiManifest, CompileOptions, EmitKind, MeteringMode};
 use mimoid_wasm::wasm::{emit_wasm_with_options, emit_wasm_with_shared_memory_import};
@@ -42,6 +42,7 @@ fn library() -> SsaProgram {
         SsaInst::BinOp {
             dst: 2,
             op: PrimOp::ArrayNew,
+            kind: IntKind::Unresolved,
             lhs: 0,
             rhs: 1,
         },
@@ -49,6 +50,7 @@ fn library() -> SsaProgram {
     let make_bytes = vec![SsaInst::UnOp {
         dst: 1,
         op: PrimOp::BytesNew,
+        kind: IntKind::Unresolved,
         arg: 0,
     }];
     SsaProgram {

@@ -9,7 +9,7 @@ use mimoid_ir::frontend_ir::{
     FrontendHostEffect, InlineHint, MCORE_IR_SCHEMA_VERSION_V2, OriginId, Purity, RuntimeOrigin,
     lower_frontend_core,
 };
-use mimoid_ir::mcore::{OptimizationStats, PrimOp, optimize_core_program_profiled};
+use mimoid_ir::mcore::{IntKind, OptimizationStats, PrimOp, optimize_core_program_profiled};
 use mimoid_ir::mssa::{
     ConcurrencyMode, SsaProgram, analyze_local_allocs,
     lower_to_ssa_profiled_with_worklist_and_simd, lower_trampolines,
@@ -57,7 +57,11 @@ fn force(e: FrontendExpr) -> FrontendExpr {
 }
 
 fn prim(op: PrimOp, args: Vec<FrontendExpr>) -> FrontendExpr {
-    FrontendExpr::Prim { op, args }
+    FrontendExpr::Prim {
+        op,
+        kind: IntKind::Unresolved,
+        args,
+    }
 }
 
 fn add(a: FrontendExpr, b: FrontendExpr) -> FrontendExpr {

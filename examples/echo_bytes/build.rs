@@ -1,5 +1,5 @@
 use mimoid::frontend_ir::{
-    FrontendCoreModule, FrontendCtor, FrontendExpr, FrontendFunc, FrontendValType,
+    FrontendCoreModule, FrontendCtor, FrontendExpr, FrontendFunc, FrontendValType, IntKind,
     MCORE_IR_SCHEMA_VERSION_V2, PrimOp,
 };
 use mimoid::{CompileOptions, EmitKind, TargetTriple, compile_frontend_core};
@@ -52,6 +52,7 @@ fn echo_bytes_ir_module() -> FrontendCoreModule {
                 fields: vec![
                     FrontendExpr::Prim {
                         op: PrimOp::BytesLen,
+                        kind: IntKind::Unresolved,
                         args: vec![FrontendExpr::Var("b".to_owned())],
                     },
                     FrontendExpr::Var("b".to_owned()),

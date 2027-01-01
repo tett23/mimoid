@@ -1,7 +1,7 @@
 use mimoid::builtins::ValType;
 use mimoid::frontend_ir::{
-    FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendHandler, MCORE_IR_SCHEMA_VERSION,
-    MCORE_IR_SCHEMA_VERSION_V2, PrimOp,
+    FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendHandler, IntKind,
+    MCORE_IR_SCHEMA_VERSION, MCORE_IR_SCHEMA_VERSION_V2, PrimOp,
 };
 use mimoid::mcore::{CoreExpr, CoreProgram, HandlerKind, Purity, optimize_core_program};
 use mimoid::{CompileOptions, compile_frontend_core};
@@ -32,7 +32,11 @@ fn int(v: i64) -> FrontendExpr {
 }
 
 fn prim(op: PrimOp, args: Vec<FrontendExpr>) -> FrontendExpr {
-    FrontendExpr::Prim { op, args }
+    FrontendExpr::Prim {
+        op,
+        kind: IntKind::Unresolved,
+        args,
+    }
 }
 
 fn let_in(name: &str, value: FrontendExpr, body: FrontendExpr) -> FrontendExpr {
@@ -306,6 +310,7 @@ fn adr0093_i2_multi_op_cross_fn_uses_single_ev_vec_and_load_field() {
                 purity: Purity::TotalPure,
                 body: CoreExpr::Prim {
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     args: vec![
                         CoreExpr::Perform {
                             eff: None,
@@ -315,6 +320,7 @@ fn adr0093_i2_multi_op_cross_fn_uses_single_ev_vec_and_load_field() {
                         },
                         CoreExpr::Prim {
                             op: PrimOp::Add,
+                            kind: IntKind::Unresolved,
                             args: vec![
                                 CoreExpr::Perform {
                                     eff: None,
@@ -324,6 +330,7 @@ fn adr0093_i2_multi_op_cross_fn_uses_single_ev_vec_and_load_field() {
                                 },
                                 CoreExpr::Prim {
                                     op: PrimOp::Add,
+                                    kind: IntKind::Unresolved,
                                     args: vec![
                                         CoreExpr::Perform {
                                             eff: None,
@@ -358,6 +365,7 @@ fn adr0093_i2_multi_op_cross_fn_uses_single_ev_vec_and_load_field() {
                 purity: Purity::TotalPure,
                 body: CoreExpr::Prim {
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     args: vec![
                         CoreExpr::App {
                             func: syms.intern("leaf_ops"),
@@ -406,6 +414,7 @@ fn adr0093_i2_multi_op_cross_fn_uses_single_ev_vec_and_load_field() {
                             kind: HandlerKind::TailResumptive,
                             body: CoreExpr::Resume(Box::new(CoreExpr::Prim {
                                 op: PrimOp::Mul,
+                                kind: IntKind::Unresolved,
                                 args: vec![CoreExpr::Var(syms.intern("v")), CoreExpr::IntLit(2)],
                             })),
                         },
@@ -416,6 +425,7 @@ fn adr0093_i2_multi_op_cross_fn_uses_single_ev_vec_and_load_field() {
                             kind: HandlerKind::TailResumptive,
                             body: CoreExpr::Resume(Box::new(CoreExpr::Prim {
                                 op: PrimOp::Add,
+                                kind: IntKind::Unresolved,
                                 args: vec![CoreExpr::Var(syms.intern("v")), CoreExpr::IntLit(7)],
                             })),
                         },
@@ -652,6 +662,7 @@ fn adr0093_i4_pure_fn_unchanged_and_erased_unique_params_shifted() {
                 purity: Purity::TotalPure,
                 body: CoreExpr::Prim {
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     args: vec![
                         CoreExpr::Var(syms.intern("a")),
                         CoreExpr::Var(syms.intern("b")),
@@ -676,10 +687,12 @@ fn adr0093_i4_pure_fn_unchanged_and_erased_unique_params_shifted() {
                 purity: Purity::TotalPure,
                 body: CoreExpr::Prim {
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     args: vec![
                         CoreExpr::Var(syms.intern("uniq_state")),
                         CoreExpr::Prim {
                             op: PrimOp::Add,
+                            kind: IntKind::Unresolved,
                             args: vec![
                                 CoreExpr::Var(syms.intern("delta")),
                                 CoreExpr::Perform {

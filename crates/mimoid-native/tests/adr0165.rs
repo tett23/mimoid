@@ -8,7 +8,7 @@
 mod busy_exe;
 
 use mimoid_ir::builtins::ValType;
-use mimoid_ir::mcore::{PrimOp, Purity};
+use mimoid_ir::mcore::{IntKind, PrimOp, Purity};
 use mimoid_ir::mssa::{
     ConcurrencyMode, SsaBlock, SsaFunc, SsaInst, SsaProgram, SsaTerm, TAG_MUTARRAY, TAG_THUNK,
     TAG_TRAMP_MORE, THUNK_STATE_EVALUATED, THUNK_STATE_UNFORCED,
@@ -225,6 +225,7 @@ fn base_program() -> SsaProgram {
                 SsaInst::UnOp {
                     dst: 1,
                     op: PrimOp::RefNew,
+                    kind: IntKind::Unresolved,
                     arg: 0,
                 },
                 SsaInst::Drop { src: 1 },
@@ -294,6 +295,7 @@ fn pair_chain_program(n: i64) -> SsaProgram {
                     SsaInst::BinOp {
                         dst: 6,
                         op: PrimOp::Gt,
+                        kind: IntKind::Unresolved,
                         lhs: 3,
                         rhs: 5,
                     },
@@ -330,6 +332,7 @@ fn pair_chain_program(n: i64) -> SsaProgram {
                     SsaInst::BinOp {
                         dst: 13,
                         op: PrimOp::Sub,
+                        kind: IntKind::Unresolved,
                         lhs: 3,
                         rhs: 12,
                     },
@@ -395,18 +398,21 @@ fn memo_con_program() -> SsaProgram {
                 SsaInst::UnOp {
                     dst: 3,
                     op: PrimOp::RefGet,
+                    kind: IntKind::Unresolved,
                     arg: 2,
                 },
                 SsaInst::ConstInt { dst: 4, val: 1 },
                 SsaInst::BinOp {
                     dst: 5,
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     lhs: 3,
                     rhs: 4,
                 },
                 SsaInst::BinOp {
                     dst: 6,
                     op: PrimOp::RefSet,
+                    kind: IntKind::Unresolved,
                     lhs: 2,
                     rhs: 5,
                 },
@@ -419,6 +425,7 @@ fn memo_con_program() -> SsaProgram {
                 SsaInst::BinOp {
                     dst: 8,
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     lhs: 7,
                     rhs: 4,
                 },
@@ -445,6 +452,7 @@ fn memo_con_program() -> SsaProgram {
                     SsaInst::UnOp {
                         dst: 1,
                         op: PrimOp::RefNew,
+                        kind: IntKind::Unresolved,
                         arg: 0,
                     },
                     SsaInst::AllocCon {
@@ -469,6 +477,7 @@ fn memo_con_program() -> SsaProgram {
                     SsaInst::BinOp {
                         dst: 9,
                         op: PrimOp::Gt,
+                        kind: IntKind::Unresolved,
                         lhs: 5,
                         rhs: 8,
                     },
@@ -496,6 +505,7 @@ fn memo_con_program() -> SsaProgram {
                     SsaInst::BinOp {
                         dst: 12,
                         op: PrimOp::Eq,
+                        kind: IntKind::Unresolved,
                         lhs: 5,
                         rhs: 11,
                     },
@@ -531,6 +541,7 @@ fn memo_con_program() -> SsaProgram {
                     SsaInst::UnOp {
                         dst: 21,
                         op: PrimOp::RefGet,
+                        kind: IntKind::Unresolved,
                         arg: 1,
                     },
                     SsaInst::Drop { src: 6 },
@@ -543,6 +554,7 @@ fn memo_con_program() -> SsaProgram {
                     SsaInst::BinOp {
                         dst: 23,
                         op: PrimOp::Mul,
+                        kind: IntKind::Unresolved,
                         lhs: 17,
                         rhs: 22,
                     },
@@ -550,18 +562,21 @@ fn memo_con_program() -> SsaProgram {
                     SsaInst::BinOp {
                         dst: 25,
                         op: PrimOp::Mul,
+                        kind: IntKind::Unresolved,
                         lhs: 20,
                         rhs: 24,
                     },
                     SsaInst::BinOp {
                         dst: 26,
                         op: PrimOp::Add,
+                        kind: IntKind::Unresolved,
                         lhs: 23,
                         rhs: 25,
                     },
                     SsaInst::BinOp {
                         dst: 27,
                         op: PrimOp::Add,
+                        kind: IntKind::Unresolved,
                         lhs: 26,
                         rhs: 21,
                     },
@@ -591,6 +606,7 @@ fn memo_con_program() -> SsaProgram {
                     SsaInst::BinOp {
                         dst: 15,
                         op: PrimOp::Sub,
+                        kind: IntKind::Unresolved,
                         lhs: 5,
                         rhs: 14,
                     },

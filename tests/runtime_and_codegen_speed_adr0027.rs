@@ -1,6 +1,6 @@
 use mimoid::builtins::ValType;
 use mimoid::frontend_ir::{
-    FrontendCoreModule, FrontendCtor, FrontendExpr, FrontendFunc, FrontendValType,
+    FrontendCoreModule, FrontendCtor, FrontendExpr, FrontendFunc, FrontendValType, IntKind,
     MCORE_IR_SCHEMA_VERSION, PrimOp,
 };
 use mimoid::mcore::Purity;
@@ -67,6 +67,7 @@ fn simple_frontend_module() -> FrontendCoreModule {
             inline_hint: Default::default(),
             body: FrontendExpr::Prim {
                 op: PrimOp::Add,
+                kind: IntKind::Unresolved,
                 args: vec![FrontendExpr::Var("x".to_owned()), FrontendExpr::IntLit(1)],
             },
         }],
@@ -324,6 +325,7 @@ fn build_dispatch_ssa(fn_count: usize) -> SsaProgram {
                     SsaInst::BinOp {
                         dst: 2,
                         op: PrimOp::Add,
+                        kind: IntKind::Unresolved,
                         lhs: 0,
                         rhs: 1,
                     },
@@ -515,6 +517,7 @@ fn adr0027_i3_aarch64_fused_branch_fallthrough_and_imm_arithmetic() {
                 insts: vec![SsaInst::BinOp {
                     dst: 6,
                     op: PrimOp::Eq,
+                    kind: IntKind::Unresolved,
                     lhs: 4,
                     rhs: 2,
                 }],
@@ -533,12 +536,14 @@ fn adr0027_i3_aarch64_fused_branch_fallthrough_and_imm_arithmetic() {
                     SsaInst::BinOp {
                         dst: 7,
                         op: PrimOp::Sub,
+                        kind: IntKind::Unresolved,
                         lhs: 4,
                         rhs: 3,
                     },
                     SsaInst::BinOp {
                         dst: 8,
                         op: PrimOp::Add,
+                        kind: IntKind::Unresolved,
                         lhs: 5,
                         rhs: 4,
                     },
@@ -580,42 +585,49 @@ fn adr0027_i3_aarch64_fused_branch_fallthrough_and_imm_arithmetic() {
                 SsaInst::BinOp {
                     dst: 4,
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     lhs: 0,
                     rhs: 1,
                 },
                 SsaInst::BinOp {
                     dst: 5,
                     op: PrimOp::Sub,
+                    kind: IntKind::Unresolved,
                     lhs: 4,
                     rhs: 1,
                 },
                 SsaInst::BinOp {
                     dst: 6,
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     lhs: 1,
                     rhs: 5,
                 },
                 SsaInst::BinOp {
                     dst: 7,
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     lhs: 6,
                     rhs: 2,
                 },
                 SsaInst::BinOp {
                     dst: 8,
                     op: PrimOp::Sub,
+                    kind: IntKind::Unresolved,
                     lhs: 7,
                     rhs: 2,
                 },
                 SsaInst::BinOp {
                     dst: 9,
                     op: PrimOp::Sub,
+                    kind: IntKind::Unresolved,
                     lhs: 3,
                     rhs: 0,
                 },
                 SsaInst::BinOp {
                     dst: 10,
                     op: PrimOp::Sub,
+                    kind: IntKind::Unresolved,
                     lhs: 8,
                     rhs: 9,
                 },
@@ -654,6 +666,7 @@ fn adr0027_i3_aarch64_fused_branch_fallthrough_and_imm_arithmetic() {
             insts.push(SsaInst::BinOp {
                 dst: cmp_v,
                 op,
+                kind: IntKind::Unresolved,
                 lhs: lhs_v,
                 rhs: rhs_v,
             });
@@ -687,6 +700,7 @@ fn adr0027_i3_aarch64_fused_branch_fallthrough_and_imm_arithmetic() {
                         insts: vec![SsaInst::BinOp {
                             dst: out_v,
                             op: PrimOp::Sub,
+                            kind: IntKind::Unresolved,
                             lhs: ret_t,
                             rhs: ret_f,
                         }],
@@ -698,6 +712,7 @@ fn adr0027_i3_aarch64_fused_branch_fallthrough_and_imm_arithmetic() {
                         insts: vec![SsaInst::BinOp {
                             dst: out_v,
                             op: PrimOp::Add,
+                            kind: IntKind::Unresolved,
                             lhs: ret_t,
                             rhs: ret_f,
                         }],
@@ -1120,6 +1135,7 @@ fn non_tail_frontend_module() -> FrontendCoreModule {
                 inline_hint: Default::default(),
                 body: FrontendExpr::Prim {
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     args: vec![FrontendExpr::Var("x".to_owned()), FrontendExpr::IntLit(1)],
                 },
             },
@@ -1136,9 +1152,11 @@ fn non_tail_frontend_module() -> FrontendCoreModule {
                 inline_hint: Default::default(),
                 body: FrontendExpr::Prim {
                     op: PrimOp::Sub,
+                    kind: IntKind::Unresolved,
                     args: vec![
                         FrontendExpr::Prim {
                             op: PrimOp::Add,
+                            kind: IntKind::Unresolved,
                             args: vec![
                                 FrontendExpr::App {
                                     func: "small_inc".to_owned(),
@@ -1170,6 +1188,7 @@ fn non_tail_frontend_module() -> FrontendCoreModule {
                 body: FrontendExpr::If {
                     cond: Box::new(FrontendExpr::Prim {
                         op: PrimOp::Le,
+                        kind: IntKind::Unresolved,
                         args: vec![FrontendExpr::Var("n".to_owned()), FrontendExpr::IntLit(0)],
                     }),
                     then_br: Box::new(FrontendExpr::IntLit(0)),
@@ -1180,6 +1199,7 @@ fn non_tail_frontend_module() -> FrontendCoreModule {
                                 func: "run_non_tail".to_owned(),
                                 args: vec![FrontendExpr::Prim {
                                     op: PrimOp::Sub,
+                                    kind: IntKind::Unresolved,
                                     args: vec![
                                         FrontendExpr::Var("n".to_owned()),
                                         FrontendExpr::IntLit(1),
@@ -1343,6 +1363,7 @@ console.log('LIB_OK');
                 body: FrontendExpr::If {
                     cond: Box::new(FrontendExpr::Prim {
                         op: PrimOp::Le,
+                        kind: IntKind::Unresolved,
                         args: vec![FrontendExpr::Var("n".to_owned()), FrontendExpr::IntLit(0)],
                     }),
                     then_br: Box::new(FrontendExpr::IntLit(0)),
@@ -1361,6 +1382,7 @@ console.log('LIB_OK');
                             func: "alloc_drop_loop".to_owned(),
                             args: vec![FrontendExpr::Prim {
                                 op: PrimOp::Sub,
+                                kind: IntKind::Unresolved,
                                 args: vec![
                                     FrontendExpr::Var("n".to_owned()),
                                     FrontendExpr::IntLit(1),
@@ -1384,8 +1406,10 @@ console.log('LIB_OK');
                 inline_hint: Default::default(),
                 body: FrontendExpr::Prim {
                     op: PrimOp::RefGet,
+                    kind: IntKind::Unresolved,
                     args: vec![FrontendExpr::Prim {
                         op: PrimOp::RefNew,
+                        kind: IntKind::Unresolved,
                         args: vec![FrontendExpr::Var("x".to_owned())],
                     }],
                 },

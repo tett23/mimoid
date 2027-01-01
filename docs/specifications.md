@@ -6,7 +6,7 @@
 
 ## 全体構成
 
-`mimoid` は外部クレート依存を持たない純粋 Rust（ルートおよび全メンバークレートの `[dependencies]` に外部クレートを持たない 4 クレートワークスペース: `crates/mimoid-ir`、`crates/mimoid-wasm`、`crates/mimoid-native`、`.`）のコンパイラ基盤であり、安定入力 IR 契約（バイナリ `mcore-ir v1` および `v2`）、静的リンク、最適化、およびコード生成バックエンドを提供する（[ADR 0011](adr/0011-frontend-core-ir-boundary.md)、[ADR 0016](adr/0016-binary-mcore-ir-and-crate-api.md)、[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)、[ADR 0022](adr/0022-multi-module-linking-and-six-language-e2e.md)、[ADR 0105](adr/0105-compile-speed-and-crate-splitting.md)）。
+`mimoid` は外部クレート依存を持たない純粋 Rust（ルートおよび全メンバークレートの `[dependencies]` に外部クレートを持たない 5 クレートワークスペース: `crates/mimoid-ir`、`crates/mimoid-wasm`、`crates/mimoid-native`、`crates/mimoid-proof`、`.`）のコンパイラ基盤であり、安定入力 IR 契約（バイナリ `mcore-ir v1` および `v2`）、静的リンク、最適化、およびコード生成バックエンドを提供する（[ADR 0011](adr/0011-frontend-core-ir-boundary.md)、[ADR 0016](adr/0016-binary-mcore-ir-and-crate-api.md)、[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)、[ADR 0022](adr/0022-multi-module-linking-and-six-language-e2e.md)、[ADR 0105](adr/0105-compile-speed-and-crate-splitting.md)）。
 フロントエンド側は、`peg-hs`（`grammar/Emet.hpeg`）と任意機能 `emet-frontend`（`src/emet/` と `src/json.rs`）による Emet フロントエンド分離構成に加え、`languages/` 配下に `libpeghs b4d5179` を組み込んだ Emet 外 6 言語の独立コンパイラプロジェクト群を備える（[ADR 0002](adr/0002-emet-wasm-poc.md)、[ADR 0023](adr/0023-peghs-libpeghs-language-frontends.md)、[ADR 0024](adr/0024-native-callee-guard-and-six-language-sample-parity.md)、[ADR 0086](adr/0086-integrate-peg-hs-head.md)、[ADR 0094](adr/0094-update-peg-hs-head-5c9e704.md)、[ADR 0123](adr/0123-update-peg-hs-head-7b924e0.md)、[ADR 0141](adr/0141-update-peg-hs-head-4ced2f0.md)、[ADR 0154](adr/0154-update-peg-hs-head-758ba17.md)、[ADR 0254](adr/0254-update-peg-hs-head-b4d5179.md)）。
 Rust 側コアと同一コードから 7 つの第 1 級ターゲットすべてへビルドでき、ネイティブバイナリ版（`target/compiler/mimoid`）と WASI 版コンパイラ（`target/compiler/mimoid.wasm`）の両方が同一の入力とオプションを受理する。
 
@@ -30,6 +30,14 @@ Emet の仕様として、`IO` および `unsafePerformIO` は持たず、すべ
 
 [src/frontend_ir.rs](../src/frontend_ir.rs) は、言語非依存の入力契約 `mcore-ir`（`FrontendCoreModule`）を決定論的バイナリ形式（マジック `b"MCOR"`、`version = 1` または `2`、`v1` は `flags = 0`、`v2` は `MCORE_BIN_FLAG_HOST_EFFECTS`、`MCORE_BIN_FLAG_BIGINT_LITS`、`MCORE_BIN_FLAG_LETREC`、`MCORE_BIN_FLAG_EXT_V2`、`MCORE_BIN_FLAG_MUT_EXC_V2`、および `MCORE_BIN_FLAG_UNIQUE_V2` の論理和、LEB128、ZigZag `i64`、重複排除 UTF-8 文字列テーブル、式ネスト深度上限 `4096`）または Rust クレート直接構築（`FrontendHostEffect`、`FrontendValType`、`FrontendRecBinding`、`BuiltinKind`、`Purity`、`CycleMode`、`HandlerKind`、`PrimOp`、および `ConstraintPred` を再エクスポート）として受理し、`validate` による前段検証および `erased_params` 非参照検証のうえ内部表現 `CoreProgram` へ変換する（[ADR 0011](adr/0011-frontend-core-ir-boundary.md)、[ADR 0016](adr/0016-binary-mcore-ir-and-crate-api.md)、[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)、[ADR 0019](adr/0019-general-letrec-and-updatable-thunks.md)、[ADR 0020](adr/0020-float64-bitwise-and-string-primops.md)、[ADR 0021](adr/0021-mutable-arrays-loops-and-exceptions.md)、[ADR 0091](adr/0091-mcore-ir-records-erasure-and-uniqueness.md)）。
 `v2` では `FrontendValType::HostOpaque`（タグ `4`）、`FrontendValType::Float64`（タグ `5`）、および `FrontendValType::Bytes`（タグ `6`）、`FrontendExpr::HostOpaqueLit`（タグ `23`）、65536 ワード上限（`MAX_EXACT_INT_WORDS = 65_536`、絶対値 `2^4194304` 未満）の `FrontendExpr::BigIntLit`（タグ `24`）、`FrontendExpr::LetRec`（タグ `25`）、`FrontendExpr::FloatLit`（タグ `26`）、`FrontendExpr::While`（タグ `27`）、`FrontendExpr::Throw`（タグ `28`）、`FrontendExpr::TryCatch`（タグ `29`）、行多相レコード式 `FrontendExpr::RecordMake`（タグ `30`）、`RecordGet`（タグ `31`）、`RecordSet`（タグ `32`）、ホスト呼び出し式 `FrontendExpr::HostCall`（タグ `33`、`MCORE_BIN_FLAG_HOST_CALL_V2 = 0x0080`）、`FrontendFunc::unique_params`（`MCORE_BIN_FLAG_UNIQUE_V2 = 0x0020`）、ビット演算とシフトと符号なし整数と IEEE-754 倍精度浮動小数点と拡張文字列および文字演算（タグ `14..=47`）、可変セルと可変配列とバイト配列（`RefNew`、`RefGet`、`RefSet`、`ArrayNew`、`ArrayLen`、`ArrayGet`、`ArraySet`、`BytesNew`、`BytesLen`、`BytesGet`、`BytesSet`、タグ `48..=58`）、ならびに `SmallInt` 表現プリミティブ（`ExactIsSmall`、`ExactSmallVal`、`ExactFromSmall`、タグ `59..=61`、`MCORE_BIN_FLAG_BIGINT_LITS` を設定）を受理し、`to_binary_bytes` は `v2` 要素と `host_effects` と `unique_params` と `HostCall` を使わないモジュールを自動で `v1` として書き出す（[ADR 0050](adr/0050-call-haskell-functions-from-a-host-with-byte-strings.md)、[ADR 0067](adr/0067-uniform-value-comparisons-and-exactint-ops.md)、[ADR 0091](adr/0091-mcore-ir-records-erasure-and-uniqueness.md)、[ADR 0144](adr/0144-separate-host-call-from-algebraic-effects.md)）。
+
+整数の演算 `Add`、`Sub`、`Mul`、`Neg`、`Eq`、`Ne`、`Lt`、`Le`、`Gt`、`Ge` は、64 ビットで折り返す計算か正確な計算かを `IntKind`（`Wrap64`、`Exact`、`Unresolved`）で持つ（[ADR 0471](adr/0471-check-lean-proofs-about-mcore-at-compile-time.md)）。
+型を知っているフロントエンドが印を付け、分からない演算と、ほかの `PrimOp` は `Unresolved` とする。
+mCore と mSSA の最適化は、演算を動かしても複製しても印を保ち、印の違う演算を一つにまとめない。ただし、片方が `Unresolved` なら、もう片方の印を持つ一つの演算にまとめる。
+mSSA の型推論の後に、`mssa/exact.rs` は選んだ計算と印を比べ、食い違えば `LowerError` でビルドを止める。`Unresolved` は調べない。
+印は生成するコードを変えない。
+MCOR v2 は、印が一つでもあるときだけ `MCORE_BIN_FLAG_INT_KINDS_V2`（`0x0800`）を立て、上の十の演算のタグの直後に印を 1 バイト（`Unresolved` は `0`、`Wrap64` は `1`、`Exact` は `2`）で書く。
+Haskell と Koka のフロントエンドは、型の分かる整数の演算に印を付ける。
 
 操作に型引数があるモジュールは、操作名とエフェクトのキーを独立して渡す（[ADR 0456](adr/0456-pass-effect-identity-separately-from-operation-names.md)）。
 MCOR v2 は `MCORE_BIN_FLAG_EFFECT_KEYS_V2`（`0x0400`）が立っている場合にキー式を読み書きする。
@@ -3429,13 +3437,105 @@ macOS と Linux のアーカイブの `licenses/` には、libpeghs と peg-runt
 `formal/HaskellThreads.tla` は、Haskell のスレッドが待つ規則と起こす規則を調べる（[ADR 0216](adr/0216-run-haskell-threads-and-processes.md)）。値がちょうど一つの `takeMVar` に順に届くこと、報告する循環が本物であること、プログラムが必ず終わることを、3 スレッド、`MVar` 1 個、サンク 2 個、操作 2 回ずつの範囲で確かめる。
 `scripts/ci/check-formal.sh` は全 6 `.lean` ファイルの型検査とコード内 `sorry`/`admit`/`sorryAx` ゼロ検査（および `--tla` 指定時の TLC 検査）を実行する（[ADR 0151](adr/0151-ci-issue-reporting-formal-checks-and-conformance-fixes.md)）。
 
+## mCore の関数についての証明の検査（`crates/mimoid-proof`、`formal/mcore/`）
+
+各言語のコンパイラは、`--proofs <file>` を渡すと、mCore の関数についての Lean の証明を検査してから出力を置く（[ADR 0471](adr/0471-check-lean-proofs-about-mcore-at-compile-time.md)）。
+検査するのは、リンクと、出力の種類に応じたエフェクトの除去を終えた、最適化の直前の `FrontendCoreModule` である。
+検査はコード生成と並行に進み、失敗すれば、出力を置かずに 0 でない値で終わる。
+検査の結果は `ProofTable` に入り、`FrontendCoreModule` には入らないので、出力は `--proofs` の有無によらずバイト単位で同じである。
+
+### 一覧のファイル
+
+一覧はタブで区切った 4 列のファイルで、空の行と `#` で始まる行を読み飛ばす。
+
+| 種類 | 2 列目 | 3 列目 | 4 列目 |
+| --- | --- | --- | --- |
+| `lean` | リンクした後の関数の名前。二つ以上なら `,` で区切る | 命題の名前 | 証明の名前 |
+| `require` | 証明を必ず要する関数の名前 | `-` | `-` |
+
+命題と証明の名前は `<モジュール>.<名前>` と書く。
+モジュールのファイルは一覧と同じディレクトリから探し、名前の先頭から最も長く一致するファイルを使う。
+次のものは、ファイルの名前と行番号を示すエラーにする。
+
+- 列の数や種類が違う行と、2 回目の同じ行。`tla` の行は、まだ対応していないというエラーにする。
+- プログラムに無い関数と、証明の行が無い `require` の関数。
+- 命題のファイルが、証明のファイルか `Prog` を読み込むもの。Lean のモジュール（`Lean` で始まるもの）を読み込むもの。
+- 命題のファイルのうち、`implemented_by`、`extern`、`unsafe`、`partial` を使うものと、`include_str`、`initialize`、`run_cmd`、`#eval` など、控えの鍵に入らないものを読みうる書きかたをするもの。命題のファイルが読み込むファイルも同じである。
+
+### 検査の手順
+
+`mimoid-proof` は、一覧の関数から届く関数を Lean のモジュール `Prog` に書き出す。
+変数と join は、関数ごとに束縛の順の番号にする。
+意味の定義に無い式は `unsupported` と書き出し、どの値にもならない。
+関数の `assumes` は、本体を囲む `assume` として書き出す。
+
+検査には Lean v4.36.0 を使い、次の順で進める。
+
+1. `Prog` と命題のファイルだけを読み、行ごとの命題 `Goal.g<i>` を作る。そこから届く宣言を `leanexport` で書き出す。
+2. `Goal.g<i>` が下の形であることを確かめる。続けて命題の定義を外側から開き、頭が `Computes`、`ComputesSeq`、`PartiallyComputes` のどれでもなければ失敗とする。
+3. 証明のファイルを読み、`theorem Check.c<i> : Goal.g<i>` を作って、届く宣言を書き出す。
+4. 書き出した宣言で、`Check.c<i>` の型が `Goal.g<i>` そのものであること、`Goal.g<i>` から届く宣言が 1 と同じであること、公理が `propext`、`Classical.choice`、`Quot.sound` だけであることを調べる。
+5. 書き出した宣言を `con-leche` に渡し、全て受理されることを確かめる。
+
+`Goal.g<i>` は、書き出した関数を含む全てのプログラムについての命題で、次の形をしている（[ADR 0474](adr/0474-prove-statements-for-every-program-containing-the-functions.md)）。
+
+```text
+∀ P : Mimoid.Program, P.Has Prog.program → <命題> P Prog.<関数> …
+```
+
+`P.Has Q` は、`Q` の全ての関数が、同じ番号で `P` にもあることを表す。
+ほかに関数が無いことに頼る命題は、この形では証明できない。
+証明のファイルは、`theorem solve_ok (h : P.Has Prog.program) : TotalsSpec.Solve P Prog.Main__solve` のように、`P` と仮定 `h` を取る定理を書く。
+
+Lean は、`MIMOID_LEAN_BIN` のディレクトリ、`elan` が置いた場所、`PATH` の順に探す。
+検査の要る行があるのに Lean が無ければ失敗とする。
+
+### 控え
+
+`--proof-check` は、既定の `changed` なら変わった行だけを、`full` なら全ての行を検査する。
+`off` は検査せず、検査しなかった定理の数を警告に出す。
+合格した行は、一覧と同じディレクトリの `.mimoid-proofs/` に、鍵の SHA-256 を名前とするファイルで残す。
+鍵は、行の欄と命題、届く関数の名前と `Prog` での番号、変数の番号を付け直した mCore と注釈、使うコンストラクタと組み込み関数と CAF の宣言、`formal/mcore/` の中身、読み込む `.lean` のファイル、Lean の版、`mimoid-proof` のソース、許す公理から作る。
+関数の番号は到達した順に付くので、一覧の途中に行を足すか、ある関数が呼ぶ関数が増減すると、後の番号がずれ、ほかの行も検査し直すことがある。
+循環のエラーが示すソースの位置は鍵に入れないので、コメントの変更では検査し直さない。
+
+### 合格が意味しないこと
+
+合格しても、次の部分は正しいと仮定している。
+
+- 命題とモデルが望む性質を表していること、意味の定義が mimoid の実行と合っていること。
+- mCore を Lean の項に書き出す部分、フロントエンドが付ける注釈、最適化とコード生成とランタイム。
+- `con-leche`、`leanexport`、OS、ハードウェア。
+
+次の誤りは検出しない。
+
+- 命題に書いていない性質（余分な評価、メモリ、速さ）の誤り。
+- 前提を満たさない入力での誤りと、証明の無い関数の誤り。
+- GHC と mimoid の意味の違い。
+
+`PartiallyComputes` の命題は停止を述べないので、合格の報告にそのことを書く。
+文字を Lean の `Char` で表す命題（`IsChar`）は、Haskell の `Char` にあるサロゲート（U+D800 から U+DFFF）を含まない。
+`shortKagi` の命題もこれに当たり、サロゲートを含む文字の列については何も述べない。
+
+### `mimoid-proof`
+
+`mimoid-proof` は、`.mcor` のファイルについて、関数の名前の一覧（`names`）、Lean のファイルの書き出し（`export`）、ビルドなしの検査（`check`）を行う。
+Lean を動かす試験は `cargo test` に入れず、`scripts/ci/check-mcore-proofs.sh` が CI の `formal` ジョブで動かす。
+このスクリプトは `formal/mcore/` も検査し、次のことを確かめる。
+
+- 意味の定義と付属の補題に、`sorry` や `axiom` などの禁止した語が無い。主な定理は `con-leche` に受理され、許した公理だけを使う。禁止した語の検査は `cargo test -p mimoid-proof` でも動く。
+- `formal/mcore/examples/` の `proofs.tsv` が、`mimoid-hs` でコンパイルした `Totals.hs` で合格する。足し算を引き算に変えると失敗する。
+- golem の関数 `shortKagi` についての証明が、`formal/mcore/examples/golem/` に写した `NestedKagi.hs` を使うプログラムで合格する。同じ検査の 2 回目は控えを使い、かぎ括弧の対を変えると失敗して出力を残さない。20 個の入力で、解釈器と、最適化ありとなしの生成物が同じ値を出す。
+- Koka の `int` の関数についての証明が、`mimoid-koka` で合格する。
+- `Int` と `Integer` を混ぜて自動で作った関数と、リストをたどる関数で、解釈器 `callN` が値を返す入力では、最適化ありとなしの生成物が同じ値を出す。意味の無い式に当たった入力は数えて表示し、1 割を超えれば失敗とする。
+
 ## CI 運用、実行時間予算、および独立ファジング（`fuzz/`、`scripts/fuzz.sh`）
 
 CI は [ADR 0001](adr/0001-ci-docs-only-and-time-budget.md)、[ADR 0005](adr/0005-golem-style-docs-ci-skip.md)、[ADR 0025](adr/0025-per-language-independent-ci-filtering.md)、[ADR 0026](adr/0026-independent-coverage-fuzzing-and-input-hardening.md)、および [ADR 0151](adr/0151-ci-issue-reporting-formal-checks-and-conformance-fixes.md) に基づき、`.github/workflows/` の 8 ワークフローで構成する。
 
 - `docs.yml`: `adr` ジョブによる `adr-guard v0.18.0` の検査（[ADR 0033](adr/0033-update-adr-guard-to-v0.14.0.md)、[ADR 0151](adr/0151-ci-issue-reporting-formal-checks-and-conformance-fixes.md)）。
-- `ci.yml`: `changes`、`rust`、`targets`（対応するターゲットごとの `cargo check`）、`formal`（`formal/**` と `lean-toolchain` 変更時のみ起動）、`languages`、`haskell-e2e`、`language-tests` の各ジョブと `ci` ゲート。`languages/<言語>/test-seconds.txt` を持つ言語（Scala 3、OCaml、F#、Koka）の試験ファイルは、`scripts/ci/language-tests.sh` が、このファイルの秒数を使って、`languages` と、その言語の `language-tests` のどれか一つに割り当てる。ファイルを持たない言語の試験は、Haskell のほかは `languages` が全て動かす。`changes` ジョブは `scripts/test-release-assets.sh`、`scripts/test-lang-libs.sh`、および `scripts/test-adr0151.sh` も実行し、予算計測結果を `budget-results-*` アーティファクトとして出力する。
-- `nightly.yml`: 毎晩の `warm-libpeghs-cache`、`windows-nightly`、`peg-hs-head`、`popular-libs-nightly`、`ocaml-compare-bench`（[ADR 0286](adr/0286-compare-ocaml-values-by-structure.md) の実装の前と今の速さの比較。合否にしない）、`formal-nightly`（Lean 4 と TLC 2.19）、および `nightly-budgets`（[docs/scala3/budgets.md](scala3/budgets.md)、[docs/budgets-nightly.md](budgets-nightly.md)）。実機でしか数えられない macOS の命令数の予算（[docs/budgets-manual-macos.md](budgets-manual-macos.md)）は、CI では計らず、手で計る。
+- `ci.yml`: `changes`、`rust`、`targets`（対応するターゲットごとの `cargo check`）、`formal`（`formal/**`、`lean-toolchain`、および `scripts/ci/check-mcore-proofs.sh` の対象の変更時のみ起動）、`languages`、`haskell-e2e`、`language-tests` の各ジョブと `ci` ゲート。`languages/<言語>/test-seconds.txt` を持つ言語（Scala 3、OCaml、F#、Koka）の試験ファイルは、`scripts/ci/language-tests.sh` が、このファイルの秒数を使って、`languages` と、その言語の `language-tests` のどれか一つに割り当てる。ファイルを持たない言語の試験は、Haskell のほかは `languages` が全て動かす。`changes` ジョブは `scripts/test-release-assets.sh`、`scripts/test-lang-libs.sh`、および `scripts/test-adr0151.sh` も実行し、予算計測結果を `budget-results-*` アーティファクトとして出力する。
+- `nightly.yml`: 毎晩の `warm-libpeghs-cache`、`windows-nightly`、`peg-hs-head`、`popular-libs-nightly`、`ocaml-compare-bench`（[ADR 0286](adr/0286-compare-ocaml-values-by-structure.md) の実装の前と今の速さの比較。合否にしない）、`formal-nightly`（Lean 4、TLC 2.19、および `scripts/ci/check-mcore-proofs.sh`）、および `nightly-budgets`（[docs/scala3/budgets.md](scala3/budgets.md)、[docs/budgets-nightly.md](budgets-nightly.md)）。実機でしか数えられない macOS の命令数の予算（[docs/budgets-manual-macos.md](budgets-manual-macos.md)）は、CI では計らず、手で計る。
 - `official-tests.yml`: 週次および手動実行による 6 言語公式テストスイートの全量実行。
 - `compiler-release.yml`: タグプッシュ等での 3 ホスト配布バンドル生成、添付、および失敗時の `report-ci-failure release` 報告ジョブ。
 - `budget-report.yml`: `CI` と `Nightly verification` の完了時に `--report-from` で `budget-violation` issue を更新する分離報告ワークフロー（最小権限 `contents: read`、`issues: write`、`actions: read`）。

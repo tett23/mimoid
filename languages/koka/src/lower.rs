@@ -2,7 +2,7 @@
 
 use mimoid::frontend_ir::{
     FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendHandler, FrontendValType,
-    HandlerKind, PrimOp,
+    HandlerKind, IntKind, PrimOp,
 };
 use mimoid_lang_common::ast_kit::{
     Pat, PatArm, collect_free_vars, compile_pat_arms_or, fold_infix,
@@ -13,9 +13,9 @@ use mimoid_lang_common::escape;
 use mimoid_lang_common::hex_float::{ldexp, read_hex_float};
 use mimoid_lang_common::ir::{
     CtorRegistry, Fresh, app, bool_lit, case_expr, clean_sym, ctor_hash, float_lit, handle_expr,
-    if_else, int, let_in, make_con, make_mimoid_entry, make_module, perform, prim, resume_expr,
-    rt_host_effect, rt_putstr, simple_fn, str_lit, stub_extern_func, throw_expr, try_catch, unit,
-    unsupported, var, while_loop,
+    if_else, int, let_in, make_con, make_mimoid_entry, make_module, perform, prim, prim_of_kind,
+    resume_expr, rt_host_effect, rt_putstr, simple_fn, str_lit, stub_extern_func, throw_expr,
+    try_catch, unit, unsupported, var, while_loop,
 };
 use mimoid_lang_common::names::{
     ExportedName, ModuleEntry, ModuleInterface, ModulePath, NameEnv, NameKind, generated_symbol,
@@ -3873,8 +3873,15 @@ fn no_operation(node: &CstNode, op: &str) -> String {
 /// The operation of mimoid for `op` on two operands of the builtin type `ty`, or `None` if
 /// there is none (ADR 0309).
 fn combine_koka_op(ty: &str, op: &str, l: TypedExpr, r: TypedExpr) -> Option<TypedExpr> {
+    // A `bool` is no integer, so a comparison of two of them has no integer kind.
+    let kind = if ty == "bool" {
+        IntKind::Unresolved
+    } else {
+        IntKind::Wrap64
+    };
     let raw = |op: PrimOp, l: TypedExpr, r: TypedExpr| {
-        Some(TypedExpr::scalar(prim(op, vec![l.expr, r.expr])))
+        let args = vec![l.expr, r.expr];
+        Some(TypedExpr::scalar(prim_of_kind(op, kind, args)))
     };
     match (ty, op) {
         ("bool", "&&") => Some(TypedExpr::scalar(if_else(l.expr, r.expr, bool_lit(false)))),

@@ -3,7 +3,7 @@ mod memory_limit;
 
 use mimoid::frontend_ir::{
     CycleMode, FrontendAlt, FrontendCoreModule, FrontendCtor, FrontendExpr, FrontendFunc,
-    FrontendRecBinding, FrontendValType, MCORE_BIN_FLAG_MUT_EXC_V2, MCORE_BIN_MAGIC,
+    FrontendRecBinding, FrontendValType, IntKind, MCORE_BIN_FLAG_MUT_EXC_V2, MCORE_BIN_MAGIC,
     MCORE_IR_SCHEMA_VERSION, MCORE_IR_SCHEMA_VERSION_V2, PrimOp, parse_frontend_core_binary,
 };
 use mimoid::{
@@ -141,7 +141,11 @@ fn run_arm64_c_driver(obj: &[u8], c_code: &str) {
 }
 
 fn prim(op: PrimOp, args: Vec<FrontendExpr>) -> FrontendExpr {
-    FrontendExpr::Prim { op, args }
+    FrontendExpr::Prim {
+        op,
+        kind: IntKind::Unresolved,
+        args,
+    }
 }
 
 fn lit_i(v: i64) -> FrontendExpr {

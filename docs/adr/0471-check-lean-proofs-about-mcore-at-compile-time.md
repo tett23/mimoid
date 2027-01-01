@@ -1,6 +1,6 @@
 # ADR 0471: mCore の関数についての Lean の証明を、コンパイル時に検査する
 
-Status: accepted-pending
+Status: superseded-pending [{"part":"「証明と命題は、一覧のファイルで関数に結び付ける」の、`Goal` を「命題に `Prog` と関数の名前を渡したもの」とすること","by":["docs/adr/0474-prove-statements-for-every-program-containing-the-functions.md"],"kind":"replace"},{"part":"「検査は、変わった関数だけについてコンパイル時に行う」の控えの鍵に、関数の番号を足すこと。命題のファイルで、外を読む書きかたを禁じること。`A6` を、番号がずれない変更に限ること","by":["docs/adr/0474-prove-statements-for-every-program-containing-the-functions.md"],"kind":"supplement"}]
 
 ## 文脈
 

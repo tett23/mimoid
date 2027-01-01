@@ -640,7 +640,7 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
             b.push(0x21);
             write_u32_leb(b, ctx.local_of(*dst));
         }
-        SsaInst::UnOp { dst, op, arg } => {
+        SsaInst::UnOp { dst, op, arg, .. } => {
             match op {
                 PrimOp::Neg => {
                     b.push(0x42);
@@ -949,7 +949,9 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
             b.push(0x21);
             write_u32_leb(b, ctx.local_of(*dst));
         }
-        SsaInst::BinOp { dst, op, lhs, rhs } => {
+        SsaInst::BinOp {
+            dst, op, lhs, rhs, ..
+        } => {
             if matches!(op, PrimOp::UDiv | PrimOp::UMod) {
                 b.push(0x20);
                 write_u32_leb(b, ctx.local_of(*rhs));
@@ -3042,7 +3044,7 @@ mod tests {
     use super::super::{TailCallMode, emit_wasm_wasip1};
     use super::shares_locals;
     use mimoid_ir::builtins::ValType;
-    use mimoid_ir::mcore::{PrimOp, Purity};
+    use mimoid_ir::mcore::{IntKind, PrimOp, Purity};
     use mimoid_ir::mssa::{SsaBlock, SsaFunc, SsaInst, SsaProgram, SsaTerm};
 
     #[test]
@@ -3097,6 +3099,7 @@ mod tests {
         SsaInst::BinOp {
             dst,
             op: PrimOp::Add,
+            kind: IntKind::Unresolved,
             lhs,
             rhs,
         }

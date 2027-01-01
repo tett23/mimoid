@@ -454,6 +454,13 @@ fn renumbered(ir: &str) -> String {
     parts.join("\"")
 }
 
+/// `body` without the integer kinds, which ADR 0471 added to the operations later.
+fn without_kinds(body: &FrontendExpr) -> String {
+    let text = format!("{body:#?}\n");
+    let lines = text.split_inclusive('\n');
+    lines.filter(|l| l.trim() != "kind: Unresolved,").collect()
+}
+
 /// Records without a `mutable` field are built, copied and read without cells.
 #[test]
 fn adr0316_i12_programs_without_mutation_are_unchanged() {
@@ -487,7 +494,7 @@ let main _ =
         .find(|f| f.name == "Main__go")
         .expect("Main__go");
     assert_eq!(
-        renumbered(&format!("{:#?}\n", go.body)),
+        renumbered(&without_kinds(&go.body)),
         renumbered(include_str!("adr0316_unchanged.ir"))
     );
     assert_e2e_without_and_with_optimization(&mods, "10\n");

@@ -5,8 +5,8 @@
 //! exactly when one operand is known to be exact, which `x + 0` with an exact zero literal makes
 //! so, with a fast path on two immediates (root ADR 0185).
 
-use crate::ir::{Fresh, bind, float_lit, if_else, int, p1, p2, var};
-use mimoid::frontend_ir::{FrontendExpr, PrimOp as P};
+use crate::ir::{Fresh, bind, float_lit, if_else, int, p1, p2, prim_of_kind, var, w2};
+use mimoid::frontend_ir::{FrontendExpr, IntKind, PrimOp as P};
 
 /// The exact integer `v`.
 #[must_use]
@@ -45,13 +45,13 @@ fn big0() -> FrontendExpr {
 
 /// `x` as an operand the backend computes on exactly.
 fn exact(x: FrontendExpr) -> FrontendExpr {
-    p2(P::Add, x, big0())
+    prim_of_kind(P::Add, IntKind::Exact, vec![x, big0()])
 }
 
 /// The exact `op` (`Add`, `Sub`, `Mul` or a comparison).
 #[must_use]
 pub fn ex(op: P, x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
-    p2(op, exact(x), y)
+    prim_of_kind(op, IntKind::Exact, vec![exact(x), y])
 }
 
 /// Whether the bound exact integer `x` is an immediate.
@@ -83,7 +83,7 @@ pub fn tag_fit(n: FrontendExpr) -> FrontendExpr {
 
 /// Whether the 64-bit integer `n`, which is evaluated twice, fits in 63 bits.
 fn fits(n: FrontendExpr) -> FrontendExpr {
-    p2(P::Eq, p2(P::AShr, p2(P::Shl, n.clone(), int(1)), int(1)), n)
+    w2(P::Eq, p2(P::AShr, p2(P::Shl, n.clone(), int(1)), int(1)), n)
 }
 
 /// The exact integer of the 64-bit integer `n`.
@@ -134,7 +134,7 @@ pub fn cmp(_: &mut Fresh, op: P, x: FrontendExpr, y: FrontendExpr) -> FrontendEx
 
 #[must_use]
 pub fn neg(_: &mut Fresh, x: FrontendExpr) -> FrontendExpr {
-    p1(P::Neg, exact(x))
+    prim_of_kind(P::Neg, IntKind::Exact, vec![exact(x)])
 }
 
 /// The builtin `__exact_<name>` of the exact-integer library of mimoid (root ADR 0185).
@@ -199,7 +199,7 @@ pub fn tag_unsigned(f: &mut Fresh, n: FrontendExpr) -> FrontendExpr {
     bind(f, n, |f, n| {
         let signed = tag(f, var(n));
         let high = ex(P::Add, tag(f, var(n)), lit(1 << 64));
-        if_else(p2(P::Lt, var(n), int(0)), high, signed)
+        if_else(w2(P::Lt, var(n), int(0)), high, signed)
     })
 }
 
@@ -209,7 +209,7 @@ pub fn truncate(f: &mut Fresh, d: FrontendExpr) -> FrontendExpr {
     bind(f, d, |f, d| {
         bind(f, p1(P::FloatToBits, var(d)), |f, bits| {
             // From `2^62` on, the number is its significand times a power of two.
-            let exponent = p2(
+            let exponent = w2(
                 P::Sub,
                 p2(P::BitAnd, p2(P::LShr, var(bits), int(52)), int(0x7ff)),
                 int(1075),
@@ -218,7 +218,7 @@ pub fn truncate(f: &mut Fresh, d: FrontendExpr) -> FrontendExpr {
             let significand = tag_fit(p2(P::BitOr, fraction, int(1 << 52)));
             let large = bind(f, shl(significand, exponent), |f, x| {
                 let minus = neg(f, var(x));
-                if_else(p2(P::Lt, var(bits), int(0)), minus, var(x))
+                if_else(w2(P::Lt, var(bits), int(0)), minus, var(x))
             });
             let is_small = p2(P::FLt, p1(P::FAbs, var(d)), float_lit(TWO62));
             if_else(is_small, tag_fit(p1(P::FloatToInt, var(d))), large)

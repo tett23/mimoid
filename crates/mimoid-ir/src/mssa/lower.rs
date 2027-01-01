@@ -2289,6 +2289,7 @@ pub(super) fn lower_tail_expr(
                 b.emit(SsaInst::BinOp {
                     dst: cond_reg,
                     op: PrimOp::Eq,
+                    kind: IntKind::Unresolved,
                     lhs: tag_reg,
                     rhs: expected_tag,
                 });
@@ -3046,6 +3047,7 @@ pub(super) fn maybe_emit_reuse(
             b.emit(SsaInst::BinOp {
                 dst: is_shared,
                 op: PrimOp::Eq,
+                kind: IntKind::Unresolved,
                 lhs: tok,
                 rhs: zero,
             });
@@ -3245,7 +3247,7 @@ pub(super) fn lower_val_expr(
             let next_env = lower_letrec_bindings(b, bindings, env)?;
             lower_val_expr(b, body, &next_env, reuse_token)
         }
-        CoreExpr::Prim { op, args } => {
+        CoreExpr::Prim { op, kind, args } => {
             if matches!(
                 op,
                 PrimOp::Neg
@@ -3286,6 +3288,7 @@ pub(super) fn lower_val_expr(
                 b.emit(SsaInst::UnOp {
                     dst,
                     op: *op,
+                    kind: *kind,
                     arg: a,
                 });
                 return Ok(dst);
@@ -3366,6 +3369,7 @@ pub(super) fn lower_val_expr(
             b.emit(SsaInst::BinOp {
                 dst,
                 op: *op,
+                kind: *kind,
                 lhs,
                 rhs,
             });
@@ -3581,6 +3585,7 @@ pub(super) fn lower_val_expr(
                 b.emit(SsaInst::BinOp {
                     dst: cond_reg,
                     op: PrimOp::Eq,
+                    kind: IntKind::Unresolved,
                     lhs: tag_reg,
                     rhs: expected_tag,
                 });

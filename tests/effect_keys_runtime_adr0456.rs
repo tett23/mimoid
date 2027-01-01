@@ -4,7 +4,7 @@ mod busy_exe;
 use mimoid::builtins::ValType;
 use mimoid::frontend_ir::{
     EffectKeyArgExpr, EffectKeyExpr, EffectKeyMatchExpr, FrontendCoreModule, FrontendExpr,
-    FrontendFunc, FrontendHandler, HandlerKind, LiteralIdentity, LiteralKind,
+    FrontendFunc, FrontendHandler, HandlerKind, IntKind, LiteralIdentity, LiteralKind,
     MCORE_IR_SCHEMA_VERSION_V2, PrimOp,
 };
 use mimoid::{CompileErrorKind, CompileOptions, EmitKind, TargetTriple, compile_frontend_core};
@@ -183,6 +183,7 @@ fn adr0456_i2_polymorphic_witness_selects_each_type() {
     main.body = FrontendExpr::Handle {
         body: Box::new(FrontendExpr::Prim {
             op: PrimOp::Add,
+            kind: IntKind::Unresolved,
             args: vec![
                 FrontendExpr::App {
                     func: "askOnce".into(),
@@ -239,6 +240,7 @@ fn adr0456_i3_inner_same_key_overrides_and_outer_other_key_survives() {
     };
     let add = |a, b| FrontendExpr::Prim {
         op: PrimOp::Add,
+        kind: IntKind::Unresolved,
         args: vec![a, b],
     };
     let inner = FrontendExpr::Handle {
@@ -280,6 +282,7 @@ fn adr0456_a3_polymorphic_closure_keeps_captured_witness() {
     module.funcs[0].body = FrontendExpr::Handle {
         body: Box::new(FrontendExpr::Prim {
             op: PrimOp::Add,
+            kind: IntKind::Unresolved,
             args: vec![call("Int"), call("String")],
         }),
         handlers: vec![clause("Int", 10), clause("String", 20)],
@@ -307,6 +310,7 @@ fn adr0456_a3_polymorphic_recursive_call_passes_witness() {
     recurse.body = FrontendExpr::If {
         cond: Box::new(FrontendExpr::Prim {
             op: PrimOp::Eq,
+            kind: IntKind::Unresolved,
             args: vec![FrontendExpr::Var("depth".into()), FrontendExpr::IntLit(0)],
         }),
         then_br: Box::new(recurse.body),
@@ -316,6 +320,7 @@ fn adr0456_a3_polymorphic_recursive_call_passes_witness() {
                 FrontendExpr::Var("type_witness".into()),
                 FrontendExpr::Prim {
                     op: PrimOp::Sub,
+                    kind: IntKind::Unresolved,
                     args: vec![FrontendExpr::Var("depth".into()), FrontendExpr::IntLit(1)],
                 },
             ],
@@ -330,6 +335,7 @@ fn adr0456_a3_polymorphic_recursive_call_passes_witness() {
     module.funcs[0].body = FrontendExpr::Handle {
         body: Box::new(FrontendExpr::Prim {
             op: PrimOp::Add,
+            kind: IntKind::Unresolved,
             args: vec![call("Int"), call("String")],
         }),
         handlers: vec![clause("Int", 10), clause("String", 20)],
@@ -492,6 +498,7 @@ fn adr0456_i2_polymorphic_handler_captures_its_witness() {
     };
     module.funcs[0].body = FrontendExpr::Prim {
         op: PrimOp::Add,
+        kind: IntKind::Unresolved,
         args: vec![call("Int"), call("String")],
     };
     for optimize in [false, true] {
@@ -515,6 +522,7 @@ fn adr0456_a2_keyed_evidence_dispatch_falls_through_to_outer_slot() {
     };
     let add = |left, right| FrontendExpr::Prim {
         op: PrimOp::Add,
+        kind: IntKind::Unresolved,
         args: vec![left, right],
     };
     let inner = FrontendExpr::Handle {

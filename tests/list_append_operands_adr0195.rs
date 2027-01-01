@@ -7,7 +7,7 @@ mod busy_exe;
 
 use mimoid::builtins::ValType;
 use mimoid::frontend_ir::{
-    FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, InlineHint,
+    FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, InlineHint, IntKind,
     MCORE_IR_SCHEMA_VERSION, PrimOp,
 };
 use mimoid::mcore::Purity;
@@ -34,7 +34,11 @@ fn int(n: i64) -> FrontendExpr {
 }
 
 fn prim(op: PrimOp, args: Vec<FrontendExpr>) -> FrontendExpr {
-    FrontendExpr::Prim { op, args }
+    FrontendExpr::Prim {
+        op,
+        kind: IntKind::Unresolved,
+        args,
+    }
 }
 
 fn app(f: &str, args: Vec<FrontendExpr>) -> FrontendExpr {
@@ -688,6 +692,7 @@ fn adr0195_a1_x86_64_append_frame() {
     main.blocks[0].insts.push(SsaInst::BinOp {
         dst: 1,
         op: PrimOp::Append,
+        kind: IntKind::Unresolved,
         lhs: 0,
         rhs: 0,
     });

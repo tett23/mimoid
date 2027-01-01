@@ -4,7 +4,7 @@ use mimoid::frontend_ir::{
     FrontendHandler, MCORE_BIN_MAGIC, MCORE_IR_SCHEMA_VERSION, lower_frontend_core,
     parse_frontend_core_binary,
 };
-use mimoid::mcore::{ConstraintPred, CycleMode, HandlerKind, PrimOp};
+use mimoid::mcore::{ConstraintPred, CycleMode, HandlerKind, IntKind, PrimOp};
 use mimoid::{
     CompileOptions, EmitKind, TargetTriple, compile_frontend_core, compile_frontend_cores,
     compile_mcore_binary,
@@ -88,6 +88,7 @@ fn sample_non_emet_frontend_module() -> FrontendCoreModule {
                     pred: ConstraintPred::GtZero("a".to_owned()),
                     body: Box::new(FrontendExpr::Prim {
                         op: PrimOp::Add,
+                        kind: IntKind::Unresolved,
                         args: vec![
                             FrontendExpr::Var("a".to_owned()),
                             FrontendExpr::Var("b".to_owned()),
@@ -108,6 +109,7 @@ fn sample_non_emet_frontend_module() -> FrontendCoreModule {
                 inline_hint: Default::default(),
                 body: FrontendExpr::Prim {
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     args: vec![
                         FrontendExpr::Var("env".to_owned()),
                         FrontendExpr::Var("x".to_owned()),

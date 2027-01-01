@@ -2,7 +2,7 @@
 mod busy_exe;
 
 use mimoid_ir::builtins::ValType;
-use mimoid_ir::mcore::{CoreHostEffect, PrimOp, Purity};
+use mimoid_ir::mcore::{CoreHostEffect, IntKind, PrimOp, Purity};
 use mimoid_ir::mssa::{SsaBlock, SsaFunc, SsaInst, SsaProgram, SsaTerm};
 use mimoid_ir::{AbiManifest, CompileOptions, EmitKind, TargetTriple};
 use mimoid_native::emit_native_with_options;
@@ -200,36 +200,42 @@ fn adr0140_i1_standalone_exe_host_dispatch() {
         SsaInst::BinOp {
             dst: v_t1,
             op: PrimOp::Mul,
+            kind: IntKind::Unresolved,
             lhs: 3,
             rhs: c1000,
         },
         SsaInst::BinOp {
             dst: v_t2,
             op: PrimOp::Mul,
+            kind: IntKind::Unresolved,
             lhs: 5,
             rhs: c100,
         },
         SsaInst::BinOp {
             dst: v_t3,
             op: PrimOp::Mul,
+            kind: IntKind::Unresolved,
             lhs: 7,
             rhs: c10,
         },
         SsaInst::BinOp {
             dst: v_s1,
             op: PrimOp::Add,
+            kind: IntKind::Unresolved,
             lhs: v_t1,
             rhs: v_t2,
         },
         SsaInst::BinOp {
             dst: v_s2,
             op: PrimOp::Add,
+            kind: IntKind::Unresolved,
             lhs: v_s1,
             rhs: v_t3,
         },
         SsaInst::BinOp {
             dst: v_res,
             op: PrimOp::Add,
+            kind: IntKind::Unresolved,
             lhs: v_s2,
             rhs: 8,
         },

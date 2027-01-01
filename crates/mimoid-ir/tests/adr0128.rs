@@ -1,5 +1,5 @@
 use mimoid_ir::frontend_ir::{
-    FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendValType, InlineHint,
+    FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendValType, InlineHint, IntKind,
     MCORE_IR_SCHEMA_VERSION_V2, PrimOp, lower_frontend_core,
 };
 use mimoid_ir::mcore::{CoreExpr, OptimizationStats, Purity, infer_expr_purity};
@@ -29,6 +29,7 @@ fn adr0128_a1_frontend_ir_roundtrip_and_mssa() {
         purity: None,
         value: Box::new(FrontendExpr::Prim {
             op: PrimOp::BytesNew,
+            kind: IntKind::Unresolved,
             args: vec![FrontendExpr::IntLit(16)],
         }),
         body: Box::new(FrontendExpr::Let {
@@ -36,6 +37,7 @@ fn adr0128_a1_frontend_ir_roundtrip_and_mssa() {
             purity: None,
             value: Box::new(FrontendExpr::Prim {
                 op: PrimOp::BytesSetU32,
+                kind: IntKind::Unresolved,
                 args: vec![
                     FrontendExpr::Var("ba".to_owned()),
                     FrontendExpr::IntLit(0),
@@ -47,6 +49,7 @@ fn adr0128_a1_frontend_ir_roundtrip_and_mssa() {
                 purity: None,
                 value: Box::new(FrontendExpr::Prim {
                     op: PrimOp::BytesFill,
+                    kind: IntKind::Unresolved,
                     args: vec![
                         FrontendExpr::Var("ba".to_owned()),
                         FrontendExpr::IntLit(4),
@@ -59,6 +62,7 @@ fn adr0128_a1_frontend_ir_roundtrip_and_mssa() {
                     purity: None,
                     value: Box::new(FrontendExpr::Prim {
                         op: PrimOp::BytesCopy,
+                        kind: IntKind::Unresolved,
                         args: vec![
                             FrontendExpr::Var("ba".to_owned()),
                             FrontendExpr::IntLit(8),
@@ -69,6 +73,7 @@ fn adr0128_a1_frontend_ir_roundtrip_and_mssa() {
                     }),
                     body: Box::new(FrontendExpr::Prim {
                         op: PrimOp::BytesGetU32,
+                        kind: IntKind::Unresolved,
                         args: vec![FrontendExpr::Var("ba".to_owned()), FrontendExpr::IntLit(2)],
                     }),
                 }),
@@ -106,6 +111,7 @@ fn adr0128_a1_frontend_ir_roundtrip_and_mssa() {
     ] {
         let expr = CoreExpr::Prim {
             op,
+            kind: IntKind::Unresolved,
             args: vec![CoreExpr::IntLit(0)],
         };
         assert_eq!(infer_expr_purity(&expr), Purity::MutOrHostEffect);

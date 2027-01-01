@@ -1,6 +1,6 @@
 use mimoid::frontend_ir::{
-    FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendValType, MCORE_IR_SCHEMA_VERSION,
-    PrimOp, Purity,
+    FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendValType, IntKind,
+    MCORE_IR_SCHEMA_VERSION, PrimOp, Purity,
 };
 use mimoid::{CompileOptions, EmitKind, TargetTriple, compile_frontend_core};
 use mimoid_native::coff::emit_coff_obj;
@@ -168,6 +168,7 @@ fn adr0122_i3_coff_obj_header_sections_and_relocs() {
 fn adr0122_i4_i5_win64_abi_shadow_space_alignment_and_callee_saved() {
     let add = |lhs: FrontendExpr, rhs: FrontendExpr| FrontendExpr::Prim {
         op: PrimOp::Add,
+        kind: IntKind::Unresolved,
         args: vec![lhs, rhs],
     };
     let module = make_module(vec![

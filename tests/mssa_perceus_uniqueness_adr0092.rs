@@ -3,7 +3,9 @@
 mod aarch64_host;
 
 use mimoid::builtins::{CtorInfo, ValType};
-use mimoid::mcore::{CoreAlt, CoreExpr, CoreFunc, CoreProgram, OptimizationStats, PrimOp, Purity};
+use mimoid::mcore::{
+    CoreAlt, CoreExpr, CoreFunc, CoreProgram, IntKind, OptimizationStats, PrimOp, Purity,
+};
 use mimoid::mssa::{SsaInst, SsaProgram, lower_to_ssa};
 use mimoid::native::NativeOsKind;
 #[cfg(target_arch = "aarch64")]
@@ -183,6 +185,7 @@ fn build_map_program() -> CoreProgram {
                     fields: vec![
                         CoreExpr::Prim {
                             op: PrimOp::Add,
+                            kind: IntKind::Unresolved,
                             args: vec![CoreExpr::Var(s_h), CoreExpr::IntLit(1)],
                         },
                         CoreExpr::App {
@@ -212,6 +215,7 @@ fn build_map_program() -> CoreProgram {
                 bindings: vec![s_h, s_t],
                 body: CoreExpr::Prim {
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     args: vec![
                         CoreExpr::Var(s_h),
                         CoreExpr::App {
@@ -337,9 +341,11 @@ fn build_map_program() -> CoreProgram {
                 }),
                 body: Box::new(CoreExpr::Prim {
                     op: PrimOp::Add,
+                    kind: IntKind::Unresolved,
                     args: vec![
                         CoreExpr::Prim {
                             op: PrimOp::Mul,
+                            kind: IntKind::Unresolved,
                             args: vec![
                                 CoreExpr::App {
                                     func: syms.intern("sum_list"),
@@ -583,6 +589,7 @@ fn build_local_pair_program() -> CoreProgram {
         body: CoreExpr::If {
             cond: Box::new(CoreExpr::Prim {
                 op: PrimOp::Eq,
+                kind: IntKind::Unresolved,
                 args: vec![CoreExpr::Var(syms.intern("n")), CoreExpr::IntLit(0)],
             }),
             then_br: Box::new(CoreExpr::Var(syms.intern("acc"))),
@@ -596,6 +603,7 @@ fn build_local_pair_program() -> CoreProgram {
                         CoreExpr::Var(syms.intern("n")),
                         CoreExpr::Prim {
                             op: PrimOp::Add,
+                            kind: IntKind::Unresolved,
                             args: vec![CoreExpr::Var(syms.intern("n")), CoreExpr::IntLit(1)],
                         },
                     ],
@@ -611,6 +619,7 @@ fn build_local_pair_program() -> CoreProgram {
                             args: vec![
                                 CoreExpr::Prim {
                                     op: PrimOp::Sub,
+                                    kind: IntKind::Unresolved,
                                     args: vec![
                                         CoreExpr::Var(syms.intern("n")),
                                         CoreExpr::IntLit(1),
@@ -618,10 +627,12 @@ fn build_local_pair_program() -> CoreProgram {
                                 },
                                 CoreExpr::Prim {
                                     op: PrimOp::Add,
+                                    kind: IntKind::Unresolved,
                                     args: vec![
                                         CoreExpr::Var(syms.intern("acc")),
                                         CoreExpr::Prim {
                                             op: PrimOp::Add,
+                                            kind: IntKind::Unresolved,
                                             args: vec![
                                                 CoreExpr::Var(syms.intern("a")),
                                                 CoreExpr::Var(syms.intern("b")),

@@ -1091,6 +1091,7 @@ fn build_apply_loop(arity: usize, names: &ApplyLoop) -> [SsaFunc; 2] {
             SsaInst::BinOp {
                 dst: steps,
                 op: PrimOp::Gt,
+                kind: IntKind::Unresolved,
                 lhs: flags,
                 rhs: none,
             },
