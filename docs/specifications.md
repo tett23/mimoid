@@ -580,7 +580,7 @@ Haskell のフロントエンド（`mimoid-hs`）は、下ろしの前に、入�
 型のエラーがあると、コンパイルはエラーで止まり、出力を書かない。
 入力に無い利用者のモジュールを取り込むと、`unknown module '<名前>'` のエラーになる。
 明示した `import Prelude` や `import qualified Prelude as P` があると、GHC と同じく暗黙の `Prelude` の取り込みは無くなる。
-`deriving` の `Eq`、`Ord`、`Show`、`Enum`、`Bounded` は、インスタンスの宣言を生成して検査する。`Enum` と `Bounded` は、構築子が一つ以上あり、どの構築子にも引数が無い型で導出できる。`Bounded` は、構築子が一つで引数がある型でも導出でき、`minBound` と `maxBound` は、全ての引数がそれぞれ `minBound` と `maxBound` の値である（[ADR 0261](adr/0261-derive-bounded-for-single-constructor-haskell-types.md)）。`Data.Ix` の `Ix` は、どの構築子にも引数が無い型と、構築子が一つだけの型で導出できる（[ADR 0202](adr/0202-add-haskell-data-time-and-data-fixed.md)）。ほかの型ではエラーになる。`Functor`、`Foldable`、`Traversable`、`Generic` も導出できる。`data` のほかのクラスの `deriving` はエラーになる。`deriving` に書いた名前もスコープから引き、`newtype` の方法を使わないときは、利用者が宣言した同じ名前のクラスを受けいれない。
+`deriving` の `Eq`、`Ord`、`Show`、`Enum`、`Bounded` は、インスタンスの宣言を生成して検査する。`Enum` と `Bounded` は、構築子が一つ以上あり、どの構築子にも引数が無い型で導出できる。`Bounded` は、構築子が一つで引数がある型でも導出でき、`minBound` と `maxBound` は、全ての引数がそれぞれ `minBound` と `maxBound` の値である（[ADR 0261](adr/0261-derive-bounded-for-single-constructor-haskell-types.md)）。`Data.Ix` の `Ix` は、どの構築子にも引数が無い型と、構築子が一つだけの型で導出できる（[ADR 0202](adr/0202-add-haskell-data-time-and-data-fixed.md)）。ほかの型ではエラーになる。`Functor`、`Foldable`、`Traversable`、`Generic`、`Data` も導出できる。`data` のほかのクラスの `deriving` はエラーになる。`deriving` に書いた名前もスコープから引き、`newtype` の方法を使わないときは、利用者が宣言した同じ名前のクラスを受けいれない。
 `Read` は、GHC 9.10.3 の導くインスタンスと同じ形で、普通の構築子、レコード、中置の構築子を読む（[ADR 0197](adr/0197-complete-the-general-haskell-modules.md)）。
 `#` の付く型の引数があるとエラーになる。
 `Functor`、`Foldable`、`Traversable` は、型の最後の型引数についてのインスタンスを導出する（[ADR 0183](adr/0183-support-the-ghc-extensions-of-golem-and-peg-hs.md)）。
@@ -598,7 +598,9 @@ Haskell のフロントエンド（`mimoid-hs`）は、下ろしの前に、入�
 メソッドの型の中で、クラスの最後の型変数が、型変数を頭に持つ型の適用、型族の適用、役割が `nominal` の引数に現れると、エラーになる（`Traversable` など）。役割は、GHC と同じ規則でフィールドの型から求め、`type role` の宣言に従う。関連型を持つクラスもエラーになる。
 `deriving Generic` は、`GHC.Generics` の `Rep` を、和と積をそれぞれ半分に分け、余りを右に置いて作る。`packageName` は、いつも `main` を返す。`UNPACK` のプラグマは読まないので、`selSourceUnpackedness` はいつも `NoSourceUnpackedness` である。
 `Maybe`、`Either`、`Bool`、`Ordering`、リスト、`()`、7 個までの組は、`Generic` のインスタンスを持つ。
-`deriving Lift`、`deriving Data`、`deriving Generic1` は、名前を挙げたエラーになる。
+`deriving Lift` と `deriving Generic1` は、名前を挙げたエラーになる。
+
+`Data.Data` の `Data` は、対応する構築子のある型で stock の添付導出と単独導出を扱う。導出した `gfoldl` と `gunfold` は宣言のフィールド順と構築子番号を使う。`toConstr` と `dataTypeOf` は構築子と型のメタデータを返す。`gmapMp` と `gmapMo` はフィールド順で変換候補を列挙する。標準インスタンスの先行実装は `Int`、`Char`、リストを含む。[ADR 0341](adr/0341-support-the-haskell-extensions-that-golem-packages-need.md)。
 GHC は関数の引数の中の関数の引数（`(a -> Int) -> Int`）に現れる型引数を `Functor` で受けいれるが、mimoid はエラーにする。
 関数の引数、構築子とレコードのフィールドの型には、`(forall a. Show a => a -> String)` のような量化した型を書ける（[ADR 0183](adr/0183-support-the-ghc-extensions-of-golem-and-peg-hs.md)）。
 渡す式は、その型で検査する。`forall` の変数を特定の型に決める式と、変数が範囲の外の型に出る式は誤りにする。
@@ -3331,6 +3333,32 @@ macOS と Linux のアーカイブの `licenses/` には、libpeghs と peg-runt
 `sh scripts/run-benchmarks.sh`（または軽量検証用の `--quick`）で Wasm とホストネイティブの実測値およびコンパイル統計を取得できる。
 静的機械語とコンパイル内訳の計測では、[src/native/mod.rs](../src/native/mod.rs) 公開の `measure_aarch64_text_metrics` で AArch64 機械語セクションの総命令数、ロードおよびストア命令数、および分岐命令数を決定的に集計でき、`mimoid compile` に `--profile` または `--profile-json` を渡せばパス別時間と成果物サイズの内訳を本体だけで計測できる（[ADR 0028](adr/0028-builtin-compile-ir-and-size-profiler.md)）。
 初期ベースライン記録およびその後の計測スナップショットは `docs/benchmarks/` に保存する。
+
+## 人気ライブラリの上流テスト
+
+`scripts/run-upstream-tests.sh inventory SOURCE_ROOT` は、6 言語各 20 件の選定マニフェストを検査し、引数のキャッシュにある `.fetched-rev` を照合する。出力の `uninvestigated` は上流のテスト定義が未確認であることを示す。固定キャッシュ印の一致は、上流スイートの通過とは別の段階である。[ADR 0357](adr/0357-run-pinned-popular-library-test-suites.md)。
+
+`plan LOCK TARGET` は準備済みのバージョン 1 の依存ロックを検査し、依存順のノード、ソース、フィクスチャ、インクルードパスとリンク入力を表示する。ロックはタブ区切りで、`version`、`root`、`node`、`input`、`edge`、`flag` レコードを使う。`inspect-cabal MANIFEST SUITE GHC_VERSION` は Haskell2010 の Cabal ファイルから明示した `exitcode-stdio-1.0` スイートのソースと依存宣言を静的に抽出する。外部依存の固定とロック生成はこのコマンドの対象外である。[ADR 0358](adr/0358-build-upstream-test-dependency-graphs.md)。
+
+`inspect-build LANGUAGE DEFINITION TARGET` は sbt の JVM テスト構成、Dune の単一 `test`、MSBuild の明示的な `Compile`、Koka のエントリから見えるローカル import、Idris 2 の ipkg の静的な範囲を読める。出力には依存や生成の宣言を含み、解決済みロックは別途準備する。`discover SOURCE_ROOT NEW_LOG_DIR` は固定キャッシュ印を照合し、120 本の候補定義に静的検査を適用する。各リポジトリの診断と集計を出力し、テスト実行段階は未実行として記録する。
+
+
+
+`verify-closures REFERENCE_MANIFEST MIMOID_MANIFEST NEW_OUTPUT_DIR` は準備済みの二つのマニフェストにある依存ロック、ツール、入力のダイジェストを検査する。同じ対象と共有するソース・フィクスチャの識別子とダイジェストを要求し、順序付き引数を保存した検証済みの記録を出力する。`account-closures BUNDLE_ROOT` は選定済みの 120 行について、各経路のマニフェストの検証結果を集計する。各マニフェストのタブ区切りレコードは `version`、`engine`、`selection`、`lock`、`tool`、`input`、`approval`、`arg`、`env` を使う。ロック、ツールと入力のパスはマニフェストの親ディレクトリを基準に読む。マニフェスト検証は依存の自動取得や上流ツールの動的解決を行わない。[ADR 0368](adr/0368-freeze-complete-upstream-test-closures.md)。
+
+
+`admit-splices MANIFEST SHA EXPECTED_PLAN ORIGINAL_ROOT EXPANDED_ROOT NEW_DIR` は、別途管理した期待計画と明示した台帳の SHA-256 を使って事前生成済みの Haskell splice 展開を検証する。パッケージ、リビジョン、GHC、依存グラフ、拡張と CPP 設定、元と展開後のソースの範囲とダイジェストを照合する。検証した UTF-8 本文を元のモジュール配置で新しいディレクトリに置く。このコマンドは GHC や splice を起動しない。[ADR 0365](adr/0365-prepare-explicit-haskell-splice-expansions.md)。
+
+`run-stage LOCK TARGET APPROVAL WORK EXE [ARG...]` はロックを検査した後に、別途承認したコマンド一つを隔離バックエンドに渡す。現在は空の環境変数集合を要求する。macOS では上流プロセスからの fork と exec、`posix_spawn` を拒否する。信頼ホストから予定した子ステージを実行するときは `run-child-stage LOCK TARGET PARENT_APPROVAL CHILD_APPROVAL WORK ID EXE [ARG...]` を使う。親承認が子承認の ID とダイジェストを固定し、子承認の実行物、作業先、環境、引数が要求と一致したときに起動する。実行ファイルのみを列挙した従来の承認は上流の実行経路で拒否する。[ADR 0370](adr/0370-enforce-child-invocation-approvals.md)。未対応の環境や隔離エラーでは実行が失敗する。`compile-mcor` はソースのみの依存ロックから Mimoid の引数を組み立て、エントリと依存ソースを隔離内のコンパイラに渡す。入力と出力はログに残して比較できる。選定された上流スイートの全件実行は準備済みの依存ロックとランナーを揃えてから行う。
+
+`check-guest PLAN APPROVED_SHA` は、承認済みの Linux ゲスト計画、固定物と既存の比較用マニフェストを検証する。静的検査を通過しても、信頼済みのゲスト監督プロセスが実行時の隔離と停止を確認できない場合は `isolation-unsupported` を返す。[ADR 0373](adr/0373-broker-upstream-build-tool-processes-in-a-linux-guest.md)。
+
+`run-pair` は固定ロックと別々の承認、既存の専用作業ディレクトリを使って両経路のログを先に確保し、参照側の実行が失敗した場合も Mimoid 側の実行を試す。標準出力・標準エラー・終了値を経路別に記録し、両方が終了コード 0 の場合に ID を照合する。`compare SELECTION REFERENCE_STDOUT MIMOID_STDOUT` は、選択ファイルの各行を独立に確定したテスト ID として読む。双方の記録に同じ ID と `pass`、同じ出力が必要である。個別 ID を取得できないスイートは `compare-suite REFERENCE MIMOID` で、スイート入口、選択条件、実行件数、通過件数、終了値、出力を照合する。確定済みの結果は `summarize` で固定リビジョンに照合し、上流スイートと smoke test の通過件数を別々に集計する。OCaml の期待出力を照合する `compare-ocaml-expect` は、独立に確定した試験とチェックポイントが両ランナーの記録にあることを検査する。[ADR 0367](adr/0367-expand-pinned-ocaml-ppx-for-inline-tests.md)。
+
+
+`mimoid-koka --koka-syntax-profile 3.1.3` は、明示指定した実行で `ctx` 式内の `_` を穴として扱う。元のソース位置、穴の個数の検査、評価順序を保持する。指定が無い場合は従来の構文を使い、未検証の版を指定すると入力を読む前に拒否する。固定した上流試験に使う参照版はプロジェクトの根拠から選ぶ。[ADR 0371](adr/0371-select-koka-context-hole-syntax-by-version.md)。
+
+`mimoid-ocaml --dune-module-map FILE MAIN.ml ...` は、準備済みの Dune モジュール対応を読み込む。TSV の `unit` は所有元、単位名、マップのディレクトリからのソースパスを持つ。`export` は公開パスと所有元・単位名、`local` は所有元の内側の別名、`depends` は単位間の依存を記録する。マップの公開パスと所有元内の別名を名前解決に使い、宣言した依存順に初期化する。Dune からマップを自動生成する工程は未実装である。[ADR 0372](adr/0372-resolve-ocaml-dune-wrapped-library-modules.md)。
 
 ## 形式検証（Lean 4 と TLA+）
 

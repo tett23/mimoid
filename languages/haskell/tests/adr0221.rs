@@ -77,7 +77,6 @@ fn adr0221_a1_unsupported_deriving_is_named() {
             "Lift",
             "deriving Lift needs TemplateHaskell, which is not supported (ADR 0221)",
         ),
-        ("Data", "deriving Data is not supported (ADR 0221)"),
         ("Generic1", "deriving Generic1 is not supported (ADR 0221)"),
     ] {
         for deriving in [

@@ -1,4 +1,5 @@
 mod compare;
+pub mod dune_modules;
 mod exit;
 mod externs;
 pub mod files;

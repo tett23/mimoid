@@ -115,6 +115,46 @@ pub fn parse(source: &str) -> Result<CstNode, String> {
     Ok(grammar()?.parse_cst(source, KOKA_TRIVIA)?.cst)
 }
 
+const CONTEXT_WILDCARD_HOLE: &str = "ContextWildcardHole";
+
+/// Return the frontend corresponding to a verified reference compiler (ADR 0371).
+pub fn frontend_for_reference(version: &str) -> Result<ModuleFrontend, String> {
+    match version {
+        // Official Koka v3.1.3 macOS arm64 archive:
+        // SHA-256 7864893d2bcb72c2cb3aaa82589d7d261f91aa7e4f549279cda1244e34d7cc30.
+        "3.1.3" => Ok(ModuleFrontend {
+            parse: |source| parse_context_wildcards(&source.text),
+            dump_cst: |source| Ok(parse_context_wildcards(source)?.debug_tree(8)),
+            ..FRONTEND
+        }),
+        _ => Err(format!(
+            "no verified Koka syntax profile for reference version `{version}`"
+        )),
+    }
+}
+
+fn parse_context_wildcards(source: &str) -> Result<CstNode, String> {
+    let mut root = parse(source)?;
+    mark_context_wildcards(&mut root, false);
+    Ok(root)
+}
+
+fn mark_context_wildcards(node: &mut CstNode, inside_context: bool) {
+    let starts_context = matches!(node.kind.as_str(), "Atom" | "Indexer") && node.has_token("ctx");
+    for child in &mut node.children {
+        if inside_context && node.kind == "Atom" && child.is_token && child.text == "_" {
+            child.kind = CONTEXT_WILDCARD_HOLE.to_owned();
+        } else {
+            let in_body = starts_context && child.kind == "NtlExpr";
+            mark_context_wildcards(child, inside_context || in_body);
+        }
+    }
+}
+
+pub(crate) fn is_context_hole(node: &CstNode) -> bool {
+    node.is_token && (node.text == "hole" || node.kind == CONTEXT_WILDCARD_HOLE)
+}
+
 /// The full module name (ADR 0052, ADR 0075): when an input has directories and its declared
 /// header (or file stem) is a strict suffix of its file path, use the path components so
 /// package-relative imports and identically named short headers in separate directories never
@@ -568,7 +608,7 @@ pub fn compile_source(
     let checked = typeck::check(cst, &scope, false)?;
     let mut ctx = LowerCtx::new(scope, fresh, Rc::new(checked.plans), cst);
     ctx.lower_program(cst, is_entry)?;
-    Ok(make_module("koka", ctx.ctors, ctx.funcs))
+    Ok(finish_module(ctx))
 }
 
 #[derive(Debug, Clone)]
@@ -3342,7 +3382,7 @@ impl LowerCtx {
             };
         }
         let at = atom.span.start;
-        if atom.has_token("hole") {
+        if atom.children.iter().any(is_context_hole) {
             return match &self.hole {
                 Some(hole) => Ok(TypedExpr::scalar(var(hole))),
                 None => {
@@ -5306,27 +5346,29 @@ fn finish_library(
     mut mods: Vec<FrontendCoreModule>,
     states: BTreeMap<usize, LibState>,
 ) -> Result<Vec<FrontendCoreModule>, String> {
-    for (_, st) in states {
-        let mut module = make_module("koka", st.ctx.ctors, st.ctx.funcs);
-        if st.ctx.reads_environment {
-            let params = [
-                FrontendValType::HeapPtr,
-                FrontendValType::HeapPtr,
-                FrontendValType::Scalar,
-            ];
-            module
-                .host_effects
-                .push(rt_host_effect("rt_env_into", &params));
-        }
-        if st.ctx.ensures_directory {
-            let params = [FrontendValType::HeapPtr, FrontendValType::Scalar];
-            module
-                .host_effects
-                .push(rt_host_effect("rt_koka_ensure_dir", &params));
-        }
-        mods.push(module);
-    }
+    mods.extend(states.into_values().map(|state| finish_module(state.ctx)));
     Ok(mods)
+}
+
+fn finish_module(ctx: LowerCtx) -> FrontendCoreModule {
+    let mut module = make_module("koka", ctx.ctors, ctx.funcs);
+    if ctx.reads_environment {
+        let params = [
+            FrontendValType::HeapPtr,
+            FrontendValType::HeapPtr,
+            FrontendValType::Scalar,
+        ];
+        module
+            .host_effects
+            .push(rt_host_effect("rt_env_into", &params));
+    }
+    if ctx.ensures_directory {
+        let params = [FrontendValType::HeapPtr, FrontendValType::Scalar];
+        module
+            .host_effects
+            .push(rt_host_effect("rt_koka_ensure_dir", &params));
+    }
+    module
 }
 
 /// Call a closure. A closure of no parameters takes one unit argument, because mimoid makes

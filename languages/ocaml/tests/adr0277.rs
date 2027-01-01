@@ -136,18 +136,6 @@ const FORMS: &[(&str, &str, &str)] = &[
         "1:12",
         "binding operator `let* a = 1 in a`",
     ),
-    ("let x = `A", "1:9", "polymorphic variant `` `A ``"),
-    ("let x = `A 1", "1:9", "polymorphic variant `` `A 1 ``"),
-    (
-        "let f x = match x with `A -> 1",
-        "1:24",
-        "polymorphic variant `` `A ``",
-    ),
-    (
-        "let f x = match x with `A 1 -> 1",
-        "1:24",
-        "polymorphic variant `` `A 1 ``",
-    ),
     (
         "let f x = match x with #t -> 1",
         "1:24",
@@ -299,13 +287,13 @@ fn adr0277_i7_unsupported_forms_are_errors() {
     let long = "x + ".repeat(30);
     assert_eq!(
         error_of(&format!(
-            "let f x = `A ({long}1)\nlet g x =\n  x.zz + (match x with\n    1.5 -> 1)"
+            "let f x = [%x ({long}1)]\nlet g x =\n  x.zz + (match x with\n    1.5 -> 1)"
         )),
         format!(
-            "main.ml:1:11: unsupported polymorphic variant ``A ({}`\n\
+            "main.ml:1:11: unsupported extension `[%x ({}`\n\
              main.ml:3:3: unsupported field access `x.zz`\n\
              main.ml:4:5: unsupported float pattern `1.5`",
-            &long[..56]
+            &long[..55]
         )
     );
     assert_prints(
@@ -364,7 +352,7 @@ const ALTERNATIVES: &[(&str, &[(&str, Known)])] = &[
             ("K<'assert'> ExtAttrs SimpleExpr", Yes),
             ("K<'lazy'> ExtAttrs SimpleExpr", Yes),
             ("ConstrLongident SimpleExpr", Yes),
-            ("Tag SimpleExpr", No("polymorphic variant")),
+            ("Tag SimpleExpr", Yes),
             ("SimpleExpr LabeledArg+", Yes),
             ("SimpleExpr", Yes),
         ],
@@ -461,7 +449,7 @@ const ALTERNATIVES: &[(&str, &[(&str, Known)])] = &[
             ("ModLongident Dot LB ExprSemiList RB", Yes),
             ("ModLongident Dot LB RB", Yes),
             ("ConstrLongident", Yes),
-            ("Tag", No("polymorphic variant")),
+            ("Tag", Yes),
             ("PrefixOpTok Sp SimpleAtom", Yes),
             ("Bang SimpleAtom", Yes),
             ("LBraceLt ObjectExprContent? GtRBrace", No("object")),
@@ -527,7 +515,7 @@ const ALTERNATIVES: &[(&str, &[(&str, Known)])] = &[
         &[
             ("ConstrLongident LP K<'type'> Lid+ RP SimplePattern", Yes),
             ("ConstrLongident PatGen", Yes),
-            ("Tag PatGen", No("polymorphic variant")),
+            ("Tag PatGen", Yes),
             ("K<'lazy'> ExtAttrs SimplePattern", Yes),
             ("K<'exception'> ExtAttrs PatGen", Yes),
             (
@@ -549,7 +537,7 @@ const ALTERNATIVES: &[(&str, &[(&str, Known)])] = &[
             ("ModLongident Dot LP RP", Yes),
             ("ModLongident Dot LP Pattern RP", Yes),
             ("ConstrLongident", Yes),
-            ("Tag", No("polymorphic variant")),
+            ("Tag", Yes),
             ("Hash TypeLongident", No("polymorphic variant")),
             (
                 "LP K<'module'> ExtAttrs ModuleName (Colon ModuleType)? RP",
@@ -635,8 +623,7 @@ fn adr0277_i8_every_alternative_is_classified() {
 }
 
 /// The forms left in the embedded standard library, by file.
-const LIBRARY_FORMS: &[(&str, &[(&str, usize)])] =
-    &[("camlinternalFormatBasics.ml", &[("polymorphic variant", 2)])];
+const LIBRARY_FORMS: &[(&str, &[(&str, usize)])] = &[];
 
 #[test]
 fn adr0277_i8_library_forms_are_listed() {

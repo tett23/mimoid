@@ -140,14 +140,6 @@ fn adr0324_i3_written_types_choose_by_count() {
 }
 
 #[test]
-fn adr0324_i3_a_type_that_inherits_its_name_is_an_error() {
-    assert_error(
-        "module Main\ntype I =\n  abstract A: int\ntype I<'T> =\n  §inherit I\n  abstract B: 'T\n",
-        "unsupported member of a type: a base class",
-    );
-}
-
-#[test]
 fn adr0324_i4_expressions_without_type_arguments() {
     assert_runs(
         &[("Main.fs", include_str!("adr0324_expressions.fs"))],

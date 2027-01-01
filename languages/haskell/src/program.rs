@@ -915,6 +915,7 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ("Data.Tree", include_str!("../lib/Data/Tree.hs")),
     ("Data.Tuple", include_str!("../lib/Data/Tuple.hs")),
     ("Data.Typeable", include_str!("../lib/Data/Typeable.hs")),
+    ("Data.Data", include_str!("../lib/Data/Data.hs")),
     ("Data.Vector", include_str!("../lib/Data/Vector.hs")),
     ("Data.Version", include_str!("../lib/Data/Version.hs")),
     ("Data.Void", include_str!("../lib/Data/Void.hs")),
