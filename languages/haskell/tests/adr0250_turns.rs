@@ -1,7 +1,8 @@
-//! Root ADR 0250, I8 and I9: the functions of the library that read a reference and then write it
-//! are not split by a safepoint. The programs are in `adr0250/*.hs`. They also run with
-//! `T_YIELD_ALWAYS`, where every safepoint gives the turn away (A4). They are not in `adr0250.rs`,
-//! because they keep all cores busy and some tests there have short time limits.
+//! Root ADR 0250, I3 and I8 to I10: the functions of the library that read a reference and then
+//! write it are not split by a safepoint, and those that clean up do so once. The programs are in
+//! `adr0250/*.hs`. They also run with `T_YIELD_ALWAYS`, where every safepoint gives the turn away
+//! (A4). They are not in `adr0250.rs`, because they keep all cores busy and some tests there have
+//! short time limits.
 
 use mimoid::frontend_ir::FrontendExpr;
 use mimoid::link_frontend_modules;
@@ -107,6 +108,19 @@ fn adr0250_i8_library_updates_are_not_split() {
 #[test]
 fn adr0250_i9_interrupted_waits_lose_no_value() {
     assert_runs("adr0250/cancel.hs", include_str!("adr0250/cancel.out"));
+}
+
+/// The functions that mask have the same state of the mask in each part as in GHC.
+#[test]
+fn adr0250_i3_library_masks_match_ghc() {
+    assert_runs("adr0250/masks.hs", include_str!("adr0250/masks.out"));
+}
+
+/// An exception of another thread at any place leaves no `MVar` empty, no cleanup undone, and no
+/// transaction open (ADR 0251 I6).
+#[test]
+fn adr0250_i10_exceptions_leave_nothing_undone() {
+    assert_runs("adr0250/cleanup.hs", include_str!("adr0250/cleanup.out"));
 }
 
 /// The programs of ADR 0216 whose output does not depend on when the turn passes.

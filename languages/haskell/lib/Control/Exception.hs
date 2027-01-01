@@ -81,21 +81,7 @@ tryJust p io = do
       Just b -> return (Left b)
 
 maskWith :: Int -> ((forall a. IO a -> IO a) -> IO b) -> IO b
-maskWith level io = do
-  prev <- prim'threadGetMask
-  let next = if prev > level then prev else level
-  _ <- prim'threadSetMask next
-  let restore :: forall a. IO a -> IO a
-      restore act = do
-        cur <- prim'threadGetMask
-        _ <- prim'threadSetMask prev
-        if prev == 0 then prim'threadRaisePending 0 >> return () else return ()
-        r <- prim'catch act (\se -> prim'threadSetMask cur >> prim'throwIO se)
-        _ <- prim'threadSetMask cur
-        return r
-  r <- prim'catch (io restore) (\se -> prim'threadSetMask prev >> prim'throwIO se)
-  _ <- prim'threadSetMask prev
-  if prev == 0 then prim'threadRaisePending 0 >> return r else return r
+maskWith level io = prim'maskWith level (\prev -> io (prim'restoreMask prev))
 
 mask, uninterruptibleMask :: ((forall a. IO a -> IO a) -> IO b) -> IO b
 mask = maskWith 1
@@ -108,14 +94,7 @@ uninterruptibleMask_ io = uninterruptibleMask (\_ -> io)
 interruptible :: IO a -> IO a
 interruptible act = do
   prev <- prim'threadGetMask
-  if prev == 1
-    then do
-      _ <- prim'threadSetMask 0
-      _ <- prim'threadRaisePending 0
-      r <- prim'catch act (\se -> prim'threadSetMask prev >> prim'throwIO se)
-      _ <- prim'threadSetMask prev
-      return r
-    else act
+  if prev == 1 then prim'restoreMask 0 act else act
 
 allowInterrupt :: IO ()
 allowInterrupt = interruptible (return ())
@@ -142,6 +121,6 @@ bracket_ :: IO a -> IO b -> IO c -> IO c
 bracket_ before after thing = bracket before (const after) (const thing)
 
 bracketOnError :: IO a -> (a -> IO b) -> (a -> IO c) -> IO c
-bracketOnError before after thing = do
+bracketOnError before after thing = mask $ \restore -> do
   a <- before
-  thing a `onException` after a
+  restore (thing a) `onException` after a

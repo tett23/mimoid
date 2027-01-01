@@ -587,7 +587,7 @@ pub(crate) fn lower_used_program(
         core.funcs.push(thread_entry());
         out.user_funcs.insert(THREAD_ENTRY.to_owned());
     } else {
-        run_without_holding_turn(&mut core);
+        run_without_other_threads(&mut core);
     }
     let kept_dictionaries: BTreeSet<&str> = if keep_all_instances {
         prog.instances.iter().map(|i| i.sym.as_str()).collect()
@@ -2547,13 +2547,19 @@ pub fn needs_safepoints(host_effects: &[mimoid::FrontendHostEffect]) -> bool {
         .any(|h| matches!(h.op.as_str(), "rt_thread_fork" | "rt_thread_throw_to"))
 }
 
-/// Makes `prim'holdTurn` the action itself, in a program where no other thread can get the turn
-/// (ADR 0250).
-fn run_without_holding_turn(core: &mut FrontendCoreModule) {
-    let name = exception_sym("0prim_qholdTurn");
-    if let Some(f) = core.funcs.iter_mut().find(|f| f.name == name) {
-        f.body = var(&f.params[0]);
-        f.inline_hint = InlineHint::Always;
+/// Makes `prim'holdTurn`, `prim'shield` and `prim'unshield` the action itself, in a program where no
+/// other thread can get the turn or throw an exception to this one (ADR 0250).
+fn run_without_other_threads(core: &mut FrontendCoreModule) {
+    for name in ["0prim_qholdTurn", "0prim_qshield", "0prim_qunshield"] {
+        let sym = exception_sym(name);
+        if let Some(f) = core.funcs.iter_mut().find(|f| f.name == sym) {
+            f.body = match name {
+                "0prim_qshield" => call_closure(force(var(&f.params[0])), vec![int(0)]),
+                "0prim_qunshield" => var(&f.params[1]),
+                _ => var(&f.params[0]),
+            };
+            f.inline_hint = InlineHint::Always;
+        }
     }
 }
 

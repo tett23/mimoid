@@ -253,6 +253,14 @@ static int64_t t_come_back(void) {
 #define T_IDLE_REQUEST 0
 #endif
 
+/* Throws an exception of another thread in this one. It masks the next one until `catch` sets the
+   state of its handler. Or the next one could come first, and the handler would not run. */
+static void t_raise_async(int64_t exc) {
+    t_safepoint_base[SP_EXC_ASYNC] = 1;
+    if (t_safepoint_base[SP_MASK] == 0) t_safepoint_base[SP_MASK] = 1;
+    __mimoid_raise_exc(exc);
+}
+
 /* Called from a safepoint slow path (root ADR 0250 Stage 1 & 2). */
 static int64_t rt_safepoint(void) {
     if (t_safepoint_base == NULL) return 0;
@@ -269,8 +277,7 @@ static int64_t rt_safepoint(void) {
     if (t_self->pend_head != NULL && t_safepoint_base[SP_MASK] == 0) {
         int64_t exc = t_pop_pending_locked(t_self);
         pthread_mutex_unlock(&t_lock);
-        t_safepoint_base[SP_EXC_ASYNC] = 1;
-        __mimoid_raise_exc(exc);
+        t_raise_async(exc);
         return 1;
     }
     pthread_mutex_unlock(&t_lock);
@@ -340,8 +347,7 @@ static int64_t t_wait_for_thunk(int64_t thunk, int64_t again) {
     if (answer == 2 && t_safepoint_base != NULL && t_self->pend_head != NULL && t_safepoint_base[SP_MASK] == 0) {
         int64_t exc = t_pop_pending_locked(t_self);
         pthread_mutex_unlock(&t_lock);
-        t_safepoint_base[SP_EXC_ASYNC] = 1;
-        __mimoid_raise_exc(exc);
+        t_raise_async(exc);
         return 2;
     }
 #endif
@@ -559,8 +565,7 @@ static int64_t t_raise_pending(const int64_t *argv) {
     if (t_self->pend_head != NULL && t_safepoint_base[SP_MASK] <= max_mask) {
         int64_t exc = t_pop_pending_locked(t_self);
         pthread_mutex_unlock(&t_lock);
-        t_safepoint_base[SP_EXC_ASYNC] = 1;
-        __mimoid_raise_exc(exc);
+        t_raise_async(exc);
         return 1;
     }
     pthread_mutex_unlock(&t_lock);

@@ -43,6 +43,10 @@ module GHC.Internal.Exception
   , prim'catch
   , prim'throwIO
   , prim'holdTurn
+  , prim'maskWith
+  , prim'restoreMask
+  , prim'shield
+  , prim'unshield
   , BlockedIndefinitelyOnSTM (..)
   , Prim'Str
   , unpackStr
@@ -427,6 +431,35 @@ prim'holdTurn !io = do
   r <- prim'catch io (\se -> prim'threadHoldDelta (0 - 1) >> prim'throwIO se)
   _ <- prim'threadHoldDelta (0 - 1)
   return r
+
+-- Runs `io` with at least `level` as the state of the mask. Gives `io` the state from before. An
+-- exception leaves the state as it is, and `catch` sets it back. Or another one could come before
+-- the handler.
+prim'maskWith :: Int -> (Int -> IO a) -> IO a
+prim'maskWith level io = do
+  prev <- prim'threadGetMask
+  _ <- prim'threadSetMask (if prev > level then prev else level)
+  r <- io prev
+  _ <- prim'threadSetMask prev
+  if prev == 0 then prim'threadRaisePending 0 >> return r else return r
+
+-- Runs `io` with the state `prev` that `prim'maskWith` gave.
+prim'restoreMask :: Int -> IO a -> IO a
+prim'restoreMask prev io = do
+  cur <- prim'threadGetMask
+  _ <- prim'threadSetMask prev
+  if prev == 0 then prim'threadRaisePending 0 >> return () else return ()
+  r <- prim'catch io (\se -> prim'threadSetMask cur >> prim'throwIO se)
+  _ <- prim'threadSetMask cur
+  return r
+
+-- `mask` for the functions of the library that show no state of the mask to their caller. In a
+-- program without a second thread, `prim'shield io` is `io 0`, and `prim'unshield prev io` is `io`.
+prim'shield :: (Int -> IO a) -> IO a
+prim'shield io = prim'maskWith 1 io
+
+prim'unshield :: Int -> IO a -> IO a
+prim'unshield prev io = prim'restoreMask prev io
 
 throw :: Exception e => e -> a
 throw e = prim'throw (toException e)

@@ -84,13 +84,7 @@ forkIOWithUnmask io = do
   if n < 0 then ioError (ioErrFromCode "forkIOWithUnmask" Nothing n) else return (Prim'ThreadId n)
   where
     unmask :: forall a. IO a -> IO a
-    unmask act = do
-      cur <- prim'threadGetMask
-      _ <- prim'threadSetMask 0
-      _ <- prim'threadRaisePending 0
-      r <- prim'catch act (\se -> prim'threadSetMask cur >> prim'throwIO se)
-      _ <- prim'threadSetMask cur
-      return r
+    unmask = prim'restoreMask 0
 
 throwTo :: Exception e => ThreadId -> e -> IO ()
 throwTo (Prim'ThreadId n) e = do
@@ -133,7 +127,7 @@ report (SomeException e) = do
       _ -> prim'strPack "\n"
 
 forkFinally :: IO a -> (Either SomeException a -> IO ()) -> IO ThreadId
-forkFinally action end = forkIO (try action >>= end)
+forkFinally action end = prim'shield (\prev -> forkIO (try (prim'unshield prev action) >>= end))
 
 myThreadId :: IO ThreadId
 myThreadId = fmap Prim'ThreadId prim'threadSelf
@@ -237,7 +231,7 @@ waitWith mask ready leave = go 0
       Just x -> unmasked (return x)
       Nothing
         | rc < 0 -> prim'holdTurn (ended rc) >>= \interrupted ->
-            if interrupted then go 0 else unmasked (throwIO BlockedIndefinitelyOnMVar)
+            if interrupted then go 0 else throwIO BlockedIndefinitelyOnMVar
         | otherwise -> prim'threadPark >>= go
     unmasked next = prim'threadSetMask mask >> next
     -- Another thread can have given the result since the wait ended, so it is looked at again. Or
@@ -246,7 +240,7 @@ waitWith mask ready leave = go 0
       Just _ -> return True
       Nothing
         | rc == (0 - 4) -> prim'catch (prim'threadRaisePending 1)
-            (\e -> leave >> unmasked (prim'throwIO e)) >> return True
+            (\e -> leave >> prim'throwIO e) >> return True
         | otherwise -> leave >> return False
 
 takeMVar :: MVar a -> IO a

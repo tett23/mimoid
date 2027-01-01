@@ -42,7 +42,9 @@ import GHC.Internal.Exception
   , prim'throwIO
   , prim'threadGetExcAsync
   , prim'threadRaisePending
+  , prim'shield
   , prim'threadSetExcAsync
+  , prim'unshield
   , throwIO
   )
 import System.IO.Unsafe (unsafePerformIO)
@@ -335,9 +337,10 @@ atomically (Prim'STM action) = do
   nested <- prim'holdTurn (readIORef stmActive >>= \active -> return $! me `elem` active)
   if nested
     then throwIO (ErrorCall "Control.Concurrent.STM.atomically was nested")
-    else loop me
+    else prim'shield (loop me)
   where
-    loop me = do
+    -- Only the transaction itself can be stopped, so that an exception leaves no mark behind.
+    loop me prev = do
       !startClock <- readIORef stmClock
       rRef <- newIORef IM.empty
       wRef <- newIORef IM.empty
@@ -345,7 +348,7 @@ atomically (Prim'STM action) = do
       let tx = Tx rRef wRef cRef
       prim'holdTurn (addActive me)
       res <- prim'catch (do
-        v <- action tx
+        v <- prim'unshield prev (action tx)
         return (Right v))
         (\se -> return (Left se))
       case res of
@@ -376,7 +379,7 @@ atomically (Prim'STM action) = do
                     return True
               if committed
                 then return v
-                else loop me
+                else loop me prev
         Left se -> do
           isAsync <- prim'threadGetExcAsync
           if isAsync /= 0
@@ -386,7 +389,7 @@ atomically (Prim'STM action) = do
             else case fromException se :: Maybe Prim'Restart of
               Just _ -> do
                 prim'holdTurn (removeActive me)
-                loop me
+                loop me prev
               Nothing -> case fromException se :: Maybe Prim'Retry of
                 Just _ -> do
                   prim'holdTurn (removeActive me)
@@ -405,19 +408,19 @@ atomically (Prim'STM action) = do
                             addWaiterToAll waiter rentries
                             return True
                       if not shouldWait
-                        then loop me
-                        else parkLoop me flag rentries
+                        then loop me prev
+                        else parkLoop me prev flag rentries
                 Nothing -> do
                   prim'holdTurn (removeActive me)
                   prim'throwIO se
 
-    parkLoop me flag rentries = do
+    parkLoop me prev flag rentries = do
       rc <- prim'threadPark
       if rc == (0 - 4)
         then do
           prim'holdTurn (removeWaiterFromAll flag rentries)
           _ <- prim'threadRaisePending 1
-          loop me
+          loop me prev
         else if rc < 0
           then do
             prim'holdTurn (removeWaiterFromAll flag rentries)
@@ -427,8 +430,8 @@ atomically (Prim'STM action) = do
             if woken
               then do
                 prim'holdTurn (removeWaiterFromAll flag rentries)
-                loop me
-              else parkLoop me flag rentries
+                loop me prev
+              else parkLoop me prev flag rentries
 
 -- registerDelay -------------------------------------------------------------------------
 
