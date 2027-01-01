@@ -245,11 +245,19 @@ static int64_t t_come_back(void) {
 }
 
 #if defined(H_SAFEPOINTS) && H_SAFEPOINTS
+/* With T_YIELD_ALWAYS, every safepoint outside a held turn gives the turn to the next thread, so
+   that a function that needs to hold it fails without the timer (ADR 0250 A4). */
+#ifdef T_YIELD_ALWAYS
+#define T_IDLE_REQUEST 1
+#else
+#define T_IDLE_REQUEST 0
+#endif
+
 /* Called from a safepoint slow path (root ADR 0250 Stage 1 & 2). */
 static int64_t rt_safepoint(void) {
     if (t_safepoint_base == NULL) return 0;
     if (t_safepoint_base[SP_HOLD] != 0) return 0;
-    __atomic_store_n(&t_safepoint_base[SP_REQUEST], 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&t_safepoint_base[SP_REQUEST], T_IDLE_REQUEST, __ATOMIC_RELEASE);
     pthread_mutex_lock(&t_lock);
     int woke_thunk = t_enqueue_all(T_THUNK, 1);
     if (woke_thunk || t_first != NULL) {
@@ -387,6 +395,9 @@ static void t_init_safepoints(void) {
     if (t_safepoint_base == NULL) {
         t_safepoint_base = __mimoid_safepoint_flag() - SP_REQUEST;
         __mimoid_set_safepoint(rt_safepoint);
+#ifdef T_YIELD_ALWAYS
+        __atomic_store_n(&t_safepoint_base[SP_REQUEST], 1, __ATOMIC_RELEASE);
+#endif
     }
 }
 #endif

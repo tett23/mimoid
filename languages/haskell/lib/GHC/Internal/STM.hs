@@ -31,7 +31,7 @@ import Control.Monad.Fix (MonadFix (..))
 import Data.IntMap.Strict (IntMap)
 import qualified Data.IntMap.Strict as IM
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
-import GHC.Internal.Conc (ThreadId, forkIO, threadDelay)
+import GHC.Internal.Conc (ThreadId, forkIO, threadDelay, without)
 import GHC.Internal.Exception
   ( BlockedIndefinitelyOnSTM (..)
   , ErrorCall (..)
@@ -149,6 +149,8 @@ instance Monoid a => Monoid (STM a) where
 
 -- Helpers -------------------------------------------------------------------------------
 
+-- The list of the threads is evaluated to its end, and used only by the thread that holds the turn.
+-- Else that thread could wait for a part that another one evaluates, and give the turn away.
 addActive :: Int -> IO ()
 addActive me = do
   xs <- readIORef stmActive
@@ -158,7 +160,7 @@ addActive me = do
 removeActive :: Int -> IO ()
 removeActive me = do
   xs <- readIORef stmActive
-  let !ys = filter (/= me) xs
+  let !ys = without (== me) xs
   writeIORef stmActive ys
 
 validateEntries :: [ReadEntry] -> IO Bool
@@ -330,8 +332,8 @@ unsafeIOToSTM io = Prim'STM (\_ -> io)
 atomically :: STM a -> IO a
 atomically (Prim'STM action) = do
   !me <- prim'threadSelf
-  active <- readIORef stmActive
-  if me `elem` active
+  nested <- prim'holdTurn (readIORef stmActive >>= \active -> return $! me `elem` active)
+  if nested
     then throwIO (ErrorCall "Control.Concurrent.STM.atomically was nested")
     else loop me
   where

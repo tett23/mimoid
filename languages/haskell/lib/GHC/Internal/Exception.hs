@@ -1,3 +1,4 @@
+{-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE ExistentialQuantification #-}
 -- The exceptions, the types at run time, and the values of the failures of a program
 -- (ADR 0190). Every program has this module: the compiler calls the functions at its end.
@@ -421,7 +422,7 @@ getMaskingState = do
   return (if m == 0 then Unmasked else if m == 1 then MaskedInterruptible else MaskedUninterruptible)
 
 prim'holdTurn :: IO a -> IO a
-prim'holdTurn io = do
+prim'holdTurn !io = do
   _ <- prim'threadHoldDelta 1
   r <- prim'catch io (\se -> prim'threadHoldDelta (0 - 1) >> prim'throwIO se)
   _ <- prim'threadHoldDelta (0 - 1)
