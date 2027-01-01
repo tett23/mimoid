@@ -178,7 +178,6 @@ modify' f = do
     s <- get
     put $! f s
 {-# INLINE modify' #-}
-{-# SPECIALIZE modify' :: (s -> s) -> StateT s Identity () #-}
 
 modifyM :: (Monad m) => (s -> m s) -> StateT s m ()
 modifyM f = StateT $ \ s -> do
@@ -223,6 +222,9 @@ liftPass pass m = StateT $ \ s -> pass $ do
 {-# MIMOID_SPECIALIZE state :: (s -> (a, s)) -> StateT s Identity a = stateIdentity #-}
 {-# MIMOID_SPECIALIZE pure :: a -> StateT s Identity a = pureIdentity #-}
 {-# MIMOID_SPECIALIZE (>>=) :: StateT s Identity a -> (a -> StateT s Identity b) -> StateT s Identity b = bindIdentity #-}
+{-# MIMOID_SPECIALIZE (>>) :: StateT s Identity a -> StateT s Identity b -> StateT s Identity b = thenIdentity #-}
+{-# MIMOID_SPECIALIZE (*>) :: StateT s Identity a -> StateT s Identity b -> StateT s Identity b = thenIdentity #-}
+{-# MIMOID_SPECIALIZE modify' :: (s -> s) -> StateT s Identity () = modifyIdentity' #-}
 
 stateIdentity :: (s -> (a, s)) -> StateT s Identity a
 stateIdentity f = StateT (\s -> Identity (f s))
@@ -233,3 +235,10 @@ pureIdentity a = StateT (\s -> Identity (a, s))
 bindIdentity :: StateT s Identity a -> (a -> StateT s Identity b) -> StateT s Identity b
 bindIdentity (StateT m) k =
     StateT (\s -> case m s of Identity (a, s') -> runStateT (k a) s')
+
+thenIdentity :: StateT s Identity a -> StateT s Identity b -> StateT s Identity b
+thenIdentity (StateT m) (StateT k) =
+    StateT (\s -> case m s of Identity (_, s') -> k s')
+
+modifyIdentity' :: (s -> s) -> StateT s Identity ()
+modifyIdentity' f = StateT (\s -> let s' = f s in s' `seq` Identity ((), s'))

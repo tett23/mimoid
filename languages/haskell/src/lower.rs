@@ -110,7 +110,8 @@ pub fn dump_cst(source: &str) -> Result<String, String> {
 pub fn dump_cst_with_path(source: &str, path: Option<&Path>) -> Result<String, String> {
     #[cfg(feature = "peghs")]
     {
-        let preprocessed = crate::cpp::preprocess(source, path)?;
+        let preprocessed =
+            crate::extensions::mark_standalone_implicit(crate::cpp::preprocess(source, path)?);
         dump_cst_preprocessed(&preprocessed)
     }
     #[cfg(not(feature = "peghs"))]
@@ -130,7 +131,8 @@ pub fn dump_cst_preprocessed(text: &str) -> Result<String, String> {
 pub fn parse_module_with_path(source: &str, path: Option<&Path>) -> Result<CstNode, String> {
     #[cfg(feature = "peghs")]
     {
-        let preprocessed = crate::cpp::preprocess(source, path)?;
+        let preprocessed =
+            crate::extensions::mark_standalone_implicit(crate::cpp::preprocess(source, path)?);
         parse_preprocessed(&preprocessed)
     }
     #[cfg(not(feature = "peghs"))]
@@ -175,7 +177,8 @@ pub fn parse_module_with_parser(
     path: Option<&Path>,
     parser: &CborParserFn,
 ) -> Result<CstNode, String> {
-    let preprocessed = crate::cpp::preprocess(source, path)?;
+    let preprocessed =
+        crate::extensions::mark_standalone_implicit(crate::cpp::preprocess(source, path)?);
     parse_preprocessed_with_parser(&preprocessed, parser)
 }
 
@@ -4535,7 +4538,7 @@ impl Lw<'_> {
             let blk = l.child_rule("Block").ok_or("bad let")?;
             let body = l.child_rule("Expr").ok_or("bad let")?;
             let decls = blk.child_rules("LetDecl");
-            return self.local_group(&decls, |s| s.expr(body));
+            return self.scoped_group(&decls, |s| s.expr(body));
         }
         if let Some(i) = ae.child_rule("IfExpr") {
             return self.if_expr(i);
@@ -4604,6 +4607,15 @@ impl Lw<'_> {
     }
 
     fn simple_atom(&mut self, se: &CstNode) -> R<E> {
+        if let Some(name) = se.child_rule("ImplicitName") {
+            let occ = self.occ(name)?;
+            let d = occ
+                .dicts
+                .first()
+                .ok_or("missing implicit parameter evidence")?
+                .clone();
+            return self.dict_expr(&d);
+        }
         if se.child_rule("LazyPat").is_some() {
             return Err(format!(
                 "unexpected lazy pattern in expression: '{}'",
@@ -5392,11 +5404,36 @@ impl Lw<'_> {
     }
 
     /// `do { let d ; e }` is `let d in e`, and `do { e }` is `e`.
+    fn scoped_group(&mut self, decls: &[&CstNode], body: impl FnOnce(&mut Self) -> R<E>) -> R<E> {
+        if !decls
+            .iter()
+            .any(|decl| decl.child_rule("ImplicitBind").is_some())
+        {
+            return self.local_group(decls, body);
+        }
+        let binds = decls
+            .iter()
+            .map(|decl| {
+                let bind = decl
+                    .child_rule("ImplicitBind")
+                    .ok_or("cannot mix implicit parameter and ordinary bindings")?;
+                let rhs = bind.child_rule("Expr").ok_or("bad implicit binding")?;
+                Ok(Bind {
+                    name: crate::infer::implicit_binding_symbol(bind),
+                    value: force(self.expr(rhs)?),
+                    strict: false,
+                    pure: false,
+                })
+            })
+            .collect::<R<Vec<_>>>()?;
+        Ok(wrap(binds, body(self)?))
+    }
+
     fn let_stmts(&mut self, stmts: &[&CstNode]) -> R<E> {
         let (s, rest) = stmts.split_first().ok_or("empty do block")?;
         if let Some(blk) = s.child_rule("Block") {
             let decls = blk.child_rules("LetDecl");
-            return self.local_group(&decls, |st| st.let_stmts(rest));
+            return self.scoped_group(&decls, |st| st.let_stmts(rest));
         }
         self.expr(s.child_rule("Expr").ok_or("bad statement")?)
     }
@@ -5415,7 +5452,7 @@ impl Lw<'_> {
         }
         if let Some(blk) = s.child_rule("Block") {
             let decls = blk.child_rules("LetDecl");
-            return self.local_group(&decls, |st| st.io_stmts(rest, w));
+            return self.scoped_group(&decls, |st| st.io_stmts(rest, w));
         }
         if let Some(pb) = s.child_rule("PatBindStmt") {
             let es = pb.child_rules("Expr");
@@ -5447,7 +5484,7 @@ impl Lw<'_> {
         }
         if let Some(blk) = s.child_rule("Block") {
             let decls = blk.child_rules("LetDecl");
-            return self.local_group(&decls, |st| st.do_stmts(rest, d));
+            return self.scoped_group(&decls, |st| st.do_stmts(rest, d));
         }
         if let Some(pb) = s.child_rule("PatBindStmt") {
             let es = pb.child_rules("Expr");

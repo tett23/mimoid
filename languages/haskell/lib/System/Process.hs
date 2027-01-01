@@ -151,7 +151,7 @@ createProcess_ fun cp = do
   return (pipe ends 0, pipe ends 1, pipe ends 2, Prim'ProcessHandle n status)
   where
     failure :: IOErrorType -> String -> IO ()
-    failure kind what = throwIO (IOException kind fun what Nothing (Just path))
+    failure kind what = throwIO (IOError Nothing kind fun what Nothing (Just path))
     (path, args) = case cmdspec cp of
       ShellCommand s -> ("/bin/sh", ["-c", s])
       RawCommand file rest -> (file, rest)
@@ -234,7 +234,7 @@ call fun cp = withProcess fun cp (\_ _ _ ph -> waitForProcess ph) >>= succeed fu
 succeed :: String -> CreateProcess -> ExitCode -> IO ()
 succeed fun cp code = case code of
   ExitSuccess -> return ()
-  ExitFailure n -> throwIO (IOException OtherError (text n) "" Nothing Nothing)
+  ExitFailure n -> throwIO (IOError Nothing OtherError (text n) "" Nothing Nothing)
   where
     text n = fun ++ ": " ++ unwords (words' ++ ["(exit " ++ show n ++ ")"])
     words' = case cmdspec cp of
@@ -242,7 +242,7 @@ succeed fun cp code = case code of
       RawCommand cmd args -> cmd : map show args
 
 system :: String -> IO ExitCode
-system "" = throwIO (IOException InvalidArgument "system" "null command" Nothing Nothing)
+system "" = throwIO (IOError Nothing InvalidArgument "system" "null command" Nothing Nothing)
 system cmd = createProcess_ "system" (shell cmd) >>= waitForProcess . processOf
 
 rawSystem :: String -> [String] -> IO ExitCode
@@ -296,7 +296,7 @@ feed (Just h) input = do
 
 ignoreVanished :: IO () -> IO ()
 ignoreVanished action = action `catch` \e -> case e of
-  IOException ResourceVanished _ _ _ _ -> return ()
+  IOError _ ResourceVanished _ _ _ _ -> return ()
   _ -> throwIO e
 
 -- The end of a process -------------------------------------------------------------------

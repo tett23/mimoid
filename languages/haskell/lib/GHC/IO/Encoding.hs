@@ -25,7 +25,7 @@ mkTextEncoding :: String -> IO TextEncoding
 mkTextEncoding name = case name of
   "UTF-8" -> return utf8
   "UTF-8//ROUNDTRIP" -> return (Prim'TextEncoding 1 name)
-  _ -> throwIO (IOException DoesNotExistError "mkTextEncoding" ("unknown encoding:" ++ name) Nothing Nothing)
+  _ -> throwIO (IOError Nothing DoesNotExistError "mkTextEncoding" ("unknown encoding:" ++ name) Nothing Nothing)
 
 getFileSystemEncoding, getForeignEncoding, getLocaleEncoding :: IO TextEncoding
 getFileSystemEncoding = pure utf8
