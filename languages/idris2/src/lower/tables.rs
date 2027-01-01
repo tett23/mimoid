@@ -3111,6 +3111,12 @@ impl LowerCtx {
                     // Nothing compares the sides.
                     return Ty::apps(Ty::con("Equal"), vec![Ty::Undetermined; 2]);
                 }
+                if tail.has_token("$")
+                    && let Some(te) = tail.child_rule("TypeExpr")
+                {
+                    let rhs = self.read_node_bound(te, t, depth, bound);
+                    return Ty::app(lhs, rhs);
+                }
                 match (tail.child_rule("IOperator"), tail.child_rule("Expr")) {
                     (Some(op), Some(e)) => {
                         let op = op.collect_text().trim().to_owned();
