@@ -4626,10 +4626,25 @@ impl LowerCtx {
         {
             self.want_exception(first);
         }
+        let param_pkgs = self.callee_param_packages(fn_se, env);
         let mut args = Vec::with_capacity(arg_nodes.len());
         for (i, an) in arg_nodes.iter().enumerate() {
             let forms = (handlers && i == 2).then(|| self.forms.borrow().clone());
-            let arg = self.lower_simple_expr(an, env, scope)?;
+            let expected_pkg = param_pkgs.as_ref().and_then(|pkgs| {
+                plan.fills
+                    .iter()
+                    .position(
+                        |f| matches!(f, labels::Fill::Arg(j) | labels::Fill::Some(j) if *j == i),
+                    )
+                    .and_then(|param_idx| pkgs.get(param_idx)?.as_deref())
+            });
+            let arg = if let (Some(slots), Some((sa, module))) =
+                (expected_pkg, packages::unwrap_unannotated_pack(an))
+            {
+                self.lower_pack_with_slots(sa, module, Some(slots))?
+            } else {
+                self.lower_simple_expr(an, env, scope)?
+            };
             args.push(self.use_value(an, &plan.args[i], arg, env, scope)?);
             if let Some(forms) = forms {
                 self.forms.replace(forms);
@@ -5774,6 +5789,7 @@ impl LowerCtx {
                 let sym = self.fresh.fresh(&clean_sym(raw));
                 self.note_local(&sym, types.get(raw));
                 self.note_callback_evidence(&sym, evidence.get(raw).map(Vec::as_slice));
+                self.note_param_packages(&sym, sb);
                 let marker = needs_markers.then(|| format!("{sym}__caps"));
                 env_after.insert(
                     raw.clone(),

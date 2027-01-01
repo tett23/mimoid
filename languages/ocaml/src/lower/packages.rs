@@ -135,10 +135,42 @@ impl LowerCtx {
         }
     }
 
+    pub(super) fn extract_param_packages(&self, sb: &CstNode) -> Option<Vec<Option<Vec<Slot>>>> {
+        let fp = sb.child_rule("FunParams")?;
+        let mut out = Vec::new();
+        let mut any = false;
+        for p in fp.child_rules("FunParam") {
+            let Some(spp) = p.child_rule("SimpleParamPattern") else {
+                continue;
+            };
+            let pat = spp
+                .child_rule("Pattern")
+                .or_else(|| spp.child_rule("SimplePattern"));
+            let slots = pat
+                .and_then(module_pattern_annotation)
+                .and_then(|(_, annotation)| self.package_slots(annotation, false))
+                .map(|slots| {
+                    any = true;
+                    slots.to_vec()
+                });
+            out.push(slots);
+        }
+        any.then_some(out)
+    }
+
     pub(super) fn lower_pack(
         &mut self,
         atom: &CstNode,
         module: &CstNode,
+    ) -> Result<TypedExpr, String> {
+        self.lower_pack_with_slots(atom, module, None)
+    }
+
+    pub(super) fn lower_pack_with_slots(
+        &mut self,
+        atom: &CstNode,
+        module: &CstNode,
+        expected: Option<&[Slot]>,
     ) -> Result<TypedExpr, String> {
         let Some(path) = plain_module_path(module) else {
             if struct_of(module).is_some() {
@@ -147,10 +179,15 @@ impl LowerCtx {
             }
             return Err(unsupported_declaration(atom));
         };
-        let slots = self
-            .package_slots(atom.child_rule("ModuleType"), false)
-            .ok_or_else(|| unsupported_declaration(atom))?
-            .to_vec();
+        let slots = if atom.child_rule("ModuleType").is_some() {
+            self.package_slots(atom.child_rule("ModuleType"), false)
+                .ok_or_else(|| unsupported_declaration(atom))?
+                .to_vec()
+        } else if let Some(expected) = expected {
+            expected.to_vec()
+        } else {
+            return Err(unsupported_declaration(atom));
+        };
         let values = slots
             .iter()
             .map(|slot| {
@@ -284,6 +321,20 @@ pub(super) fn base_module_type(mut ty: &CstNode) -> Option<(&CstNode, bool)> {
         } else {
             return ty.child_rule("MtyLongident").map(|id| (id, has_with));
         }
+    }
+}
+
+pub(super) fn unwrap_unannotated_pack(node: &CstNode) -> Option<(&CstNode, &CstNode)> {
+    let mut cur = node;
+    loop {
+        if cur.kind == "SimpleAtom" {
+            if cur.child_rule("ModuleType").is_some() {
+                return None;
+            }
+            let module = cur.child_rule("ModuleExpr")?;
+            return Some((cur, module));
+        }
+        cur = only_rule(cur)?;
     }
 }
 
