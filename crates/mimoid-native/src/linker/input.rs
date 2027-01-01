@@ -531,7 +531,7 @@ pub fn parse_native_object(
                     addend,
                 });
             }
-            RelocKind::Aarch64AdrpAddPage21 => {
+            RelocKind::Aarch64AdrpAddPage21 | RelocKind::Aarch64AdrpLdrPage21 => {
                 let (k1, k2) = if format == LinkTargetFormat::MachoArm64 {
                     (
                         LinkRelocKind::MachoArm64Page21,
@@ -540,7 +540,11 @@ pub fn parse_native_object(
                 } else {
                     (
                         LinkRelocKind::Aarch64AdrPrelPgHi21,
-                        LinkRelocKind::Aarch64AddAbsLo12Nc,
+                        if r.kind == RelocKind::Aarch64AdrpLdrPage21 {
+                            LinkRelocKind::Aarch64Ldst64AbsLo12Nc
+                        } else {
+                            LinkRelocKind::Aarch64AddAbsLo12Nc
+                        },
                     )
                 };
                 sections[sec_idx].relocs.push(ParsedReloc {
@@ -574,6 +578,15 @@ pub fn parse_native_object(
                     sym_index,
                     target_section_index: None,
                     addend: addend - 4,
+                });
+            }
+            RelocKind::X86CmpRipRel32 => {
+                sections[sec_idx].relocs.push(ParsedReloc {
+                    offset: local_off,
+                    kind: LinkRelocKind::X86Pc32,
+                    sym_index,
+                    target_section_index: None,
+                    addend: addend - 5,
                 });
             }
         }
@@ -977,6 +990,7 @@ fn map_elf_reloc(
             257 => Ok(LinkRelocKind::Aarch64Abs64),
             275 => Ok(LinkRelocKind::Aarch64AdrPrelPgHi21),
             277 => Ok(LinkRelocKind::Aarch64AddAbsLo12Nc),
+            286 => Ok(LinkRelocKind::Aarch64Ldst64AbsLo12Nc),
             282 => Ok(LinkRelocKind::Aarch64Jump26),
             283 => Ok(LinkRelocKind::Aarch64Call26),
             311 => Ok(LinkRelocKind::Aarch64AdrGotPage),

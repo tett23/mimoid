@@ -1077,7 +1077,8 @@ fn shape(core: &FrontendCoreModule) -> (usize, u64, u64) {
 }
 
 /// The output contains the base library, so the expected values change with it. ADR 0180 kept those
-/// of the commit before it; the present one with `Data.Map` is of the modules of containers
+/// of the commit before it; the present one adds `MaskingState` and `BlockedIndefinitelyOnSTM` in
+/// `GHC.Internal.Exception` (root ADR 0250 and 0251) on top of the modules of containers
 /// (ADR 0199), on top of root ADR 0281, which changed the spelling of
 /// symbols, on top of ADR 0200, which adds `sconcat`
 /// to the dictionaries of `Semigroup`, on top of ADR 0186, which removes
@@ -1160,8 +1161,8 @@ main = do
     assert_eq!(
         [classes, monads].map(|main| shape(&compile(main, &[]).core)),
         [
-            (458, 12_003_383_628_221_187_002, 9_186_068_210_518_956_520),
-            (398, 5_049_082_325_557_453_165, 14_824_458_807_702_625_797),
+            (458, 12_003_383_628_221_187_002, 17_751_964_540_456_581_896),
+            (398, 5_049_082_325_557_453_165, 3_083_224_964_092_906_661),
         ]
     );
 }

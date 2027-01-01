@@ -261,6 +261,7 @@ fn compile(module: &FrontendCoreModule, opts: &CompileOptions) -> Vec<u8> {
             simd_width: None,
             count_cycles: opts.reclaims_cycles(),
             continues_after_failure: false,
+            safepoints: false,
         },
     )
     .expect("lower to SSA");
