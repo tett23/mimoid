@@ -231,6 +231,8 @@ pub struct HaskellCompileOptions {
     pub cpp_defines: Vec<(String, String)>,
     /// The packages whose `Paths_` modules the frontend makes when a source imports them (ADR 0215).
     pub packages: Vec<HaskellPackage>,
+    /// Source search directories given by `-i` (ADR 0468).
+    pub include_dirs: Vec<PathBuf>,
     /// Keep the dictionary of every instance, even in a build whose entry defines `main`
     /// (ADR 0240).
     pub keep_all_instances: bool,
@@ -2727,7 +2729,7 @@ fn load_transitive_library_imports(
     loaded: &mut Vec<Loaded>,
     ext: &mut BTreeMap<String, ExtensionSet>,
     external_modules: &BTreeSet<String>,
-    packages: &[HaskellPackage],
+    options: &HaskellCompileOptions,
     parse_fn: &mut ParseModuleFn<'_>,
 ) -> Result<(), String> {
     // The names of modules, each with the index of a module that needs it.
@@ -2806,7 +2808,7 @@ fn load_transitive_library_imports(
             });
         } else if external_modules.contains(&m) {
             continue;
-        } else if let Some(src) = paths_module(packages, &m) {
+        } else if let Some(src) = paths_module(&options.packages, &m) {
             let in_paths = |e: String| name_module_error(&m, None, &e);
             let prepared = prepare_library(&src, false).map_err(in_paths)?;
             let root = parse_fn(&prepared.text).map_err(in_paths)?;
@@ -2822,6 +2824,8 @@ fn load_transitive_library_imports(
                 inline_hints: BTreeMap::new(),
                 required: BTreeSet::new(),
             });
+        } else if load_included_module(&m, options, loaded, ext, &mut queue, parse_fn)? {
+            continue;
         } else {
             return Err(loaded[importer].name_error(&unknown_module(&m)));
         }
@@ -2871,7 +2875,13 @@ fn load_base_library_module(
             }
         })
         .collect();
-    load_transitive_library_imports(&mut loaded, &mut ext, &external_modules, &[], parse_fn)?;
+    load_transitive_library_imports(
+        &mut loaded,
+        &mut ext,
+        &external_modules,
+        &HaskellCompileOptions::default(),
+        parse_fn,
+    )?;
     add_standalone_instances(&mut loaded, &ext, parse_fn)?;
     Ok(LoadedProgram {
         loaded,
@@ -2951,13 +2961,7 @@ fn load_sources(
             }
         })
         .collect();
-    load_transitive_library_imports(
-        &mut loaded,
-        &mut ext,
-        &external_modules,
-        &options.packages,
-        parse_fn,
-    )?;
+    load_transitive_library_imports(&mut loaded, &mut ext, &external_modules, options, parse_fn)?;
     add_standalone_instances(&mut loaded, &ext, parse_fn)?;
     Ok(LoadedProgram {
         loaded,
@@ -3001,6 +3005,101 @@ fn analyze_sources(
 ) -> Result<(Program, Vec<Analyzed>), String> {
     let lp = load_sources(files, options, &mut parse_preprocessed)?;
     analyze_loaded(lp, options, false)
+}
+
+fn module_rel_path(module: &str) -> PathBuf {
+    let mut rel = PathBuf::new();
+    for part in module.split('.') {
+        rel.push(part);
+    }
+    rel.set_extension("hs");
+    rel
+}
+
+fn load_included_module(
+    module: &str,
+    options: &HaskellCompileOptions,
+    loaded: &mut Vec<Loaded>,
+    ext: &mut BTreeMap<String, ExtensionSet>,
+    queue: &mut Vec<(String, usize)>,
+    parse_fn: &mut ParseModuleFn<'_>,
+) -> Result<bool, String> {
+    let rel = module_rel_path(module);
+    let Some(path) = options
+        .include_dirs
+        .iter()
+        .map(|dir| dir.join(&rel))
+        .find(|candidate| candidate.is_file())
+    else {
+        return Ok(false);
+    };
+    let src = SourceText::read(&path)?;
+    if options.policy == HaskellSubsetPolicy::StrictHaskell2010 {
+        validate_strict_haskell2010(&src.text).map_err(|e| with_source_path(&src.path, &e))?;
+    }
+    let prepared = prepare_source_for(
+        &src,
+        &options.extensions,
+        &options.cpp_defines,
+        options.target,
+    )
+    .map_err(|e| with_source_path(&src.path, &e))?;
+    let mut root = parse_fn(&prepared.text).map_err(|e| {
+        let hint = syntax_error_hint(&prepared.extensions);
+        with_source_path(&src.path, &format!("{e}{hint}"))
+    })?;
+    crate::lower::check_reserved_names(&root).map_err(|e| with_source_path(&src.path, &e))?;
+    crate::sugar::rewrite(&mut root, &prepared.extensions)
+        .map_err(|e| with_source_path(&src.path, &e))?;
+    let root = crate::derive::add_derived_instances(
+        root,
+        prepared.extensions.is_on("StrictData"),
+        parse_fn,
+    )
+    .map_err(|e| with_source_path(&src.path, &e))?;
+    let declared = module_name(&root);
+    if declared != module {
+        let e = format!("module name mismatch: file declares '{declared}' instead of '{module}'");
+        return Err(with_source_path(&src.path, &e));
+    }
+    let stem = src
+        .path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Main")
+        .to_owned();
+    let idx = loaded.len();
+    queue.extend(imports_of(&root).into_iter().map(|imp| (imp, idx)));
+    if prepared.extensions.is_on("OverloadedStrings") {
+        queue.push(("Data.String".to_owned(), idx));
+    }
+    let module_may_read = may_read(&prepared.text);
+    if module_may_read {
+        queue.push((READ_MODULE.to_owned(), idx));
+    }
+    queue.extend(
+        crate::sugar::implied_modules(&prepared.extensions).map(|imp| (imp.to_owned(), idx)),
+    );
+    let long_string = has_long_string(&root);
+    if long_string {
+        queue.push((LITERAL_MODULE.to_owned(), idx));
+    }
+    if crate::ffi::has_foreign_decls(&root) || says_ffi_name(&root) {
+        queue.push(("GHC.Exts".to_owned(), idx));
+    }
+    ext.insert(module.to_owned(), prepared.extensions);
+    let inline_hints = collect_inline_pragmas(&src.text);
+    loaded.push(Loaded {
+        may_read: module_may_read,
+        name: module.to_owned(),
+        stem,
+        has_long_string: long_string,
+        root,
+        path: Some(src.path),
+        inline_hints,
+        required: BTreeSet::new(),
+    });
+    Ok(true)
 }
 
 /// With `only_used`, the bodies of the base library that have known types wait for the lowering,
