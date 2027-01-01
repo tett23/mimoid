@@ -244,6 +244,16 @@ main = pure ()
     assert!(resolve("Main.Z", &[maybe(&bool)]).is_err());
 }
 
+/// `core` as text without the integer kinds of root ADR 0471, which say what the operations are
+/// and change none of them.
+fn without_int_kinds(core: &str) -> String {
+    ["Wrap64", "Exact", "Unresolved"]
+        .iter()
+        .fold(core.to_owned(), |text, kind| {
+            text.replace(&format!("kind: {kind}, "), "")
+        })
+}
+
 /// The expected values were those of `3bb5e29c`, before functional dependencies. ADR 0197 changed
 /// them: a list comprehension calls `listConcatMap` instead of `concatMap`. ADR 0196 moved `print`
 /// from the Prelude to `GHC.Internal.IO`, so the test puts its former name back. Root ADR 0281
@@ -279,7 +289,8 @@ main = do
         .iter()
         .filter(|f| f.name.starts_with("Main__"))
         .collect();
-    let text = format!("{own:?}").replace("GHC__Internal__IO__print", "Prelude__print");
+    let text = without_int_kinds(&format!("{own:?}"))
+        .replace("GHC__Internal__IO__print", "Prelude__print");
     assert_eq!((own.len(), fnv1a64(&text)), (16, 3_771_487_753_111_424_531));
 }
 
