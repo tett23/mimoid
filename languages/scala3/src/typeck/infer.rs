@@ -1071,6 +1071,18 @@ impl Infer {
             ("ByteBuffer" | "java.nio.ByteBuffer", "position" | "remaining") => {
                 return Some(Sig::function(Vec::new(), con("Int")));
             }
+            ("JList" | "java.util.List" | "JSet" | "java.util.Set", "size") => {
+                return Some(Sig::function(Vec::new(), con("Int")));
+            }
+            ("JList" | "java.util.List" | "JSet" | "java.util.Set", "isEmpty") => {
+                return Some(Sig::function(Vec::new(), con("Boolean")));
+            }
+            ("JIterator" | "java.util.Iterator", "hasNext") => {
+                return Some(Sig::function(Vec::new(), con("Boolean")));
+            }
+            ("JEnumeration" | "java.util.Enumeration", "hasMoreElements") => {
+                return Some(Sig::function(Vec::new(), con("Boolean")));
+            }
             (_, "toByte" | "toShort" | "toInt" | "toLong" | "toChar" | "toDouble" | "toFloat")
                 if rank(ty).is_some() =>
             {

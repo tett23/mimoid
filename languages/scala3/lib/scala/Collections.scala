@@ -92,6 +92,7 @@ package scala {
     def map[B](f: A => B): Vector[B] = new Vector[B](items.map(f))
     def flatMap[B](f: A => List[B]): Vector[B] = new Vector[B](items.flatMap(f))
     def withFilter(p: A => Boolean): VectorFilter[A] = new VectorFilter[A](items, p)
+    def ++(that: Vector[A]): Vector[A] = new Vector[A](items.concat(that.items))
     def toList: List[A] = items
   }
 
