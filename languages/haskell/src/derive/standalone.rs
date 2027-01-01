@@ -1,6 +1,9 @@
 //! `deriving instance Context => Class Type` (ADR 0221).
 
-use super::{Derived, STANDALONE, Stock, VIA_NEWTYPE, derive, functor, place_at, shape, text};
+use super::{
+    Derived, STANDALONE, Stock, VIA_ANYCLASS, VIA_NEWTYPE, derive, functor, place_at, shape, text,
+};
+use crate::extensions::ExtensionSet;
 use crate::infer::{declared_fixities, top_decls};
 use crate::types::base_of;
 use mimoid_lang_common::peghs::CstNode;
@@ -11,8 +14,8 @@ const DECL: &str = "StandaloneDeriv";
 /// A module with the declarations of types.
 pub(crate) struct Module<'a> {
     pub(crate) root: &'a CstNode,
-    /// Whether it has `StrictData`.
-    pub(crate) strict_data: bool,
+    /// Enabled extensions of the module.
+    pub(crate) extensions: &'a ExtensionSet,
 }
 
 /// The modules of a program by name.
@@ -89,12 +92,14 @@ fn instance(
         synonyms: &synonyms,
         fixities: &fixities,
         module: &owner,
-        strict_data: modules[owner.as_str()].strict_data,
+        strict_data: modules[owner.as_str()].extensions.is_on("StrictData"),
+        derive_any_class: modules[here].extensions.is_on("DeriveAnyClass"),
         args: atoms.last().copied().map(type_args),
     };
     body.children.push(super::rule_node(STANDALONE, sd.span));
     match derive(base_of(&class), strategy.as_deref(), &stock)? {
         Derived::Newtype => body.children.push(super::rule_node(VIA_NEWTYPE, sd.span)),
+        Derived::AnyClass => body.children.push(super::rule_node(VIA_ANYCLASS, sd.span)),
         // Every type has the instance (ADR 0190).
         Derived::Nothing => {
             return Err(format!("every type has the instance of '{class}' already"));

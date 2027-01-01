@@ -15,7 +15,9 @@ pub(crate) mod specialize;
 
 use self::families::{EQUAL, FamilyInfo, Rule, equality, map_equalities, split_equalities};
 use crate::definitions::{check_body, check_module, check_pattern_vars, check_scope};
-use crate::derive::{DERIVED_CONTEXT, STANDALONE, VIA_NEWTYPE, derived_classes, uses_newtype};
+use crate::derive::{
+    DERIVED_CONTEXT, STANDALONE, VIA_ANYCLASS, VIA_NEWTYPE, derived_classes, uses_newtype,
+};
 use crate::extensions::ExtensionSet;
 use crate::fixed::FixedInt;
 use crate::normalize::INFIX_CON;
@@ -6754,15 +6756,15 @@ impl<'p> Infer<'p> {
         if self.module != "Prelude" && self.module != "GHC.Prim" {
             // For derived instances (crate::derive).
             self.import_one("Prelude", true, Some("MimoidDerive"), None)?;
-            for (class, module) in [
-                ("Ix", "GHC.Ix"),
-                ("Read", READ_INTERNAL),
-                ("Generic", GENERICS),
-                ("Generic1", GENERICS),
-                ("Data", "Data.Data"),
+            for (class, module, scope) in [
+                ("Ix", "GHC.Ix", "MimoidDerive"),
+                ("Read", READ_INTERNAL, "MimoidDerive"),
+                ("Generic", GENERICS, "MimoidDerive.Generics"),
+                ("Generic1", GENERICS, "MimoidDerive.Generics"),
+                ("Data", "Data.Data", "MimoidDerive"),
             ] {
                 if derives(decls, class) && self.prog.ifaces.contains_key(module) {
-                    self.import_one(module, true, Some("MimoidDerive"), None)?;
+                    self.import_one(module, true, Some(scope), None)?;
                 }
             }
             let implied: Vec<&str> = crate::sugar::implied_modules(&self.extensions).collect();
@@ -6877,7 +6879,7 @@ impl<'p> Infer<'p> {
             iface.hide_library_only();
         }
         let q = alias.unwrap_or(module).to_owned();
-        if !matches!(alias, Some("MimoidDerive" | crate::sugar::SCOPE)) {
+        if !alias.is_some_and(|a| a == "MimoidDerive" || a.starts_with(crate::derive::P)) {
             self.imported_quals.insert(q.clone());
         }
         // Which names are imported: listed ones (with their constructors and fields) or
@@ -7816,10 +7818,13 @@ impl<'p> Infer<'p> {
     /// `crate::derive` makes the instances of the Prelude classes by their unqualified names.
     /// Here the names must be in scope and mean those classes.
     fn check_deriving(&self, decls: &[&CstNode]) -> R<()> {
-        for ib in standalone_instances(decls).filter(|ib| ib.child_rule(VIA_NEWTYPE).is_none()) {
+        let anyclass = self.extensions.is_on("DeriveAnyClass");
+        for ib in standalone_instances(decls).filter(|ib| {
+            ib.child_rule(VIA_NEWTYPE).is_none() && ib.child_rule(VIA_ANYCLASS).is_none()
+        }) {
             let class = ib.child_rule("QConId").ok_or("bad instance")?;
             let shown: Vec<String> = ib.child_rules("TypeAtom").into_iter().map(text).collect();
-            self.check_derived_class(class, &shown.join(" "))
+            self.check_derived_class(class, &shown.join(" "), false)
                 .map_err(|e| at_place(place(ib), &e))?;
         }
         for td in decls {
@@ -7832,26 +7837,28 @@ impl<'p> Infer<'p> {
             let is_newtype = dd.kind == "NewtypeDecl";
             let classes = dd.child_rules("Deriving").into_iter().flat_map(|dv| {
                 let strategy = dv.child_rule("DerivingStrategy").map(text);
-                derived_classes(dv)
-                    .into_iter()
-                    .map(|(c, _)| c)
-                    .filter(move |c| {
-                        !(is_newtype && uses_newtype(base_of(&text(c)), strategy.as_deref()))
-                    })
+                derived_classes(dv).into_iter().filter_map(move |(c, _)| {
+                    let keep = !(is_newtype
+                        && uses_newtype(base_of(&text(c)), strategy.as_deref(), anyclass));
+                    let allow_anyclass = strategy.as_deref() != Some("stock")
+                        && (strategy.as_deref() == Some("anyclass") || anyclass);
+                    keep.then_some((c, allow_anyclass))
+                })
             });
-            for c in classes {
+            for (c, allow_anyclass) in classes {
                 let name = dd.child_rule("ConId").map(text).unwrap_or_default();
-                self.check_derived_class(c, &name)?;
+                self.check_derived_class(c, &name, allow_anyclass)?;
             }
         }
         Ok(())
     }
 
     /// The derived instance of `of` for the class that `c` names is one that `crate::derive` makes.
-    fn check_derived_class(&self, c: &CstNode, of: &str) -> R<()> {
+    fn check_derived_class(&self, c: &CstNode, of: &str, allow_anyclass: bool) -> R<()> {
         let raw = text(c);
         let class = self.lookup_class(&raw)?;
-        if class == format!("Prelude.{}", base_of(&raw))
+        if allow_anyclass
+            || class == format!("Prelude.{}", base_of(&raw))
             || class == "GHC.Ix.Ix"
             || class == format!("{GENERICS}.Generic")
             || class == format!("{GENERICS}.Generic1")
@@ -8274,6 +8281,65 @@ impl<'p> Infer<'p> {
         Ok(id)
     }
 
+    /// Superclass and `DefaultSignatures` constraints needed by an `anyclass`-derived instance.
+    fn anyclass_context_preds(&mut self, id: usize, vars: &[Ty]) -> R<(Vec<Pred>, Vec<Pred>)> {
+        let inst = self.instance(id);
+        let ci = self.class_info(&inst.class)?.clone();
+        let heads: Vec<Ty> = inst
+            .heads
+            .iter()
+            .map(|h| h.map_gen(&|i| vars[i as usize].clone()))
+            .collect();
+        let mut fields: Vec<Pred> = ci
+            .supers
+            .iter()
+            .map(|p| p.map(|t| t.map_gen(&|i| heads[i as usize].clone())))
+            .collect();
+        let mut assumed: Vec<Pred> = Vec::new();
+        for d in &ci.defaults {
+            let Some(signature) = &d.signature else {
+                continue;
+            };
+            let (_, ms) = &ci.methods[ci.method_index(&d.method).ok_or("internal: no method")?];
+            let mut method_vars = heads.clone();
+            method_vars.extend((ci.params..ms.ngen).map(|_| self.fresh_rigid()));
+            let (_, method_preds) = Self::instantiate_at(ms, &method_vars);
+            let mut method_assumed = Vec::new();
+            let mut todo = method_preds;
+            while let Some(p) = todo.pop() {
+                if method_assumed.contains(&p) {
+                    continue;
+                }
+                for s in &self.class_info(&p.class)?.supers {
+                    let s = s.map(|t| t.map_gen(&|i| p.args[i as usize].clone()));
+                    todo.push(s);
+                }
+                method_assumed.push(p);
+            }
+            let mut names = BTreeMap::new();
+            match_head(&signature.ty, &ms.ty, &mut names);
+            let sig_vars: Vec<Ty> = (0..signature.ngen)
+                .map(|i| match names.get(&i) {
+                    _ if i < ci.params => heads[i as usize].clone(),
+                    Some(t) => t.map_gen(&|g| method_vars[g as usize].clone()),
+                    None => self.fresh_rigid(),
+                })
+                .collect();
+            let (_, sig_preds) = Self::instantiate_at(signature, &sig_vars);
+            for sp in sig_preds {
+                if !method_assumed.contains(&sp) {
+                    fields.push(sp);
+                }
+            }
+            for ma in method_assumed {
+                if !assumed.contains(&ma) {
+                    assumed.push(ma);
+                }
+            }
+        }
+        Ok((fields, assumed))
+    }
+
     /// Simplifies the contexts of the derived instances, which have a constraint for each field,
     /// to constraints on type variables. Instances that need each other start without a
     /// context, and grow until nothing changes (ADR 0221).
@@ -8286,24 +8352,30 @@ impl<'p> Infer<'p> {
                 let vars: Vec<Ty> = (0..self.instance(*id).ngen)
                     .map(|_| self.fresh_rigid())
                     .collect();
-                let fields: Vec<Pred> = context
-                    .iter()
-                    .map(|p| p.map(|t| t.map_gen(&|i| vars[i as usize].clone())))
-                    .collect();
+                let (fields, assumed) = if ib.child_rule(VIA_ANYCLASS).is_some() {
+                    self.anyclass_context_preds(*id, &vars)?
+                } else {
+                    let fields = context
+                        .iter()
+                        .map(|p| p.map(|t| t.map_gen(&|i| vars[i as usize].clone())))
+                        .collect();
+                    (fields, Vec::new())
+                };
                 let mut order = Vec::new();
                 vars.iter().for_each(|v| v.vars(&mut order));
-                derived.push((*id, c, fields, order));
+                derived.push((*id, c, fields, assumed, order));
             }
         }
         for _ in 0..100 {
             let mut changed = false;
-            for (id, node, fields, order) in &derived {
+            for (id, node, fields, assumed, order) in &derived {
                 let mut context = Vec::new();
                 for p in fields {
                     self.simplify(p, 0, &mut context).map_err(|e| {
                         at_place(place(node), &format!("{e} in a derived instance"))
                     })?;
                 }
+                context.retain(|p| !assumed.contains(p));
                 let context = self.without_superclasses(context)?;
                 let mut context: Vec<Pred> = context
                     .iter()
@@ -8352,6 +8424,13 @@ impl<'p> Infer<'p> {
                 Ty::App(f, a) => is_simple(f) && is_simple(a),
                 _ => false,
             }
+        }
+        let p = &self.zonk_pred(p);
+        if p.class == EQUAL {
+            if p.args.len() == 2 && p.args[0] == p.args[1] {
+                return Ok(());
+            }
+            return Err(format!("could not deduce '{}'", display_pred(p)));
         }
         if p.args.iter().all(is_simple) {
             if !out.contains(p) {
