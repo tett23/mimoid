@@ -5140,7 +5140,7 @@ pub(crate) fn is_bare_wildcard(e: &CstNode) -> bool {
 /// left-to-right source order. Bare `_` arguments bubble up to the enclosing expression
 /// (`foo(_, 2)` -> `fn(x) foo(x, 2)`, `zipwith(_, _)` -> `fn(x, y) zipwith(x, y)`), while
 /// compound arguments (`_.show.println`, `_ + 1`, `inc(_)`) form their own lambdas.
-pub(crate) fn collect_wildcards<'n>(node: &'n CstNode) -> Vec<&'n CstNode> {
+pub(crate) fn collect_wildcards(node: &CstNode) -> Vec<&CstNode> {
     fn walk<'n>(node: &'n CstNode, out: &mut Vec<&'n CstNode>) {
         if node.is_token {
             return;
