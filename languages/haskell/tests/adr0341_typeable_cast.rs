@@ -37,7 +37,7 @@ main = do
 "#;
 
 #[test]
-fn adr0341_casts_compare_constructors_without_evaluating_payloads() {
+fn adr0341_i7_casts_compare_constructors_without_evaluating_payloads() {
     let modules = compile_program(&[SourceText::utf8("Main.hs", SOURCE)]).expect("compile");
     assert_e2e_wasm_and_native(&modules, "42\nTrue\nTrue\n43\nTrue\nTrue\nTrue\nFalse\n");
 }

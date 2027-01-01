@@ -39,7 +39,7 @@ main = allocaBytes 8 $ \p -> do
 "#;
 
 #[test]
-fn adr0353_storable_element_offsets_use_the_instance() {
+fn adr0353_i1_storable_element_offsets_use_the_instance() {
     let modules = compile_program(&[SourceText::utf8("Main.hs", SOURCE)]).expect("compile");
     assert_e2e_wasm_and_native(&modules, "(42,43,[0,42,0,0,43,0,0,0])\n");
 }

@@ -3,7 +3,7 @@ use mimoid_lang_common::cli::SourceText;
 use mimoid_lang_common::harness::assert_e2e_wasm_and_native;
 
 #[test]
-fn adr0342_ground_implicit_parameters_are_lazy_and_lexical() {
+fn adr0342_i1_ground_implicit_parameters_are_lazy_and_lexical() {
     let source = r#"{-# LANGUAGE ImplicitParams #-}
 f :: (?colors :: Bool) => Int -> Bool
 f _ = ?colors
@@ -21,14 +21,14 @@ main = do
 }
 
 #[test]
-fn adr0342_normal_question_mark_operator_is_unchanged() {
+fn adr0342_i2_normal_question_mark_operator_is_unchanged() {
     let source = "module Main where\n(?) :: Int -> Int -> Int\nx ? y = x + y\nmain = let value = 2 in print (40 ?value)\n";
     let modules = compile_program(&[SourceText::utf8("Main.hs", source)]).unwrap();
     assert_e2e_wasm_and_native(&modules, "42\n");
 }
 
 #[test]
-fn adr0342_rejects_mismatched_shadowing() {
+fn adr0342_i3_rejects_mismatched_shadowing() {
     let source = r#"{-# LANGUAGE ImplicitParams #-}
 f :: (?x :: Bool) => Int -> Bool
 f _ = ?x
