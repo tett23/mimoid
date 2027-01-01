@@ -1621,8 +1621,10 @@ impl LowerCtx {
                         // The lowering reports the `do` that has no decision.
                         Err(_) if is_do => {}
                         Err(e)
-                            if matches!(name.as_str(), "map" | "pure" | "<*>" | ">>=" | "<$>")
-                                && !super::is_stdlib_module(&self.module_path)
+                            if matches!(
+                                name.as_str(),
+                                "map" | "pure" | "<*>" | ">>=" | "<$>" | "$>" | "<$"
+                            ) && !super::is_stdlib_module(&self.module_path)
                                 && last_name(&tc.s.apply(&c.args[0]))
                                     .is_some_and(|m| !matches!(m, "IO" | "Elab" | "Grammar")) =>
                         {
@@ -1640,6 +1642,8 @@ impl LowerCtx {
                                         | "<*>"
                                         | ">>="
                                         | "<$>"
+                                        | "$>"
+                                        | "<$"
                                 ) || COMPARISONS.contains(&name.as_str())
                                     || ARITHMETIC.contains(&name.as_str())) => {}
                         Err(e) => {
@@ -1937,7 +1941,11 @@ impl LowerCtx {
         };
         // An action runs where it is written, so only a method that takes it at once may have
         // the `Monad` of `IO`: a function would run its argument before the call, and once.
-        let method_name = if name == "<$>" { "map" } else { name };
+        let method_name = if matches!(name, "<$>" | "$>" | "<$") {
+            "map"
+        } else {
+            name
+        };
         let direct = interfaces
             .get(&c.iface)
             .is_some_and(|i| i.methods.iter().any(|(m, _)| m == method_name));
@@ -4490,6 +4498,39 @@ impl LowerCtx {
                 }
             }
             let mut hty = self.tc_name(tc, nm, &raw, env, named)?;
+            if let Some(Pending::Method {
+                key: pending_key,
+                iface,
+                args: margs,
+                ..
+            }) = tc.pending.last()
+                && *pending_key == key(nm)
+                && let Some(info) = tc.t.ifaces.get(iface).cloned()
+            {
+                let margs = margs.clone();
+                let t = tc.t.clone();
+                for given in args
+                    .iter()
+                    .filter_map(|a| a.child_rule("BraceArgs"))
+                    .filter(|b| !b.collect_text().trim_start().starts_with("@{"))
+                    .flat_map(|b| b.find_all("NamedArg"))
+                {
+                    let (Some(n), Some(te)) = (
+                        given.child_rule("SimpleNamedArg"),
+                        given.child_rule("TypeExpr"),
+                    ) else {
+                        continue;
+                    };
+                    let pname = n.collect_text();
+                    let pname = pname.trim();
+                    if let Some(i) = info.iface.params.iter().position(|p| p == pname)
+                        && let Some(marg) = margs.get(i)
+                    {
+                        let ty = self.read_ty(te, &t);
+                        tc.unify_at(te, marg, &ty)?;
+                    }
+                }
+            }
             // The arguments can decide the type functions that the declared type applies.
             if !env.contains_key(&raw)
                 && let Ok(Resolved::Fn { sym, .. }) = self.resolve(nm, &raw, &BTreeMap::new())
@@ -5461,6 +5502,51 @@ impl LowerCtx {
                 supply(tc, 1, &Ty::app(f.clone(), a), r)?;
                 Ok(Ty::app(f, b))
             }
+            "$>" | "<$" => {
+                if let Some(ms) = tc.t.methods.get("map").cloned()
+                    && let Some((iface, index)) = ms
+                        .iter()
+                        .find(|(i, _)| i == "Functor")
+                        .or_else(|| ms.first())
+                        .cloned()
+                    && let Some(info) = tc.t.ifaces.get(&iface).cloned()
+                {
+                    let (ty, args) = method_type(tc, &info, index);
+                    tc.pending.push(Pending::Method {
+                        key: key(op_node),
+                        pos: pos(op_node),
+                        name: op.to_owned(),
+                        iface,
+                        index,
+                        args,
+                        named: None,
+                        extra_givens: tc.extra_givens(),
+                    });
+                    let (d1, c1) = tc.split_arrow(&ty);
+                    let (d2, res) = tc.split_arrow(&c1);
+                    let (_from, to) = tc.split_arrow(&d1);
+                    if op == "$>" {
+                        supply(tc, 0, &d2, l)?;
+                        supply(tc, 1, &to, r)?;
+                    } else {
+                        supply(tc, 0, &to, l)?;
+                        supply(tc, 1, &d2, r)?;
+                    }
+                    return Ok(res);
+                }
+                let a = tc.fresh();
+                let b = tc.fresh();
+                let f = tc.fresh();
+                if op == "$>" {
+                    supply(tc, 0, &Ty::app(f.clone(), a), l)?;
+                    supply(tc, 1, &b, r)?;
+                    Ok(Ty::app(f, b))
+                } else {
+                    supply(tc, 0, &a, l)?;
+                    supply(tc, 1, &Ty::app(f.clone(), b), r)?;
+                    Ok(Ty::app(f, a))
+                }
+            }
             "<>>" => {
                 let a = tc.fresh();
                 let list = Ty::app(Ty::con("List"), a.clone());
@@ -5660,6 +5746,7 @@ fn builtin_ty(tc: &mut Tc, b: &str) -> Ty {
         "substr" => Ty::arrows(vec![Ty::con("Nat"), Ty::con("Nat"), string()], string()),
         "unpack" | "fastUnpack" => Ty::arrow(string(), Ty::app(Ty::con("List"), Ty::con("Char"))),
         "pack" | "fastPack" => Ty::arrow(Ty::app(Ty::con("List"), Ty::con("Char")), string()),
+        "fastConcat" => Ty::arrow(Ty::app(Ty::con("List"), string()), string()),
         "singleton" => Ty::arrow(Ty::con("Char"), string()),
         "chr" => Ty::arrow(int(), Ty::con("Char")),
         // The lowering tells the functions for the types apart by the operand.

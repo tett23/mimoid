@@ -97,13 +97,13 @@ const LAZY_CYCLE_MESSAGE: &str = "idris2: a lazy value needs its own value\n";
 
 /// The operators with a lowering of their own when no definition is in scope.
 const BUILTIN_OPS: &[&str] = &[
-    "$", "<|>", "<$>", "::", "<>>", "&&", "||", "++", "+", "-", "*", "/", "div", "mod", ".&.",
-    ".|.", "xor", "shiftL", "shiftR", "==", "/=", "<", "<=", ">", ">=",
+    "$", "<|>", "<$>", "$>", "<$", "::", "<>>", "&&", "||", "++", "+", "-", "*", "/", "div", "mod",
+    ".&.", ".|.", "xor", "shiftL", "shiftR", "==", "/=", "<", "<=", ">", ">=",
 ];
 
 /// The operators whose meaning depends on the type of the operands.
 const TYPED_OPS: &[&str] = &[
-    "++", "+", "-", "*", "/", "div", "mod", "==", "/=", "<", "<=", ">", ">=",
+    "$>", "<$", "++", "+", "-", "*", "/", "div", "mod", "==", "/=", "<", "<=", ">", ">=",
 ];
 
 /// Names of the standard library that resolve but have no implementation.
@@ -3250,6 +3250,11 @@ impl LowerCtx {
             Resolved::Builtin(raw) if raw == "length" && args.len() == 1 => {
                 let arg = args.into_iter().next().expect("the length is one");
                 self.lower_length(nm, arg)
+            }
+            Resolved::Builtin(raw) if raw == "fastConcat" && args.len() == 1 => {
+                let arg = args.into_iter().next().expect("the length is one");
+                let cfn = self.ensure_rt_concat_str();
+                Ok(TypedExpr::text(app(cfn, vec![arg.expr])))
             }
             Resolved::Builtin(raw) if raw == "concat" && args.len() == 1 => {
                 let arg = args.into_iter().next().expect("the length is one");
@@ -6431,9 +6436,9 @@ fn unread_bracket(be: &CstNode) -> Option<&CstNode> {
 fn plain_arity(raw: &str) -> Option<usize> {
     Some(match raw {
         "putStrLn" | "putStr" | "sqrt" | "not" | "isSpace" | "isDigit" | "id" | "void" | "pure"
-        | "concat" | "showArg" | "believe_me" | "weakenNeutral" | "uninhabited" | "absurd"
-        | "absurdity" | "irrelevantEq" | "primIO" | "unsafePerformIO" | "fromPrim" | "fromList"
-        | "fst" | "snd" => 1,
+        | "concat" | "fastConcat" | "showArg" | "believe_me" | "weakenNeutral" | "uninhabited"
+        | "absurd" | "absurdity" | "irrelevantEq" | "primIO" | "unsafePerformIO" | "fromPrim"
+        | "fromList" | "fst" | "snd" => 1,
         "abs" | "negate" | "interpolate" | "delay" | "force" | "finToNat" | "finToInteger"
         | "integerToNat" => 1,
         "the" | "const" | "cong" | "minus" | "showParens" | "intersperse" | "elemIndex" | "map" => {

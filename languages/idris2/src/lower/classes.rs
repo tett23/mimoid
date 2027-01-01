@@ -901,6 +901,27 @@ impl LowerCtx {
             Decision::Method { iface, index, dict } => {
                 let (v, mty) = self.method_value(&iface, index, &dict)?;
                 let raw = clean_idr_name(nm);
+                if iface.rsplit('.').next() == Some("Functor")
+                    && matches!(raw.as_str(), "$>" | "<$")
+                    && args.len() == 2
+                {
+                    let mut it = args.into_iter();
+                    let (first, second) = (it.next().unwrap(), it.next().unwrap());
+                    let (fa, val) = if raw == "$>" {
+                        (first.expr, second.expr)
+                    } else {
+                        (second.expr, first.expr)
+                    };
+                    let val_name = self.fresh.fresh("_v");
+                    let x = self.fresh.fresh("_x");
+                    let scope = BTreeSet::from([val_name.clone()]);
+                    let const_val = self.lift_closure(vec![x], var(&val_name), &scope);
+                    let res = result_ty(&mty).clone();
+                    return Some(Ok(typed(
+                        let_in(&val_name, val, call_closure(v, vec![const_val, fa])),
+                        &res,
+                    )));
+                }
                 if iface.rsplit('.').next() == Some("Show")
                     && matches!(raw.as_str(), "print" | "printLn")
                 {
