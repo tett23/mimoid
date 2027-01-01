@@ -3113,9 +3113,10 @@ impl LowerCtx {
                 }
                 match (tail.child_rule("IOperator"), tail.child_rule("Expr")) {
                     (Some(op), Some(e)) => {
-                        let op = op.collect_text().trim().trim_matches('`').trim().to_owned();
+                        let op = op.collect_text().trim().to_owned();
                         let rhs = self.read_node_bound(e, t, depth, bound);
-                        let head = if !bound.contains(&op)
+                        let head = if !op.starts_with('`')
+                            && !bound.contains(&op)
                             && let Some((canonical, _)) = self.lookup_type_def(&op, t)
                         {
                             Ty::Con(canonical)
