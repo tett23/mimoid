@@ -53,6 +53,11 @@ pub const EMBEDDED: &[(&str, &str)] = &[
         "scala/JdkCompat.scala",
         include_str!("../lib/scala/JdkCompat.scala"),
     ),
+    ("scala/Maps.scala", include_str!("../lib/scala/Maps.scala")),
+    (
+        "scala/CollectionCompat.scala",
+        include_str!("../lib/scala/CollectionCompat.scala"),
+    ),
 ];
 
 pub(crate) const STDLIB_INPUT_BASE: usize = 10_000;
@@ -137,7 +142,16 @@ fn add_stdlib_aliases(iface: &mut ModuleInterface) {
             }
         } else if m.path == ModulePath::from_dotted("scala.collection.immutable") {
             for n in &m.names {
-                if n.name == "List" {
+                if matches!(n.name.as_str(), "List" | "Map" | "Set") {
+                    extras
+                        .entry(ModulePath::from_dotted("scala"))
+                        .or_default()
+                        .push(n.clone());
+                }
+            }
+        } else if m.path == ModulePath::from_dotted("scala.collection") {
+            for n in &m.names {
+                if matches!(n.name.as_str(), "Iterator" | "Iterable") {
                     extras
                         .entry(ModulePath::from_dotted("scala"))
                         .or_default()

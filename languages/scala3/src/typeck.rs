@@ -261,13 +261,16 @@ pub fn fn_ty(params: Vec<Ty>, ret: Ty) -> Ty {
 
 pub fn normalize_con_name(raw: &str) -> String {
     let trimmed = raw.trim();
-    if trimmed == "scala.util.NotGiven" || trimmed == "NotGiven" {
-        return "NotGiven".to_owned();
+    match trimmed {
+        "scala.util.NotGiven" | "NotGiven" => "NotGiven".to_owned(),
+        "scala.Predef.=:=" | "=:=" => "=:=".to_owned(),
+        "java.util.Set" | "scala.runtime.JSet" => "JSet".to_owned(),
+        "java.util.List" | "scala.runtime.JList" => "JList".to_owned(),
+        "java.util.Iterator" | "scala.runtime.JIterator" => "JIterator".to_owned(),
+        "java.lang.Iterable" | "scala.runtime.JIterable" => "JIterable".to_owned(),
+        "java.util.Enumeration" | "scala.runtime.JEnumeration" => "JEnumeration".to_owned(),
+        _ => trimmed.to_owned(),
     }
-    if trimmed == "scala.Predef.=:=" || trimmed == "=:=" {
-        return "=:=".to_owned();
-    }
-    trimmed.to_owned()
 }
 
 /// Extract type parameter names and context-bound constraints `[A: Ord]` from

@@ -305,6 +305,7 @@ StringLiteral <- DedentedString
 # 補間した文字列。${ と } の対応は、BlockExpr の再帰で読む
 InterpolatedString <- AlphaId DedentedIpString
                    / AlphaId '"""' (IpEscape / '"' &'"""' / !'"""' !'$' .)* '"""'
+                   / &"raw" !("raw" IdChar) AlphaId '"' (IpEscape / !["$\n\r] .)* '"'
                    / AlphaId '"' (IpEscape / '\\' !Newline . / !["\\$\n\r] .)* '"'
 
 IpEscape <- '$$'
