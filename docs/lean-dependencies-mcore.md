@@ -5,7 +5,7 @@
 - 範囲: `formal/mcore/` ([ADR 0471](adr/0471-check-lean-proofs-about-mcore-at-compile-time.md) の段階 1)
 - 更新した日付: 2027-01-01
 
-`formal/mcore/check.sh` が、この文書の範囲の全てのファイルを検査する。
+`formal/mcore/check.sh` に `Prog.lean` の場所を渡すと、この文書の範囲の全てのファイルを検査する。
 `sorry` と独自の公理は無い。
 定理と、依存の情報を持つ型クラスのインスタンスは、合わせて 167 個ある。
 
@@ -261,13 +261,14 @@ flowchart TB
 
 ## Mimoid.Spec
 
-目的は、命題の三つの形を定めることである。
+目的は、命題の三つの形と、命題が対象とするプログラムの範囲を定めることである。
 
 | 定義 | 意味 |
 | --- | --- |
 | `Computes P f pre post` | 前提 `pre` を満たす全ての引数で、`f` は停止し、`post` を満たす値を返す |
 | `PartiallyComputes P f pre post` | `f` が値を返すなら、その値は `post` を満たす。停止は述べない |
 | `ComputesSeq P calls pre post` | 呼び出しの列が停止し、その結果の列が `post` を満たす |
+| `P.Has Q` | `Q` の全ての関数が、同じ番号で `P` にもある。`mimoid-proof` は、`P.Has Prog.program` を満たす全ての `P` についての命題を検査する |
 
 `calls` の一つは、関数と、引数の場所の組である。
 場所 `0, 1, …` は、初めに渡した値と、その後に続く前の呼び出しの結果を、順に指す。
@@ -290,6 +291,7 @@ flowchart TB
 tactic `mcore` は、式が次の規則を決める間、これを繰り返す。
 関数の呼び出しと、分からない条件で止まる。
 `mcore_call` は、呼び出す関数の中へ進んでから `mcore` を行う。
+プログラムが変数 `P` のときは、仮定 `P.Has Q` を使い、`Q` の関数の中へ進む（`CallStops.enterOf`）。
 
 `IsMap` と `IsFoldr` は、関数の一段分の性質である。
 関数の番号にも、コードの形にも触れないので、`map` の形が変わっても、`mcore_call` が一段を示せれば、使う側の証明は変わらない。
@@ -330,18 +332,18 @@ flowchart TB
 ## examples/TotalsProof
 
 目的は、ADR 0471 の試作の定理を、新しい名前で書き直した例である。
-命題は `examples/TotalsSpec.lean` に、プログラムは `examples/Prog.lean` にある。
-`Prog.lean` は試作の出力を写したもので、`mimoid-proof` が書き出すまでの仮のものである。
+命題は `examples/TotalsSpec.lean` に、プログラムは `examples/Totals.hs` にある。
+`scripts/ci/check-mcore-proofs.sh` が、`mimoid-hs` と `mimoid-proof` でこのプログラムを `Prog.lean` に書き出し、`check.sh` に渡す。
 
 | 名前 | 内容 | 使われる先 | 行 |
 | --- | --- | --- | --- |
-| `solve_stops` | `solve` は停止し、モデルの `totals` を計算する | `solve_ok`, `reuse_ok` | 7 |
-| `solve_ok` | `Spec.Solve` の証明 | (結論) | 15 |
-| `map_ok` | プログラムの `map` は `IsMap` を満たす | `movedBy_stops` | 19 |
-| `movedBy_stops` | `movedBy` は停止し、各要素に距離を足す | `movedBy_ok`, `reuse_ok` | 23 |
-| `movedBy_ok` | `Spec.MovedBy` の証明 | (結論) | 32 |
-| `totals_moved` | モデルの性質。合計をずらすことは、始めの値をずらすことと同じである | `reuse_ok` | 36 |
-| `reuse_ok` | `Spec.Reuse` の証明 | (結論) | 45 |
+| `solve_stops` | `solve` は停止し、モデルの `totals` を計算する | `solve_ok`, `reuse_ok` | 11 |
+| `solve_ok` | `TotalsSpec.Solve` の証明 | (結論) | 19 |
+| `map_ok` | プログラムの `map` は `IsMap` を満たす | `movedBy_stops` | 23 |
+| `movedBy_stops` | `movedBy` は停止し、各要素に距離を足す | `movedBy_ok`, `reuse_ok` | 27 |
+| `movedBy_ok` | `TotalsSpec.MovedBy` の証明 | (結論) | 36 |
+| `totals_moved` | モデルの性質。合計をずらすことは、始めの値をずらすことと同じである | `reuse_ok` | 42 |
+| `reuse_ok` | `TotalsSpec.Reuse` の証明 | (結論) | 50 |
 
 ```mermaid
 flowchart TB

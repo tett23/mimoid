@@ -17,10 +17,20 @@ fn compile(src: &str) -> HaskellCompileOutput {
     try_compile(src).unwrap_or_else(|e| panic!("{e}\n{src}"))
 }
 
+/// `core` as text without the integer kinds of root ADR 0471, which say what the operations are
+/// and change none of them.
+fn without_int_kinds(core: &str) -> String {
+    ["Wrap64", "Exact", "Unresolved"]
+        .iter()
+        .fold(core.to_owned(), |text, kind| {
+            text.replace(&format!("kind: {kind}, "), "")
+        })
+}
+
 /// `core` as text without the names of dictionaries and instances and without constructor
 /// tags, and the numbers of fields of the constructors (as in ADR 0180).
 fn shape(core: &FrontendCoreModule) -> (usize, u64, u64) {
-    let funcs = format!("{:?}", core.funcs);
+    let funcs = without_int_kinds(&format!("{:?}", core.funcs));
     let mut out = String::with_capacity(funcs.len());
     for (i, part) in funcs.split('"').enumerate() {
         if i % 2 == 0 {

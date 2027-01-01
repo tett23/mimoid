@@ -28,7 +28,7 @@ def agrees (s d : Int) (xs : List Int) : Bool :=
   let b (n : Int) : BitVec 64 := .ofInt 64 n
   let kept := call Prog.Main__solve s (ofList xs)
   let moved := call Prog.Main__movedBy d kept
-  let model := Spec.totals (b s) (xs.map b)
+  let model := TotalsSpec.totals (b s) (xs.map b)
   toList Prog.program 100 kept == some (model.map (·.toInt)) &&
   toList Prog.program 100 moved == some ((model.map (· + b d)).map (·.toInt))
 

@@ -8,10 +8,15 @@ edition = "2024"
 [features]
 default = ["peghs"]
 peghs = ["mimoid-lang-common/peghs"]
+# The tests that run Lean v4.36.0, which scripts/ci/check-mcore-proofs.sh turns on.
+lean-tests = ["peghs"]
 
 [dependencies]
 mimoid = { path = "../.." }
 mimoid-lang-common = { path = "../common", default-features = false }
+
+[dev-dependencies]
+mimoid-proof = { path = "../../crates/mimoid-proof" }
 
 [[example]]
 name = "gen_base_trees"
@@ -20,6 +25,10 @@ required-features = ["peghs"]
 [[test]]
 name = "adr0118"
 required-features = ["peghs"]
+
+[[test]]
+name = "adr0471_lean"
+required-features = ["lean-tests"]
 
 [[test]]
 name = "e2e"

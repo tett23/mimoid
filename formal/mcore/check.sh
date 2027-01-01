@@ -2,14 +2,21 @@
 # Checks the meaning of mCore, its library, the examples, and the tests (ADR 0471):
 # no forbidden words, Lean accepts every file, and con-leche accepts the main theorems, which use
 # only the allowed axioms. Lean 4.36.0 comes from `lean-toolchain` when `lean` is the one of elan.
-# usage: check.sh [DIR]   DIR keeps the compiled files; without it they go to a temporary directory
+# usage: check.sh PROG [DIR]
+#   PROG  the functions of `examples/Totals.hs`, which `mimoid-proof export` writes to `Prog.lean`
+#         (scripts/ci/check-mcore-proofs.sh does this)
+#   DIR   keeps the compiled files; without it they go to a temporary directory
 set -eu
+[ "$#" -gt 0 ] || { echo "usage: check.sh PROG [DIR]" >&2; exit 2; }
+prog=$(CDPATH='' cd -- "$(dirname -- "$1")" && pwd)/$(basename -- "$1")
+shift
+if [ "$#" -gt 0 ]; then mkdir -p "$1"; set -- "$(CDPATH='' cd -- "$1" && pwd)"; fi
 cd "$(dirname -- "$0")"
 
 fail() { echo "check-mcore: $*" >&2; exit 1; }
 
 if [ "$#" -gt 0 ]; then
-  mkdir -p "$1"; out=$(CDPATH='' cd -- "$1" && pwd)
+  out=$1
 else
   out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
 fi
@@ -71,14 +78,16 @@ compile() {
   (cd "$1" && lean -R . -DwarningAsError=true -o "$out/$file.olean" "$file.lean")
 }
 while read -r module; do compile . "$module"; done < modules.txt
-for module in Prog TotalsSpec TotalsProof; do compile examples "$module"; done
+mkdir -p "$out/prog"; cp "$prog" "$out/prog/Prog.lean"
+compile "$out/prog" Prog
+for module in TotalsSpec TotalsProof; do compile examples "$module"; done
 for file in tests/*.lean; do compile tests "$(basename "$file" .lean)"; done
 
 # The proof must not hold for a program that subtracts.
 wrong=$out/wrong; mkdir -p "$wrong/lib"
-number=$(sed -n 's/^def Main__solve : .* := \([0-9]*\)$/\1/p' examples/Prog.lean)
-sed "/^def f$number /s/\.add /.sub /" examples/Prog.lean > "$wrong/Prog.lean"
-cmp -s examples/Prog.lean "$wrong/Prog.lean" && fail "the wrong program is the right one"
+number=$(sed -n 's/^def Main__solve : .* := \([0-9]*\)$/\1/p' "$out/prog/Prog.lean")
+sed "/^def f$number /s/\.add /.sub /" "$out/prog/Prog.lean" > "$wrong/Prog.lean"
+cmp -s "$out/prog/Prog.lean" "$wrong/Prog.lean" && fail "the wrong program is the right one"
 ln -sfn "$out/Mimoid" "$wrong/lib/Mimoid"; ln -sf "$out/TotalsSpec.olean" "$wrong/lib/"
 (cd "$wrong" && LEAN_PATH=$wrong/lib lean -R . -o lib/Prog.olean Prog.lean)
 if LEAN_PATH=$wrong/lib lean examples/TotalsProof.lean > "$wrong/log" 2>&1; then

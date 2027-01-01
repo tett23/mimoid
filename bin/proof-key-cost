@@ -1,0 +1,14 @@
+#!/bin/sh
+# Print how many seconds a build waits for 100 theorems that reach 1,000 functions when all of
+# them are in the cache (root ADR 0471 A5): the median of 21 runs. The check runs beside the
+# compiler, so this is the most that it can add to a build.
+#   usage: proof-key-cost
+# With Lean v4.36.0 the first run fills the cache. See crates/mimoid-proof/examples/key_cost.rs
+# for what this measures without it.
+set -eu
+
+repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+cargo run --quiet --release --locked --manifest-path "$repo_root/Cargo.toml" -p mimoid-proof \
+  --example key_cost -- "$tmp"

@@ -2,7 +2,8 @@
 # Classify changed paths on stdin:
 #   default: print "true" if root Rust build/tests are needed, "false" otherwise
 #   --languages: print JSON array of independent languages/ crates affected
-#   --formal: print "true" if formal/ or lean-toolchain changed (ADR 0151)
+#   --formal: print "true" if formal/ or lean-toolchain changed (ADR 0151), or what
+#     scripts/ci/check-mcore-proofs.sh checks (ADR 0471)
 #   --list: print BUILD_DOCS paths (ADR 0005, ADR 0025)
 set -eu
 
@@ -61,8 +62,24 @@ while IFS= read -r path || [ -n "$path" ]; do
   fi
 
   case "$path" in
+    crates/mimoid-proof/?* | crates/mimoid-ir/src/frontend_ir.rs | crates/mimoid-ir/src/expr.rs | \
+    crates/mimoid-ir/src/mcore/ir.rs | languages/common/src/cli.rs | languages/common/tests/adr0471_lean.rs | \
+    languages/common/tests/support/?* | languages/haskell/tests/adr0471_lean.rs | \
+    languages/koka/tests/adr0471_lean.rs | \
+    scripts/ci/check-mcore-proofs.sh)
+      need_formal=true
+      ;;
+  esac
+
+  case "$path" in
     README | README.* | CONTRIBUTING | CONTRIBUTING.* | LICENSE | LICENSE.*) ;;
     docs/?*) ;;
+    formal/mcore/?*)
+      # crates/mimoid-proof embeds these files.
+      need_formal=true
+      need_root=true
+      need_common=true
+      ;;
     formal/?* | lean-toolchain)
       need_formal=true
       ;;
