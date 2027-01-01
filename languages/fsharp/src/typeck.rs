@@ -96,6 +96,25 @@ pub(crate) fn is_string_concat(path: &[String]) -> bool {
         .eq(["String", "Concat"])
 }
 
+/// Whether `path` is `String.Format` of .NET.
+pub(crate) fn is_string_format(path: &[String]) -> bool {
+    path.strip_prefix(&["System".to_owned()])
+        .unwrap_or(path)
+        .iter()
+        .eq(["String", "Format"])
+}
+
+pub(crate) const CULTURE_INFO: &str = "CultureInfo";
+
+/// Whether `path` is `CultureInfo.InvariantCulture` (with optional `System.Globalization.` prefix).
+pub(crate) fn is_invariant_culture(path: &[String]) -> bool {
+    let path = path.strip_prefix(&["System".to_owned()]).unwrap_or(path);
+    let path = path
+        .strip_prefix(&["Globalization".to_owned()])
+        .unwrap_or(path);
+    path.iter().eq(["CultureInfo", "InvariantCulture"])
+}
+
 pub(crate) const STRING_BUILDER: &str = "System.Text.StringBuilder";
 
 /// Whether `path` is `StringBuilder`, `Text.StringBuilder`, or `System.Text.StringBuilder`.

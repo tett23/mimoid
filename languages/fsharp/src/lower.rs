@@ -2,11 +2,12 @@
 
 use crate::number::{Number, Value};
 use crate::typeck::{
-    BIGINT, EXN, FLOAT, FLOAT32, HASH_SET, InlineTypeck, LAZY, LIST, NumericBound, REGEX,
-    REGEX_MATCH, STRING, STRING_BUILDER, argument_of, builtin_enum_value, char_change_case,
-    char_predicate, double_predicate, is_hash_set, is_object_reference_equals, is_plain, is_regex,
-    is_string_builder, is_string_concat, is_string_equals, is_string_join, is_system_string_ctor,
-    numeric_bound_value, try_parse_target, whole_type_test,
+    BIGINT, CULTURE_INFO, EXN, FLOAT, FLOAT32, HASH_SET, InlineTypeck, LAZY, LIST, NumericBound,
+    REGEX, REGEX_MATCH, STRING, STRING_BUILDER, argument_of, builtin_enum_value, char_change_case,
+    char_predicate, double_predicate, is_hash_set, is_invariant_culture,
+    is_object_reference_equals, is_plain, is_regex, is_string_builder, is_string_concat,
+    is_string_equals, is_string_format, is_string_join, is_system_string_ctor, numeric_bound_value,
+    try_parse_target, whole_type_test,
 };
 use mimoid::frontend_ir::{FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, PrimOp};
 use mimoid_lang_common::ast_kit::{
@@ -38,6 +39,7 @@ mod boxes;
 mod choose;
 mod classes;
 mod computation;
+mod culture;
 mod exceptions;
 mod format;
 mod hash_set;
@@ -50,6 +52,7 @@ mod operators;
 mod regex;
 mod scopes;
 mod single;
+mod string_format;
 mod text;
 mod type_names;
 mod values;
@@ -91,6 +94,7 @@ const TAG_DERIVED: u32 = 113;
 const TAG_DISPOSABLE: u32 = 114;
 const TAG_SEQ: u32 = 115;
 const TAG_OBJECT: u32 = 116;
+const TAG_CULTURE_INFO: u32 = 117;
 
 const FSHARP_CORE_SRC: &str = include_str!("../lib/FSharpCore.fs");
 
@@ -1426,6 +1430,7 @@ impl LowerCtx {
         ctors.register_fixed("_Derived", TAG_DERIVED, 2);
         ctors.register_fixed("_Disposable", TAG_DISPOSABLE, 1);
         ctors.register_fixed("_Seq", TAG_SEQ, 2);
+        ctors.register_fixed("_CultureInfo", TAG_CULTURE_INFO, 0);
 
         Self {
             ctors: Rc::new(RefCell::new(ctors)),
@@ -4753,6 +4758,11 @@ impl LowerCtx {
                     _ => {}
                 }
             }
+            if recv.ty.as_ref() == Some(&Ty::con(CULTURE_INFO))
+                && matches!((last.as_str(), args.as_slice()), ("ToString", [_]))
+            {
+                return Ok(self.culture_info_to_string(recv));
+            }
             if recv.ty.as_ref() == Some(&Ty::con(STRING_BUILDER)) {
                 match (last.as_str(), args.as_slice()) {
                     ("Append", [arg]) => {
@@ -4760,6 +4770,9 @@ impl LowerCtx {
                     }
                     ("AppendLine", [arg]) => {
                         return self.string_builder_append(recv, arg.clone(), true);
+                    }
+                    ("AppendFormat", [arg]) => {
+                        return self.string_builder_append_format(node, recv, arg.clone());
                     }
                     ("ToString", [_]) => {
                         return Ok(self.string_builder_to_string(recv));
@@ -4879,6 +4892,9 @@ impl LowerCtx {
         if !self.is_stdlib_unit && is_string_concat(path) && self.resolve_name(path).is_none() {
             return self.string_concat(node, args);
         }
+        if !self.is_stdlib_unit && is_string_format(path) && self.resolve_name(path).is_none() {
+            return self.string_format(node, args);
+        }
         if !self.is_stdlib_unit
             && is_object_reference_equals(path)
             && self.resolve_name(path).is_none()
@@ -4914,6 +4930,54 @@ impl LowerCtx {
             && self.resolve_name(path).is_none()
             && let [arg] = args.as_slice()
         {
+            let parts = arg
+                .ty
+                .as_ref()
+                .and_then(crate::typeck::tuple_items)
+                .unwrap_or_default();
+            if parts.len() == 3
+                || matches!(
+                    &arg.expr,
+                    FrontendExpr::MakeCon {
+                        tag: TAG_TUPLE3,
+                        fields,
+                        ..
+                    } if fields.len() == 3
+                )
+            {
+                return match &arg.expr {
+                    FrontendExpr::MakeCon {
+                        tag: TAG_TUPLE3,
+                        fields,
+                        ..
+                    } if fields.len() == 3 => Ok(self.try_parse_styled_expr(
+                        target,
+                        fields[0].clone(),
+                        fields[1].clone(),
+                        fields[2].clone(),
+                    )),
+                    _ => {
+                        let [sv, stv, pv] = ["_tps", "_tpst", "_tpp"].map(|n| self.fresh.fresh(n));
+                        let body = self
+                            .try_parse_styled_expr(target, var(&sv), var(&stv), var(&pv))
+                            .expr;
+                        Ok(TypedExpr::scalar(case_expr(
+                            arg.expr.clone(),
+                            vec![FrontendAlt {
+                                tag: TAG_TUPLE3,
+                                ctor_name: "_Tuple3".to_owned(),
+                                bindings: vec![sv, stv, pv],
+                                body,
+                            }],
+                            None,
+                        ))
+                        .of_type(&crate::typeck::tuple(vec![
+                            Ty::con(crate::typeck::BOOL),
+                            Ty::con(target),
+                        ])))
+                    }
+                };
+            }
             return Ok(self.try_parse_expr(target, arg.clone()));
         }
         if !self.is_stdlib_unit && self.is_regex_path(path) && self.resolve_name(path).is_none() {
@@ -5337,6 +5401,30 @@ impl LowerCtx {
                     }
                     return Ok(res);
                 }
+                if !self.is_stdlib_unit
+                    && is_string_format(&parts)
+                    && self.resolve_name(&parts).is_none()
+                    && let Some(pb) = paren.child_rule("ParenBody")
+                    && let Some(ba) = pb.child_rule("BlockAt")
+                    && let core = crate::typeck::core_of(ba)
+                    && core.kind == "TupleExpr"
+                    && let items = core.child_rules("RangeExpr")
+                    && items.len() >= 2
+                {
+                    let fmt = self.lower_range_expr(items[0], env, scope)?;
+                    let mut rest_items = Vec::with_capacity(items.len() - 1);
+                    for item in &items[1..] {
+                        let lowered = self.lower_range_expr(item, env, scope)?;
+                        rest_items.push((lowered.expr, lowered.ty));
+                    }
+                    let e = self.format_composite_parts(fmt.expr, rest_items)?;
+                    let mut res = self.typed(place_to(paren), e);
+                    for pf in &rest[1..] {
+                        let e = self.apply_postfix(res, pf, env, scope)?;
+                        res = self.typed(place_to(pf), e);
+                    }
+                    return Ok(res);
+                }
                 let arg_t = if let Some(pb) = paren.child_rule("ParenBody")
                     && let Some(ba) = pb.child_rule("BlockAt")
                 {
@@ -5375,6 +5463,9 @@ impl LowerCtx {
                     .and_then(literal_to_typed_expr)
                 {
                     return Ok(self.typed(place, e));
+                }
+                if is_invariant_culture(&parts) && self.resolve_name(&parts).is_none() {
+                    return Ok(self.typed(place, self.invariant_culture_expr()));
                 }
                 if let Some(value) = self.builtin_enum_member(&parts)
                     && self.resolve_name(&parts).is_none()
@@ -5565,6 +5656,9 @@ impl LowerCtx {
                 let next = match name.as_str() {
                     "Append" => Some(self.string_builder_append(cur.clone(), arg, false)?),
                     "AppendLine" => Some(self.string_builder_append(cur.clone(), arg, true)?),
+                    "AppendFormat" => {
+                        Some(self.string_builder_append_format(call, cur.clone(), arg)?)
+                    }
                     "ToString" if is_empty_call => Some(self.string_builder_to_string(cur.clone())),
                     "Clear" if is_empty_call => Some(self.string_builder_clear(cur.clone())),
                     _ => None,
@@ -5574,6 +5668,21 @@ impl LowerCtx {
                     i += 2;
                     continue;
                 }
+            }
+            if let Some(dt) = pfs[i].child_rule("DotTarget")
+                && let Some(call) = pfs.get(i + 1)
+                && call.has_token("(")
+                && cur.ty.as_ref() == Some(&Ty::con(CULTURE_INFO))
+                && dot_target_name(dt) == "ToString"
+                && call
+                    .child_rule("ParenBody")
+                    .and_then(|pb| pb.child_rule("BlockAt"))
+                    .is_none()
+            {
+                let e = self.culture_info_to_string(cur.clone());
+                cur = self.typed(place_to(call), e);
+                i += 2;
+                continue;
             }
             let e = self.apply_postfix(cur, pfs[i], env, scope)?;
             cur = self.typed(place_to(pfs[i]), e);
@@ -5978,6 +6087,20 @@ impl LowerCtx {
                     return Ok(TypedExpr::scalar(let_in(rv, recv.expr, clo)));
                 }
                 _ => {}
+            }
+        }
+        if recv.ty.as_ref() == Some(&Ty::con(CULTURE_INFO)) {
+            if prop == "ToString" {
+                let rv = self.fresh.fresh("_this_v");
+                let u = self.fresh.fresh("_mp");
+                let mut cap_scope = scope.clone();
+                cap_scope.insert(rv.clone());
+                let body = self.culture_info_to_string(TypedExpr::scalar(var(&rv)));
+                let clo = self.lift_closure(vec![u], body.expr, &cap_scope);
+                return Ok(TypedExpr::scalar(let_in(rv, recv.expr, clo)));
+            }
+            if let Some(e) = self.culture_info_prop(recv.clone(), prop) {
+                return Ok(e);
             }
         }
         if recv.ty.as_ref() == Some(&Ty::con(STRING_BUILDER)) {
