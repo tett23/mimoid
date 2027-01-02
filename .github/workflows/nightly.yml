@@ -108,7 +108,9 @@ jobs:
           CARGO_INCREMENTAL: '0'
         run: cargo +stable test --locked --test windows_target_adr0122 adr0122_a4_windows_native_execution_smoke -- --nocapture
 
-  peg-hs-head:
+  # peg-hs-head runs the tests of every language crate with the libpeghs of peg-hs HEAD. One job
+  # builds the library, and the tests are split so that each job ends within its time.
+  peg-hs-head-lib:
     if: ${{ !inputs.only_cache }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -122,8 +124,6 @@ jobs:
           repository: tett23/peg-hs
           path: _peg-hs
           persist-credentials: false
-      - name: Set up Rust
-        run: rustup toolchain install stable --profile minimal
       - name: Set up Haskell for libpeghs source build
         uses: haskell-actions/setup@0f8e8c99d88aeb3fbfd523f1ef2c6f762d10d64d # v2.12.1
         with:
@@ -139,26 +139,90 @@ jobs:
           PEG_HS_SRC: ${{ github.workspace }}/_peg-hs
           PEG_HS_ALLOW_UNPINNED: '1'
         run: sh scripts/fetch-libpeghs.sh
-      - name: Fetch Idris 2 stdlib
-        run: sh scripts/fetch-lang-libs.sh idris2-std
-      - name: Test languages crates against peg-hs HEAD
-        env:
-          LIBPEGHS_DIR: ${{ github.workspace }}/languages/.libpeghs/b4d5179
-          CARGO_INCREMENTAL: '0'
-        run: |
-          for lang in common haskell scala3 ocaml fsharp koka idris2 emet; do
-            cargo +stable test --manifest-path "languages/$lang/Cargo.toml" --locked --all-targets -- --test-threads=1
-          done
+      # An archive, because upload-artifact does not keep symbolic links and permissions.
+      - name: Pack libpeghs
+        run: tar -cf libpeghs-head.tar -C languages/.libpeghs b4d5179
+      - name: Upload libpeghs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: libpeghs-head
+          path: libpeghs-head.tar
+          retention-days: 1
       - name: Lint Emet grammar with peg-hs HEAD
         working-directory: _peg-hs
         run: cabal run peg-hs -- lint "${{ github.workspace }}/grammar/Emet.hpeg"
+
+  peg-hs-head:
+    needs: peg-hs-head-lib
+    strategy:
+      fail-fast: false
+      matrix:
+        # `haskell I` runs shard I of the 4 shards of the tests of Haskell.
+        tests: [common emet, scala3, ocaml, fsharp, koka, idris2, haskell 0, haskell 1, haskell 2, haskell 3]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      LIBPEGHS_DIR: ${{ github.workspace }}/languages/.libpeghs/b4d5179
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Download libpeghs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: libpeghs-head
+      - name: Unpack libpeghs
+        run: mkdir -p languages/.libpeghs && tar -xf libpeghs-head.tar -C languages/.libpeghs
+      - name: Fetch language stdlib
+        if: matrix.tests == 'koka' || matrix.tests == 'ocaml'
+        run: sh scripts/fetch-lang-libs.sh "${{ matrix.tests }}"
+      - name: Fetch Idris 2 stdlib
+        if: matrix.tests == 'idris2'
+        run: sh scripts/fetch-lang-libs.sh idris2-std
+      - name: Test languages crates against peg-hs HEAD
+        if: ${{ !startsWith(matrix.tests, 'haskell') }}
+        run: |
+          for lang in ${{ matrix.tests }}; do
+            cargo +stable test --manifest-path "languages/$lang/Cargo.toml" --locked --all-targets -- --test-threads=1
+          done
+      - name: Test the Haskell crate against peg-hs HEAD
+        if: startsWith(matrix.tests, 'haskell')
+        shell: bash
+        env:
+          TESTS: ${{ matrix.tests }}
+          RUST_TEST_THREADS: '1'
+        run: |
+          cargo +stable test --manifest-path languages/haskell/Cargo.toml --locked --all-targets --no-run \
+              --message-format=json-render-diagnostics \
+            | jq -r 'select(.reason == "compiler-artifact" and .executable != null and .profile.test) | [.target.name + (if (.target.kind | index("test")) then "" else "-" + .target.kind[0] end), .executable] | @tsv' \
+            > "$RUNNER_TEMP/executables"
+          while IFS=$'\t' read -r name executable; do
+            "$executable" --list --format=terse < /dev/null | sed -n "s/: test\$//p" | sed "s/^/${name}::/"
+          done < "$RUNNER_TEMP/executables" > "$RUNNER_TEMP/tests"
+          sh languages/haskell/e2e-shard.sh "${TESTS#haskell }" 4 < "$RUNNER_TEMP/tests" \
+            | bash languages/haskell/e2e-run.sh "$RUNNER_TEMP/executables"
 
   popular-libs-nightly:
     if: ${{ !inputs.only_cache }}
     strategy:
       fail-fast: false
       matrix:
-        lang: [haskell, scala3, ocaml, fsharp, koka, idris2]
+        lang: [haskell, ocaml, koka, idris2]
+        # The files of a language are split into `of` jobs.
+        part: [0]
+        of: [1]
+        include:
+          - { lang: fsharp, part: 0, of: 2 }
+          - { lang: fsharp, part: 1, of: 2 }
+          - { lang: scala3, part: 0, of: 6 }
+          - { lang: scala3, part: 1, of: 6 }
+          - { lang: scala3, part: 2, of: 6 }
+          - { lang: scala3, part: 3, of: 6 }
+          - { lang: scala3, part: 4, of: 6 }
+          - { lang: scala3, part: 5, of: 6 }
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -220,7 +284,21 @@ jobs:
       - name: Fetch popular libraries (full)
         run: sh scripts/fetch-popular-libs.sh --mode full "${{ matrix.lang }}"
       - name: Run popular libraries (full)
-        run: sh scripts/run-popular-libs.sh --lang "${{ matrix.lang }}" --mode full --timeout 15
+        # Four processes at a time, each with its share of the files.
+        env:
+          PART: ${{ matrix.part }}
+          OF: ${{ matrix.of }}
+        run: |
+          pids=
+          for i in 0 1 2 3; do
+            sh scripts/run-popular-libs.sh --lang "${{ matrix.lang }}" --mode full --timeout 15 \
+              --shard "$((PART * 4 + i))/$((OF * 4))" > "$RUNNER_TEMP/shard-$i" 2>&1 &
+            pids="$pids $!"
+          done
+          status=0
+          for pid in $pids; do wait "$pid" || status=1; done
+          cat "$RUNNER_TEMP"/shard-*
+          exit "$status"
 
   ocaml-compare-bench:
     # The time before and after ADR 0286, on one machine (A3). It is not judged.
