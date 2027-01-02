@@ -2003,6 +2003,14 @@ Koka のフロントエンドは、標準のライブラリを、実行ファイ
 複数の構築子を持つ `type` では、同じ名前の明示定義が無ければ各構築子に判定関数 `is-<先頭小文字化名>`（`Nil` に `is-nil` など）を自動生成する（[ADR 0078](adr/0078-koka-constructor-tester-predicates.md)）。
 `std/core/types` のリスト、`maybe`、組の構築子は、組み込みの構築子のタグを使う。
 
+Koka のコンパイラは、標準ライブラリの構文解析を省くため、前もって作った構文木を `languages/koka/trees/` から実行ファイルに埋め込む（[ADR 0484](adr/0484-embed-library-syntax-trees-in-four-frontends.md)）。
+`std/core/list` の木は `trees/std/core/list.cst` で、モジュールごとに一つ置く。`std/text/parse` の木は、`starts-with` を置き換えた後の文から作る。
+木は、文法が返したままの形で、[ADR 0257](adr/0257-build-haskell-library-trees-after-cpp.md) の形式で書く。関数の引数に書いた `_+_` や `_+1` のような式を無名関数に展開する処理は、木を読んだ後に行う。
+木を読むのは、形式の版、書き出すコードの版、libpeghs の版、文のハッシュ、文法のハッシュが、全て今の値と同じときだけで、ほかのときは文を構文解析する。
+`scripts/fetch-lang-libs.sh` の Koka のコミット、`std/text/parse` の置き換え、文法、libpeghs の版のどれかを変えたら、`sh scripts/fetch-lang-libs.sh koka` でソースを取得し、`languages/koka` で `cargo run --example gen_library_trees` を動かして木を作り直す。
+読んだ木は、一つのプロセスの中でだけ共有し、ファイルには保存しない。
+作り直しを忘れてもコンパイルの結果は変わらず遅くなるだけで、CI の試験 `adr0484_i1_trees_match_the_sources` が失敗する。
+
 埋め込んだソースの `extern` は、修飾した Koka の名前（`std/core/int/int-add`）で `languages/koka/src/externs.rs` の表を引き、mimoid の組み込みの演算を組み合わせた関数に下ろす。
 `std/os/path` の `partsep` は `/`、`pathsep` は `:` である。
 `homedir` は環境変数 `HOME` の値で、無ければ `.` である。
@@ -2163,6 +2171,13 @@ OCaml のフロントエンドは、標準のライブラリを、実行ファ�
 入力に同じ名前のモジュールがあれば入力を使い、[ADR 0052](adr/0052-module-qualified-symbols-and-import-resolution.md) の `STDLIB_MODULES` による読み飛ばしは、埋め込んだソースに無いモジュールにだけ当てはめる。
 ライブラリの定義は、入力を下ろした後に、呼ばれるものだけを、推移的に、そのモジュールの文脈で下ろす。
 `Printf.printf` と `Printf.sprintf` などの書式の関数は、名前で照合して下ろす。
+
+OCaml のコンパイラは、標準ライブラリの構文解析を省くため、前もって作った構文木を `languages/ocaml/trees/` から実行ファイルに埋め込む（[ADR 0484](adr/0484-embed-library-syntax-trees-in-four-frontends.md)）。
+`List` の木は `trees/List.cst` で、モジュールごとに一つ置く。mimoid が書いた `Format` と `Mimoid_printf` の木も置く。
+木は、文法が返したままの形で、[ADR 0257](adr/0257-build-haskell-library-trees-after-cpp.md) の形式で書く。
+木を読むのは、形式の版、書き出すコードの版、libpeghs の版、文のハッシュ、文法のハッシュが、全て今の値と同じときだけで、ほかのときは文を構文解析する。
+`scripts/fetch-lang-libs.sh` の OCaml のコミット、mimoid が書いた二つのモジュール、文法、libpeghs の版のどれかを変えたら、`sh scripts/fetch-lang-libs.sh ocaml` でソースを取得し、`languages/ocaml` で `cargo run --example gen_library_trees` を動かして木を作り直す。
+作り直しを忘れてもコンパイルの結果は変わらず遅くなるだけで、CI の試験 `adr0484_i1_trees_match_the_sources` が失敗する。
 
 `Printf` と `Format` の書式は、OCaml 5.5.2 のコンパイラと同じ規則で読む（[ADR 0256](adr/0256-follow-ocaml-printf-formats.md)）。
 次の変換に、フラグ、幅、精度、`*` を、OCaml が許す組み合わせの全てで付けられ、結果は OCaml と同じ文字列になる。
