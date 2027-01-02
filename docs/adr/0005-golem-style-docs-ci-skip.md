@@ -1,6 +1,6 @@
 # ADR 0005: Golem 方式のドキュメント専用ワークフロー分離と docs-only 判定の導入
 
-Status: accepted
+Status: superseded [{"part":"ci.yml の push 並列実行制御","by":["docs/adr/0478-cancel-superseded-main-ci-runs.md"]}]
 
 ## 文脈
 
