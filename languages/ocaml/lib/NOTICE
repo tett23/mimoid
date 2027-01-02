@@ -36,6 +36,11 @@ of the names, arities and externals of these modules, and of the labels in the
 types of their .mli files. It is made from these sources and is under the same
 license. The .mli files themselves are not embedded.
 
+Generated: mimoid-ocaml also embeds the files below languages/ocaml/trees, the
+syntax trees of these modules and of mimoid_printf.ml (docs/adr/0484). They are made
+from these sources and are under the same license. trees/Format.cst is made from a
+module written for mimoid (languages/ocaml/src/stdlib.rs).
+
 The release archives hold all the sources that mimoid-ocaml embeds, including
 sys.ml and mimoid_printf.ml, in licenses/ocaml-stdlib/.
 
