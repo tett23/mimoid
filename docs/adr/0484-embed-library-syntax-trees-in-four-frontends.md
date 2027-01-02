@@ -1,6 +1,6 @@
 # ADR 0484: Scala 3、F#、Koka、OCaml の標準ライブラリの構文木を、前もって作って埋め込む
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
