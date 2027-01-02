@@ -1,6 +1,6 @@
 # ADR 0481: Rust ビルドキャッシュの導入と `actions/cache` v6 への統一
 
-Status: accepted
+Status: superseded [{"part":"`languages` ジョブへの `Swatinem/rust-cache` 配置と不変条件 I2 およびテスト設計 `adr0481_i2_i3_rust_cache_workspaces_and_save_if` の `languages` 検証","by":["docs/adr/0488-remove-rust-cache-from-languages-job.md"],"kind":"replace"}]
 
 ## 文脈
 
