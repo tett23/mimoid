@@ -17,6 +17,7 @@ pub mod infer;
 pub mod ir;
 pub mod labels;
 pub mod lazy_value;
+pub mod library_tree;
 /// Test support shared with the root workspace.
 #[doc(hidden)]
 #[path = "../../../tests/support/memory_limit.rs"]
