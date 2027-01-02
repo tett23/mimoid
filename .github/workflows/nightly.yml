@@ -537,7 +537,7 @@ jobs:
           for f in languages/haskell/tests/*.rs; do
             name=$(basename "$f" .rs)
             case "$name" in
-              e2e|adr012[4-9]*|adr013*|adr014*|adr015*|adr016*|adr017*|adr018*|adr019*|adr02*|adr03*) args+=(--test "$name") ;;
+              e2e|main_type|adr012[4-9]*|adr013*|adr014*|adr015*|adr016*|adr017*|adr018*|adr019*|adr02*|adr03*|adr04*) args+=(--test "$name") ;;
             esac
           done
           LIBPEGHS_DIR="$PWD/languages/.libpeghs/b4d5179" CARGO_INCREMENTAL=0 \

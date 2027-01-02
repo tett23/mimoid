@@ -4,6 +4,7 @@
 //! finds the `Perform` at the place of the request and gives it to the clause in force there.
 
 use super::effect_thunk_outside::stop_outside_handlers;
+use super::effect_thunk_resumes::capture_resumptions;
 use super::*;
 
 pub(super) const TAG_ET_TODO: u32 = 0x4554_5444;
@@ -14,10 +15,17 @@ const VALUE_PREFIX: &str = "__et_v_";
 const CELL_PREFIX: &str = "__et_c_";
 
 /// The program has effectful thunks, which `lower_effect_thunks` made into cells.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct EffectThunks {
     /// Whether the program can request a thunk again after an exception left its evaluation.
     pub(super) catches: bool,
+    /// The variables with the resumption of a clause.
+    pub(super) resumptions: BTreeSet<SymId>,
+}
+
+/// Whether the program itself asked for the continuation of `h` as a value.
+pub(super) fn has_raw_kont(h: &CoreHandler, resumptions: &BTreeSet<SymId>) -> bool {
+    h.kind == HandlerKind::CaptureCont && h.params.iter().all(|p| !resumptions.contains(p))
 }
 
 /// The cell of the thunk whose evaluated value `bound` names.
@@ -167,14 +175,14 @@ pub(super) fn take(e: &mut CoreExpr) -> CoreExpr {
     std::mem::replace(e, CoreExpr::UnitLit)
 }
 
-fn free_vars<'a>(exprs: impl IntoIterator<Item = &'a CoreExpr>) -> BTreeSet<SymId> {
+pub(super) fn free_vars<'a>(exprs: impl IntoIterator<Item = &'a CoreExpr>) -> BTreeSet<SymId> {
     exprs.into_iter().fold(BTreeSet::new(), |mut out, e| {
         collect_free_vars(e, &mut out);
         out
     })
 }
 
-fn program_has(program: &CoreProgram, mut test: impl FnMut(&CoreExpr) -> bool) -> bool {
+pub(super) fn program_has(program: &CoreProgram, mut test: impl FnMut(&CoreExpr) -> bool) -> bool {
     let mut found = false;
     for f in &program.funcs {
         walk_exprs(&f.body, &mut |e| found = found || test(e));
@@ -220,11 +228,13 @@ struct Flow {
     funcs: BTreeSet<SymId>,
     places: BTreeMap<Place, Thunks>,
     closures_perform: bool,
+    /// The variables with the resumption of a clause.
+    resumptions: BTreeSet<SymId>,
     changed: bool,
 }
 
 impl Flow {
-    fn of_program(program: &CoreProgram) -> Self {
+    fn of_program(program: &CoreProgram, resumptions: &BTreeSet<SymId>) -> Self {
         let funcs: Vec<(SymId, &CoreFunc)> = program
             .funcs
             .iter()
@@ -237,7 +247,10 @@ impl Flow {
                 (*id, params.collect())
             })
             .collect();
-        let mut flow = Self::default();
+        let mut flow = Self {
+            resumptions: resumptions.clone(),
+            ..Self::default()
+        };
         loop {
             flow.changed = false;
             for (id, f) in &funcs {
@@ -299,6 +312,9 @@ impl Flow {
                 .flat_map(|body| self.of(body))
                 .collect(),
             CoreExpr::App { func, .. } => self.at(Place::Result(*func)),
+            CoreExpr::CallClosure { closure, .. } if self.is_resumption(closure) => {
+                self.at(Place::Handled)
+            }
             CoreExpr::CallClosure { .. } => self.at(Place::ClosureResult),
             CoreExpr::Perform { .. } => self.at(Place::Answer),
             CoreExpr::RecordGet { label, .. } => self.at(Place::Label(*label)),
@@ -312,6 +328,10 @@ impl Flow {
         }
     }
 
+    fn is_resumption(&self, closure: &CoreExpr) -> bool {
+        matches!(closure, CoreExpr::Var(v) if self.resumptions.contains(v))
+    }
+
     fn performs(&self, e: &CoreExpr) -> bool {
         let mut found = false;
         walk_exprs(e, &mut |x| {
@@ -319,7 +339,9 @@ impl Flow {
                 || match x {
                     CoreExpr::Perform { .. } => true,
                     CoreExpr::App { func, .. } => self.funcs.contains(func),
-                    CoreExpr::CallClosure { .. } => self.closures_perform,
+                    CoreExpr::CallClosure { closure, .. } => {
+                        self.closures_perform || self.is_resumption(closure)
+                    }
                     CoreExpr::Force(thunk) => !self.of(thunk).is_empty(),
                     _ => false,
                 };
@@ -397,9 +419,14 @@ impl Flow {
                 }
                 self.put(Place::ClosureResult, self.at(Place::Result(*func)));
             }
-            CoreExpr::CallClosure { args, .. } => {
+            CoreExpr::CallClosure { closure, args, .. } => {
+                let place = if self.is_resumption(closure) {
+                    Place::Answer
+                } else {
+                    Place::ClosureArg
+                };
                 for a in args {
-                    self.put(Place::ClosureArg, self.of(a));
+                    self.put(place, self.of(a));
                 }
             }
             CoreExpr::MakeCon {
@@ -463,7 +490,7 @@ impl Flow {
                 if let Some((name, _)) = ret {
                     self.bind([name], [&**body]);
                 }
-                if handlers.iter().any(|h| h.kind == HandlerKind::CaptureCont) {
+                if handlers.iter().any(|h| has_raw_kont(h, &self.resumptions)) {
                     // Such a clause resumes with a closure call.
                     self.put(Place::Answer, self.at(Place::ClosureArg));
                     self.put(Place::ClosureResult, self.at(Place::Handled));
@@ -498,18 +525,21 @@ pub(super) fn lower_effect_thunks(
     program: &mut CoreProgram,
     fresh: &mut usize,
 ) -> Option<EffectThunks> {
+    let resumptions = capture_resumptions(program, fresh);
     let is_lazy = |e: &CoreExpr| match e {
         CoreExpr::LetThunk { cycle_mode, .. } => cycle_mode.is_blackhole(),
         CoreExpr::LetRec { bindings, .. } => bindings.iter().any(is_lazy_member),
         _ => false,
     };
     // Variables that share a name only add to the result here, so this test needs no copy.
-    if !program_has(program, is_lazy) || Flow::of_program(program).effectful.is_empty() {
+    if !program_has(program, is_lazy)
+        || Flow::of_program(program, &resumptions).effectful.is_empty()
+    {
         return None;
     }
     let before = (program.clone(), *fresh);
     name_apart(program, fresh);
-    let flow = Flow::of_program(program);
+    let flow = Flow::of_program(program, &resumptions);
     if flow.effectful.is_empty() {
         (*program, *fresh) = before;
         return None;
@@ -579,7 +609,10 @@ pub(super) fn lower_effect_thunks(
     let holders = holder_functions(&mut Build { syms, fresh });
     program.funcs.extend(holders);
     program.rebuild_func_index();
-    Some(EffectThunks { catches })
+    Some(EffectThunks {
+        catches,
+        resumptions,
+    })
 }
 
 struct Site {
@@ -1083,10 +1116,40 @@ pub(super) struct Release<'a> {
     /// The variable with the tokens of the suspended thunks.
     pub(super) busy: SymId,
     pub(super) catches: bool,
+    /// The variables with a value that can resume the clause.
+    pub(super) resumes: BTreeSet<SymId>,
     pub(super) b: Build<'a>,
 }
 
 impl Release<'_> {
+    /// Whether `e` has a value that can resume the clause.
+    fn holds(&self, e: &CoreExpr) -> bool {
+        if self.resumes.is_empty() {
+            return false;
+        }
+        let e = rewrite_bottom_up(e.clone(), &mut |mut e| {
+            if is_number(&e)
+                && let CoreExpr::Prim { args, .. } = &mut e
+            {
+                // A variable that the operation reads is a number too.
+                args.retain(|a| !matches!(a, CoreExpr::Var(_)));
+            }
+            e
+        });
+        !free_vars([&e]).is_disjoint(&self.resumes)
+    }
+
+    fn can_resume(&self, e: &CoreExpr) -> bool {
+        count_resumes(e) > 0 || self.holds(e)
+    }
+
+    /// Notes that `names` get parts of the value of `e`.
+    fn bound(&mut self, names: impl IntoIterator<Item = SymId>, e: &CoreExpr) {
+        if self.holds(e) && !is_number(e) {
+            self.resumes.extend(names);
+        }
+    }
+
     pub(super) fn call(&mut self) -> CoreExpr {
         self.b.call("__et_release", vec![CoreExpr::Var(self.busy)])
     }
@@ -1113,14 +1176,14 @@ impl Release<'_> {
     }
 
     pub(super) fn clause(&mut self, e: CoreExpr) -> CoreExpr {
-        if count_resumes(&e) == 0 {
+        if !self.can_resume(&e) {
             let release = self.call();
             return self.b.seq(release, e);
         }
         match e {
             // The last `resume` of a path takes the rest of the computation with it, so the
             // release is before it and the call stays a tail call.
-            CoreExpr::Resume(arg) if count_resumes(&arg) == 0 => {
+            CoreExpr::Resume(arg) if !self.can_resume(&arg) => {
                 let value = self.b.fresh("__et_rv_");
                 let arg = self.guard(*arg);
                 let release = self.call();
@@ -1141,24 +1204,29 @@ impl Release<'_> {
                 scrutinee,
                 alts,
                 default,
-            } => CoreExpr::Case {
-                scrutinee: Box::new(self.guard(*scrutinee)),
-                alts: alts
-                    .into_iter()
-                    .map(|a| CoreAlt {
-                        body: self.clause(a.body),
-                        ..a
-                    })
-                    .collect(),
-                default: default.map(|d| self.boxed(*d)),
-            },
+            } => {
+                let names = alts.iter().flat_map(|a| a.bindings.iter().copied());
+                self.bound(names, &scrutinee);
+                CoreExpr::Case {
+                    scrutinee: Box::new(self.guard(*scrutinee)),
+                    alts: alts
+                        .into_iter()
+                        .map(|a| CoreAlt {
+                            body: self.clause(a.body),
+                            ..a
+                        })
+                        .collect(),
+                    default: default.map(|d| self.boxed(*d)),
+                }
+            }
             CoreExpr::Let {
                 name,
                 value,
                 body,
                 purity,
             } => {
-                let (value, body) = if count_resumes(&body) == 0 {
+                self.bound([name], &value);
+                let (value, body) = if !self.can_resume(&body) {
                     (self.boxed(*value), body)
                 } else {
                     (Box::new(self.guard(*value)), self.boxed(*body))
@@ -1175,15 +1243,21 @@ impl Release<'_> {
                 cycle_mode,
                 value,
                 body,
-            } if count_resumes(&value) == 0 => CoreExpr::LetThunk {
-                name,
-                cycle_mode,
-                value,
-                body: self.boxed(*body),
-            },
+            } if count_resumes(&value) == 0 => {
+                self.bound([name], &value);
+                CoreExpr::LetThunk {
+                    name,
+                    cycle_mode,
+                    value,
+                    body: self.boxed(*body),
+                }
+            }
             CoreExpr::LetRec { bindings, body }
                 if bindings.iter().all(|b| count_resumes(&b.value) == 0) =>
             {
+                if bindings.iter().any(|b| self.holds(&b.value)) {
+                    self.resumes.extend(bindings.iter().map(|b| b.name));
+                }
                 CoreExpr::LetRec {
                     bindings,
                     body: self.boxed(*body),
@@ -1197,16 +1271,18 @@ impl Release<'_> {
                 body,
                 catch_var,
                 handler,
-            } if count_resumes(&handler) == 0 => CoreExpr::TryCatch {
+            } if !self.can_resume(&handler) => CoreExpr::TryCatch {
                 body: self.boxed(*body),
                 catch_var,
                 handler: self.boxed(*handler),
             },
+            // A value that can resume goes to code that is not in the clause.
+            other if self.holds(&other) && !is_number(&other) => self.after(other),
             mut other => {
                 let Some(args) = operands(&mut other) else {
                     return self.after(other);
                 };
-                let last = args.iter().rposition(|a| count_resumes(a) > 0).unwrap_or(0);
+                let last = args.iter().rposition(|a| self.can_resume(a)).unwrap_or(0);
                 for (i, a) in args[..=last].iter_mut().enumerate() {
                     let arg = take(a);
                     *a = if i == last {
@@ -1219,4 +1295,9 @@ impl Release<'_> {
             }
         }
     }
+}
+
+/// Whether the value of `e` is a number or a truth value, which holds no computation.
+fn is_number(e: &CoreExpr) -> bool {
+    matches!(e, CoreExpr::Prim { op, .. } if op.has_int_kind())
 }
