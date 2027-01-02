@@ -313,6 +313,29 @@ impl LowerCtx {
         })
     }
 
+    /// The type that the name `written` stands for through the abbreviations of this file. It is
+    /// `written` when it has type arguments or names a class or an interface.
+    pub(super) fn unabbreviated(&self, written: &str) -> String {
+        let is_type = |name: &str| {
+            let info = self.lookup_type_info(name);
+            info.is_some_and(|i| i.is_class() || i.is_interface)
+        };
+        let next = |name: &String| {
+            let target = self.type_abbrevs.get(name).filter(|_| !is_type(name))?;
+            Some(target.join("."))
+        };
+        // An abbreviation that reaches itself is an error of F#.
+        std::iter::successors(Some(written.trim().to_owned()), next)
+            .take(self.type_abbrevs.len() + 1)
+            .last()
+            .unwrap_or_default()
+    }
+
+    /// Whether `name` is `System.Attribute`, and not a type of the inputs.
+    fn is_attribute(&self, name: &str) -> bool {
+        matches!(name, "Attribute" | "System.Attribute") && self.lookup_type_info(name).is_none()
+    }
+
     /// `new Base(...)` of the clause `inherit` of a class.
     pub(super) fn lower_inherit(
         &mut self,
@@ -322,8 +345,8 @@ impl LowerCtx {
     ) -> Result<FrontendExpr, String> {
         let unsupported = || error_at(clause, "unsupported member of a type: a base class");
         let base = clause.child_rule("Type").ok_or_else(unsupported)?;
-        let name = base.collect_text();
-        let name = name.split('<').next().unwrap_or_default();
+        let name = self.unabbreviated(&base.collect_text());
+        let name = name.split('<').next().unwrap_or_default().trim();
         let path: Vec<String> = name.split('.').map(|p| p.trim().to_owned()).collect();
         let arg = clause.child_rule("Atomic").ok_or_else(unsupported)?;
         if clause.has_token("as") || clause.has_token("with") {
@@ -333,9 +356,7 @@ impl LowerCtx {
             .resolve_name(&path)
             .filter(|r| self.is_class_constructor(r.symbol()))
         else {
-            let is_attribute = matches!(path.as_slice(), [a] if a == "Attribute")
-                || matches!(path.as_slice(), [s, a] if s == "System" && a == "Attribute");
-            if is_attribute && arg.collect_text().trim() == "()" {
+            if self.is_attribute(name) && arg.collect_text().trim() == "()" {
                 return Ok(unit());
             }
             return Err(unsupported());
@@ -518,12 +539,13 @@ impl LowerCtx {
         overrides: Option<&CstNode>,
     ) -> Result<(), String> {
         let name = clause.child_rule("Type").map(CstNode::collect_text);
-        let name = name.unwrap_or_default();
+        let name = self.unabbreviated(&name.unwrap_or_default());
         let name = name.split('<').next().unwrap_or_default().trim();
-        let is_attribute = matches!(name, "Attribute" | "System.Attribute")
-            && self.lookup_type_info(name).is_none();
-        let is_class = is_attribute || self.lookup_type_info(name).is_some_and(|i| i.is_class());
-        if !is_class {
+        // A base without arguments is that of a class that no expression makes. So is its base.
+        let is_made = clause.child_rule("Atomic").is_some();
+        let info = self.lookup_type_info(name);
+        let is_class = info.is_some_and(|i| i.is_class() || (!is_made && !i.is_interface));
+        if !is_class && !self.is_attribute(name) {
             return Err(error_at(
                 clause,
                 "unsupported member of a type: a base class",

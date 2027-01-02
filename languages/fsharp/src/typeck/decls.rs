@@ -5,9 +5,10 @@ use super::syntax::constant;
 use super::{EXN, Expected, INT, Infer, Kind, TypeDef, UNIT, names_of, tuple};
 use crate::lower::{
     ActiveKind, ParsedMemberHead, binding_active_pattern, binding_head, collect_type_member_defns,
-    declared_key, exception_name, extract_member_param_specs, extract_primary_ctor_param_specs,
-    find_first_token_kind, getter_of, is_rec_module, module_abbrev, nested_module, only_child_rule,
-    parse_member_binding_head, plain_name, setter_of, type_parameter_names, type_parameters,
+    declared_key, declares_interface, exception_name, extract_member_param_specs,
+    extract_primary_ctor_param_specs, find_first_token_kind, getter_of, is_rec_module,
+    module_abbrev, nested_module, only_child_rule, parse_member_binding_head, plain_name,
+    setter_of, type_parameter_names, type_parameters,
 };
 use mimoid_lang_common::infer::{
     DataCase, DataType, Display, RuntimeKind, RuntimeType, Scheme, free_metas,
@@ -359,6 +360,7 @@ impl Infer<'_> {
                 p.clone(),
                 TypeDef {
                     params: params.clone(),
+                    is_interface: declares_interface(td),
                     allows_null: self.allows_null || allows_null(td),
                     ..TypeDef::default()
                 },

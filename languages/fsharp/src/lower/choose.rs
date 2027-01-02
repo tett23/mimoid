@@ -117,6 +117,11 @@ impl LowerCtx {
         ) {
             return self.as_sequence(from, to, e);
         }
+        if let (Some(to), Some(from)) = (&ty, &change_from)
+            && let Some(table) = self.as_interface(from, to, &e)
+        {
+            return table;
+        }
         if is_converted {
             let expr = promote_if_needed(e.expr, e.is_float, true);
             return TypedExpr::float(expr).of_type(&Ty::con(FLOAT));
