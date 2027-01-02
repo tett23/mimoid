@@ -36,7 +36,9 @@ fi
 script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 repo_root=${MIMOID_REPO_ROOT:-$(CDPATH='' cd -- "$script_dir/../.." && pwd)}
 
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/unpack-lang-tests.XXXXXX")
+dest_debug="$repo_root/languages/$lang/target/debug"
+mkdir -p "$dest_debug"
+tmp=$(mktemp -d "$dest_debug/.unpack-lang-tests.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 
 magic=$(od -An -tx1 -N4 "$archive" | tr -d ' \n')
@@ -71,10 +73,20 @@ if [ ! -s "$tmp/executables.tsv" ] || [ ! -d "$tmp/files" ]; then
   exit 1
 fi
 
-dest_debug="$repo_root/languages/$lang/target/debug"
-mkdir -p "$dest_debug"
-cp -Rp "$tmp/files/." "$dest_debug/"
-cp -p "$tmp/executables.tsv" "$dest_debug/executables.tsv"
+# Move extracted files inside the same filesystem to avoid duplicating GBs of binaries.
+if [ -d "$tmp/files/deps" ]; then
+  mkdir -p "$dest_debug/deps"
+  for item in "$tmp/files/deps"/*; do
+    [ -e "$item" ] || continue
+    mv -f "$item" "$dest_debug/deps/"
+  done
+  rmdir "$tmp/files/deps"
+fi
+for item in "$tmp/files"/*; do
+  [ -e "$item" ] || continue
+  mv -f "$item" "$dest_debug/"
+done
+mv -f "$tmp/executables.tsv" "$dest_debug/executables.tsv"
 
 while IFS='	' read -r kind name rel; do
   [ -n "$rel" ] || continue
@@ -83,7 +95,7 @@ while IFS='	' read -r kind name rel; do
     echo "error: missing unpacked executable: $exe" >&2
     exit 1
   fi
-  chmod +x "$exe"
+  [ -x "$exe" ] || chmod +x "$exe"
 done < "$dest_debug/executables.tsv"
 
 if [ -n "$e2e_executables" ]; then

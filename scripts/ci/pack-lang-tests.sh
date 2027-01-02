@@ -80,12 +80,12 @@ cut -f3 "$tmp/stage/executables.tsv" | LC_ALL=C sort -u | while IFS= read -r rel
   fi
   dst="$tmp/stage/files/$rel"
   mkdir -p "$(dirname "$dst")"
-  cp -p "$src" "$dst"
+  ln "$src" "$dst" 2>/dev/null || cp -p "$src" "$dst"
 done
 
 mkdir -p "$(dirname "$out_archive")"
 if command -v zstd >/dev/null 2>&1; then
-  tar -cf - -C "$tmp/stage" . | zstd -q -T0 -3 -o "$out_archive"
+  tar -cf - -C "$tmp/stage" . | zstd -q -T0 -1 -o "$out_archive"
 else
   tar -czf "$out_archive" -C "$tmp/stage" .
 fi

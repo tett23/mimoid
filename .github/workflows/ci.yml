@@ -477,6 +477,7 @@ jobs:
         with:
           name: lang-tests-${{ matrix.os }}-${{ matrix.lang }}
           path: ${{ runner.temp }}/lang-tests.tar.zst
+          compression-level: 0
           retention-days: 1
       - name: Check out budget checker
         id: budget_tool

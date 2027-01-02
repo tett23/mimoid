@@ -87,6 +87,7 @@ CI はドキュメント検査（`.github/workflows/docs.yml`）とコード検�
 また `.github/workflows/ci.yml` はプルリクエストおよび `main` ブランチへのプッシュで追い越された古い実行を自動キャンセルし、`nightly.yml`、タグリリース、および `docs.yml` のプッシュ検査は最後まで実行する（[ADR 0478](docs/adr/0478-cancel-superseded-main-ci-runs.md)）。
 また `languages/<lang>/` 配下の非文書ファイルだけを変更した場合は変更された言語クレートのみを `build-languages` で OS ごとに 1 回だけコンパイルしてテストバイナリを共有し（[ADR 0479](docs/adr/0479-share-compiled-test-artifacts-across-ci-shards.md)）、通常 CI の `macos-15` 投入数を Darwin 固有検証と代表実行に絞って `ubuntu-latest` と `nightly.yml` で全量検証を保ちつつ（[ADR 0480](docs/adr/0480-rightsize-macos-ci-shards-and-linux-offload.md)）、SHA 固定の `actions/cache` v6 と `main` 限定保存の `Swatinem/rust-cache` を併用する（[ADR 0481](docs/adr/0481-add-rust-build-cache-and-unify-cache-actions.md)）。
 通常 CI の実行時間予算は 300 秒であり、[docs/budgets.md](docs/budgets.md) に定義している。
+加えて、`CI` の既定ブランチ実行完了後は `.github/workflows/budget-report.yml` が全ジョブの合計計算時間（3600 秒以下）と `macos-15` 最大キュー待ち時間（900 秒以下）を [docs/budgets-ci-run.md](docs/budgets-ci-run.md) に基づいて事後監視し、超過を `budget-violation` issue に記録する（[ADR 0482](docs/adr/0482-track-ci-total-compute-and-queue-metrics.md)）。
 
 ビルドとテストは Cargo で実行する。
 また、`scripts/build-compiler.sh` でスタンドアロンコンパイラ（`target/compiler/emetc`）を、`scripts/build-languages.sh` で `languages/` 配下の 6 言語独立コンパイラバイナリ群を生成し、`--target` と `--emit` で外部リンカなしのクロスコンパイルを実行できる。

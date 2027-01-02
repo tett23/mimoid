@@ -390,6 +390,9 @@ sh "$ci_dir/check-lowering-fallbacks.sh" "$tmp/fallbacks"
 echo '            _ => Ok(Pat::Wild),' > "$tmp/fallbacks/languages/idris2/src/lower.rs"
 assert_fail "lowering fallbacks: an unmarked fallback" sh "$ci_dir/check-lowering-fallbacks.sh" "$tmp/fallbacks"
 
+# ADR 0482: CI run compute and macOS queue metrics
+sh "$repo_root/scripts/test-ci-run-metrics.sh"
+
 # ADR 0478: cancel superseded main CI runs without cancelling nightly/release or reporting cancelled runs
 workflow_concurrency_field() {
   wf_file=$1
