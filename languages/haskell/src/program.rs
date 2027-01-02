@@ -8,8 +8,8 @@
 use crate::base_tree::library_tree;
 use crate::derive::standalone;
 use crate::extensions::{
-    ExtensionSet, HaskellExtensionScope, check_scopes, prepare_library, prepare_source_for,
-    syntax_error_hint,
+    ExtensionSet, HaskellExtensionScope, check_scopes, prepare_library, prepare_library_with,
+    prepare_source_for, syntax_error_hint,
 };
 use crate::ffi::HaskellFfi;
 use crate::infer::families::map_equalities;
@@ -2764,8 +2764,9 @@ fn load_transitive_library_imports(
     if ffi {
         queue.push(("GHC.Exts".to_owned(), 0));
     }
+    let mut deepseq_internal: Option<(String, usize)> = None;
     loop {
-        let Some((m, importer)) = queue.pop() else {
+        let Some((m, importer)) = queue.pop().or_else(|| deepseq_internal.take()) else {
             queue.extend(
                 instance_modules(loaded)
                     .filter(|m| loaded.iter().all(|l| l.name != *m))
@@ -2779,17 +2780,20 @@ fn load_transitive_library_imports(
         if loaded.iter().any(|l| l.name == m) {
             continue;
         }
+        if m == "Control.DeepSeq.Internal" && !queue.is_empty() {
+            deepseq_internal = Some((m, importer));
+            continue;
+        }
         if let Some((_, src)) = BASE_LIBRARY.iter().find(|(n, _)| *n == m) {
-            let prepared = prepare_library(src, ffi)
+            let generics =
+                m == "Control.DeepSeq.Internal" && loaded.iter().any(|l| l.name == GENERICS);
+            let prepared = prepare_library_with(src, ffi, generics)
                 .map_err(|e| format!("in the base library module {m}: {e}"))?;
             let root = library_tree(&m, ffi, &prepared.text, parse_fn)
                 .map_err(|e| format!("in the base library module {m}: {e}"))?;
-            let root = crate::derive::add_derived_instances(
-                root,
-                prepared.extensions.is_on("StrictData"),
-                parse_fn,
-            )
-            .map_err(|e| format!("in the base library module {m}: {e}"))?;
+            let root = crate::derive::add_derived_instances(root, &prepared.extensions, parse_fn)
+                .map_err(|e| format!("in the base library module {m}: {e}"))?;
+            let required = collect_required_methods(&prepared.text);
             ext.insert(m.clone(), prepared.extensions);
             let inline_hints = collect_inline_pragmas(src);
             queue.extend(imports_of(&root).into_iter().map(|m| (m, loaded.len())));
@@ -2804,7 +2808,7 @@ fn load_transitive_library_imports(
                 root,
                 path: None,
                 inline_hints,
-                required: collect_required_methods(src),
+                required,
                 has_long_string,
             });
         } else if external_modules.contains(&m) {
@@ -2846,12 +2850,9 @@ fn load_base_library_module(
         .map_err(|e| format!("in the base library module {module_name}: {e}"))?;
     let root = library_tree(module_name, false, &prepared.text, parse_fn)
         .map_err(|e| format!("in the base library module {module_name}: {e}"))?;
-    let root = crate::derive::add_derived_instances(
-        root,
-        prepared.extensions.is_on("StrictData"),
-        parse_fn,
-    )
-    .map_err(|e| format!("in the base library module {module_name}: {e}"))?;
+    let root = crate::derive::add_derived_instances(root, &prepared.extensions, parse_fn)
+        .map_err(|e| format!("in the base library module {module_name}: {e}"))?;
+    let required = collect_required_methods(&prepared.text);
     let mut ext: BTreeMap<String, ExtensionSet> = BTreeMap::new();
     ext.insert(module_name.to_owned(), prepared.extensions);
     let inline_hints = collect_inline_pragmas(src);
@@ -2863,7 +2864,7 @@ fn load_base_library_module(
         root,
         path: None,
         inline_hints,
-        required: collect_required_methods(src),
+        required,
     }];
     let external_modules: BTreeSet<String> = options
         .external_symbols
@@ -2921,12 +2922,8 @@ fn load_sources(
         crate::lower::check_reserved_names(&root).map_err(|e| with_source_path(&src.path, &e))?;
         crate::sugar::rewrite(&mut root, &prepared.extensions)
             .map_err(|e| with_source_path(&src.path, &e))?;
-        let root = crate::derive::add_derived_instances(
-            root,
-            prepared.extensions.is_on("StrictData"),
-            parse_fn,
-        )
-        .map_err(|e| with_source_path(&src.path, &e))?;
+        let root = crate::derive::add_derived_instances(root, &prepared.extensions, parse_fn)
+            .map_err(|e| with_source_path(&src.path, &e))?;
         let stem = src
             .path
             .file_stem()
@@ -2982,12 +2979,13 @@ fn add_standalone_instances(
         if !standalone::has_standalone(&loaded[i].root) {
             continue;
         }
+        let empty_ext = ExtensionSet::default();
         let modules = loaded
             .iter()
             .map(|l| {
                 let module = standalone::Module {
                     root: &l.root,
-                    strict_data: ext.get(&l.name).is_some_and(|e| e.is_on("StrictData")),
+                    extensions: ext.get(&l.name).unwrap_or(&empty_ext),
                 };
                 (l.name.as_str(), module)
             })
