@@ -87,6 +87,7 @@ CI はドキュメント検査（`.github/workflows/docs.yml`）とコード検�
 また `.github/workflows/ci.yml` はプルリクエストおよび `main` ブランチへのプッシュで追い越された古い実行を自動キャンセルし、`nightly.yml`、タグリリース、および `docs.yml` のプッシュ検査は最後まで実行する（[ADR 0478](docs/adr/0478-cancel-superseded-main-ci-runs.md)）。
 また `languages/<lang>/` 配下の非文書ファイルだけを変更した場合は変更された言語クレートのみをテストし、触れていない言語およびルート `rust` ジョブは実行しない。
 通常 CI の実行時間予算は 300 秒であり、[docs/budgets.md](docs/budgets.md) に定義している。
+加えて、`CI` の既定ブランチ実行完了後は `.github/workflows/budget-report.yml` が全ジョブの合計計算時間（3600 秒以下）と `macos-15` 最大キュー待ち時間（900 秒以下）を [docs/budgets-ci-run.md](docs/budgets-ci-run.md) に基づいて事後監視し、超過を `budget-violation` issue に記録する（[ADR 0482](docs/adr/0482-track-ci-total-compute-and-queue-metrics.md)）。
 
 ビルドとテストは Cargo で実行する。
 また、`scripts/build-compiler.sh` でスタンドアロンコンパイラ（`target/compiler/emetc`）を、`scripts/build-languages.sh` で `languages/` 配下の 6 言語独立コンパイラバイナリ群を生成し、`--target` と `--emit` で外部リンカなしのクロスコンパイルを実行できる。
