@@ -6,12 +6,12 @@ use super::syntax::{
 };
 use super::{
     ARRAY, BIGINT, BOOL, CHAR, CULTURE_INFO, DICTIONARY, ENUMERATOR, EXN, Expected, FLOAT, FLOAT32,
-    HASH_SET, INT, Infer, Kind, LAZY, LIST, NUMBER_STYLES, OBJ, OPTION, ParamSpec, REF, REF_TYPE,
-    REGEX, REGEX_MATCH, REGEX_OPTIONS, RESIZE_ARRAY, SEQ, STRING, STRING_BUILDER,
+    HASH_SET, IDICTIONARY, INT, Infer, Kind, LAZY, LIST, NUMBER_STYLES, OBJ, OPTION, ParamSpec,
+    REF, REF_TYPE, REGEX, REGEX_MATCH, REGEX_OPTIONS, RESIZE_ARRAY, SEQ, STRING, STRING_BUILDER,
     STRING_COMPARISON, STRING_SPLIT_OPTIONS, Scheme, TEXT_READER, UNICODE_CATEGORY, UNIT,
     VALUE_OPTION, argument_of, changes_to_sequence, char_change_case, char_predicate,
-    double_predicate, is_char_get_unicode_category, is_dictionary, is_hash_set, is_integer,
-    is_invariant_culture, is_lazy_create, is_object_reference_equals, is_resize_array,
+    dictionary_args, double_predicate, is_char_get_unicode_category, is_dictionary, is_hash_set,
+    is_integer, is_invariant_culture, is_lazy_create, is_object_reference_equals, is_resize_array,
     is_string_builder, is_string_concat, is_string_equals, is_string_format,
     is_string_is_null_or_empty, is_string_join, is_string_reader, is_system_string_ctor,
     is_unchecked_defaultof, numeric_bound_value, of, try_parse_target, tuple, tuple_items,
@@ -1442,6 +1442,19 @@ impl Infer<'_> {
 
     /// The type of a function that F# defines and the library here does not.
     fn builtin(&mut self, path: &[String]) -> Option<Ty> {
+        if matches!(
+            path.iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .as_slice(),
+            ["lock"] | ["Operators", "lock"] | ["Microsoft", "FSharp", "Core", "Operators", "lock"]
+        ) {
+            let ret = self.s.fresh();
+            return Some(Ty::arrows(
+                vec![self.s.fresh(), Ty::arrow(Ty::con(UNIT), ret.clone())],
+                ret,
+            ));
+        }
         let [name] = path else {
             return None;
         };
@@ -1602,6 +1615,17 @@ impl Infer<'_> {
         path: &[String],
         args: Option<(&CstNode, &CstNode)>,
     ) -> Option<Ty> {
+        if matches!(
+            path.iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .as_slice(),
+            ["lock"] | ["Operators", "lock"] | ["Microsoft", "FSharp", "Core", "Operators", "lock"]
+        ) && self.names.resolve_name(path).is_none()
+            && let Some(t) = self.builtin(path)
+        {
+            return Some(t);
+        }
         if let [name] = path
             && !self.names.is_defined(name)
             && let Some(t) = self.builtin(path)
@@ -2123,7 +2147,7 @@ impl Infer<'_> {
             if slice {
                 return t;
             }
-            if let Some((k, v)) = two_arguments_of(&t, DICTIONARY) {
+            if let Some((k, v)) = dictionary_args(&t) {
                 self.same(p, &index, k);
                 return v.clone();
             }
@@ -2157,6 +2181,11 @@ impl Infer<'_> {
         type_args: Option<(&CstNode, &CstNode)>,
     ) -> Option<Ty> {
         self.inherited_member_type(t, name, type_args, &mut BTreeSet::new())
+            .or_else(|| {
+                let (k, v) = two_arguments_of(t, DICTIONARY)?;
+                let iface = Ty::apps(Ty::con(IDICTIONARY), vec![k.clone(), v.clone()]);
+                self.inherited_member_type(&iface, name, type_args, &mut BTreeSet::new())
+            })
     }
 
     fn inherited_member_type(
@@ -2286,25 +2315,23 @@ impl Infer<'_> {
             ("Item", ..) if argument_of(&t, RESIZE_ARRAY).is_some() => {
                 argument_of(&t, RESIZE_ARRAY).unwrap().clone()
             }
-            ("Count", ..) if two_arguments_of(&t, DICTIONARY).is_some() => Ty::con(INT),
-            ("TryGetValue", ..) if two_arguments_of(&t, DICTIONARY).is_some() => {
-                let (k, v) = two_arguments_of(&t, DICTIONARY).unwrap();
+            ("Count", ..) if dictionary_args(&t).is_some() => Ty::con(INT),
+            ("TryGetValue", ..) if dictionary_args(&t).is_some() => {
+                let (k, v) = dictionary_args(&t).unwrap();
                 Ty::arrow(k.clone(), tuple(vec![Ty::con(BOOL), v.clone()]))
             }
-            ("Add", ..) if two_arguments_of(&t, DICTIONARY).is_some() => {
-                let (k, v) = two_arguments_of(&t, DICTIONARY).unwrap();
+            ("Add", ..) if dictionary_args(&t).is_some() => {
+                let (k, v) = dictionary_args(&t).unwrap();
                 Ty::arrow(tuple(vec![k.clone(), v.clone()]), Ty::con(UNIT))
             }
-            ("ContainsKey" | "Remove", ..) if two_arguments_of(&t, DICTIONARY).is_some() => {
-                let (k, _) = two_arguments_of(&t, DICTIONARY).unwrap();
+            ("ContainsKey" | "Remove", ..) if dictionary_args(&t).is_some() => {
+                let (k, _) = dictionary_args(&t).unwrap();
                 Ty::arrow(k.clone(), Ty::con(BOOL))
             }
-            ("Clear", ..) if two_arguments_of(&t, DICTIONARY).is_some() => {
+            ("Clear", ..) if dictionary_args(&t).is_some() => {
                 Ty::arrow(Ty::con(UNIT), Ty::con(UNIT))
             }
-            ("Item", ..) if two_arguments_of(&t, DICTIONARY).is_some() => {
-                two_arguments_of(&t, DICTIONARY).unwrap().1.clone()
-            }
+            ("Item", ..) if dictionary_args(&t).is_some() => dictionary_args(&t).unwrap().1.clone(),
             ("GetEnumerator", ..)
                 if [SEQ, LIST, ARRAY, "Set", HASH_SET, RESIZE_ARRAY]
                     .iter()

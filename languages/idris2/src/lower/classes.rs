@@ -7,7 +7,7 @@ use super::tables::{
     DataCtorInfo, DataInfo, IfaceInfo, Tables, has_record_body, iface_items, impl_defs,
     impl_header, impl_symbol, record_ctor_name, record_fields,
 };
-use super::{Binding, LowerCtx, TAG_TUPLE2, TypedExpr, clean_idr_name, extract_clause_lhs};
+use super::{Binding, IoMode, LowerCtx, TAG_TUPLE2, TypedExpr, clean_idr_name, extract_clause_lhs};
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, PrimOp};
 use mimoid_lang_common::ast_kit::Pat;
 use mimoid_lang_common::ir::{
@@ -422,6 +422,51 @@ impl LowerCtx {
         }
         for (method, _) in &info.iface.methods {
             let [f, x, g, v] = ["_f", "_x", "_g", "_v"].map(|n| self.fresh.fresh(n));
+            if ty_name == "IO" {
+                let (params, inner, cap) = match method.as_str() {
+                    "map" => (
+                        vec![f.clone(), x.clone()],
+                        let_in(
+                            &v,
+                            self.run_action(var(&x)),
+                            call_closure(var(&f), vec![var(&v)]),
+                        ),
+                        BTreeSet::from([f, x]),
+                    ),
+                    "pure" => (vec![x.clone()], var(&x), BTreeSet::from([x])),
+                    "<*>" => (
+                        vec![f.clone(), x.clone()],
+                        let_in(
+                            &g,
+                            self.run_action(var(&f)),
+                            let_in(
+                                &v,
+                                self.run_action(var(&x)),
+                                call_closure(var(&g), vec![var(&v)]),
+                            ),
+                        ),
+                        BTreeSet::from([f, x]),
+                    ),
+                    ">>=" => (
+                        vec![x.clone(), f.clone()],
+                        let_in(
+                            &v,
+                            self.run_action(var(&x)),
+                            self.run_action(call_closure(var(&f), vec![var(&v)])),
+                        ),
+                        BTreeSet::from([x, f]),
+                    ),
+                    _ => (
+                        vec![x.clone()],
+                        let_in(&v, self.run_action(var(&x)), self.run_action(var(&v))),
+                        BTreeSet::from([x]),
+                    ),
+                };
+                let io = self.fresh.fresh("_io");
+                let action = self.lift_closure(vec![io], inner, &cap);
+                fields.push(self.lift_closure(params, action, &BTreeSet::new()));
+                continue;
+            }
             let call = |f: &str| call_closure(var(f), vec![var(&v)]);
             let (params, body) = match method.as_str() {
                 "map" => {
@@ -843,7 +888,13 @@ impl LowerCtx {
         Some((v, info.iface.methods.get(index)?.1.clone()))
     }
 
-    fn lower_postfix_fn(&mut self, sym: &str, dicts: &[Dict], args: Vec<TypedExpr>) -> TypedExpr {
+    fn lower_postfix_fn(
+        &mut self,
+        sym: &str,
+        dicts: &[Dict],
+        args: Vec<TypedExpr>,
+        mode: IoMode,
+    ) -> TypedExpr {
         let f = self.tables.fn_types.get(sym).cloned();
         let mask = f
             .as_ref()
@@ -853,6 +904,7 @@ impl LowerCtx {
             .as_ref()
             .map(|ft| result_ty(&ft.ty).clone())
             .unwrap_or(Ty::Undetermined);
+        let returns_io = self.fn_returns_io(sym);
         let ndicts = dicts.len();
         let mut a_exprs: Vec<FrontendExpr> =
             dicts.iter().map(|d| self.lower_dict_expr(d)).collect();
@@ -867,18 +919,35 @@ impl LowerCtx {
             .chain(mask.iter().copied())
             .collect();
         let expr = if full_mask.contains(&true) {
-            self.masked_call(sym, a_exprs, total, &full_mask)
+            self.masked_call_io(sym, a_exprs, total, &full_mask, returns_io, mode)
         } else if a_exprs.is_empty() {
-            self.eta_closure(sym, Vec::new(), total)
+            self.eta_closure_io(sym, Vec::new(), total, returns_io)
         } else if a_exprs.len() < total {
             let rem = total - a_exprs.len();
-            self.partial_app(sym, a_exprs, Vec::new(), rem)
+            self.partial_app_io(sym, a_exprs, Vec::new(), rem, returns_io)
         } else if a_exprs.len() == total {
-            app(sym.to_owned(), a_exprs)
+            if returns_io {
+                match mode {
+                    IoMode::Run => app(sym.to_owned(), a_exprs),
+                    IoMode::Make => self.wrap_io_call(sym, a_exprs),
+                }
+            } else {
+                let e = app(sym.to_owned(), a_exprs);
+                if mode == IoMode::Run {
+                    self.run_action(e)
+                } else {
+                    e
+                }
+            }
         } else {
             let mut it = a_exprs.into_iter();
             let head_args: Vec<FrontendExpr> = (&mut it).take(total).collect();
-            call_closure(app(sym.to_owned(), head_args), it.collect())
+            let call = call_closure(app(sym.to_owned(), head_args), it.collect());
+            if mode == IoMode::Run {
+                self.run_action(call)
+            } else {
+                call
+            }
         };
         if args.len() < explicit_arity {
             TypedExpr::scalar(expr)
@@ -892,11 +961,12 @@ impl LowerCtx {
         &mut self,
         nm: &CstNode,
         args: Vec<TypedExpr>,
+        mode: IoMode,
     ) -> Option<Result<TypedExpr, String>> {
         match self.decision(nm)? {
-            Decision::Field { record } => Some(self.lower_projection(nm, &record, args)),
+            Decision::Field { record } => Some(self.lower_projection(nm, &record, args, mode)),
             Decision::PostfixFn { sym, dicts } => {
-                Some(Ok(self.lower_postfix_fn(&sym, &dicts, args)))
+                Some(Ok(self.lower_postfix_fn(&sym, &dicts, args, mode)))
             }
             Decision::Method { iface, index, dict } => {
                 let (v, mty) = self.method_value(&iface, index, &dict)?;
@@ -917,15 +987,18 @@ impl LowerCtx {
                     let scope = BTreeSet::from([val_name.clone()]);
                     let const_val = self.lift_closure(vec![x], var(&val_name), &scope);
                     let res = result_ty(&mty).clone();
-                    return Some(Ok(typed(
-                        let_in(&val_name, val, call_closure(v, vec![const_val, fa])),
-                        &res,
-                    )));
+                    let call = let_in(&val_name, val, call_closure(v, vec![const_val, fa]));
+                    let expr = if mode == IoMode::Run {
+                        self.run_action(call)
+                    } else {
+                        call
+                    };
+                    return Some(Ok(typed(expr, &res)));
                 }
                 if iface.rsplit('.').next() == Some("Show")
                     && matches!(raw.as_str(), "print" | "printLn")
                 {
-                    return Some(Ok(self.lower_print(v, raw == "printLn", args)));
+                    return Some(Ok(self.lower_print(v, raw == "printLn", args, mode)));
                 }
                 if iface.rsplit('.').next() == Some("Show")
                     && raw.rsplit('.').next() == Some("showArg")
@@ -968,36 +1041,65 @@ impl LowerCtx {
                     return Some(Ok(TypedExpr::scalar(e)));
                 }
                 let res = result_ty(&mty).clone();
-                Some(Ok(if args.is_empty() {
-                    typed(v, &mty)
+                if args.is_empty() {
+                    let expr = if mode == IoMode::Run && explicit_arity(&mty) == 0 {
+                        self.run_action(v)
+                    } else {
+                        v
+                    };
+                    Some(Ok(typed(expr, &mty)))
                 } else {
-                    typed(
-                        call_closure(v, args.into_iter().map(|a| a.expr).collect()),
-                        &res,
-                    )
-                }))
+                    let call = call_closure(v, args.into_iter().map(|a| a.expr).collect());
+                    let expr = if mode == IoMode::Run {
+                        self.run_action(call)
+                    } else {
+                        call
+                    };
+                    Some(Ok(typed(expr, &res)))
+                }
             }
             _ => None,
         }
     }
 
     /// `print x` or `printLn x` with the `show` of the type of `x`.
-    fn lower_print(&mut self, show: FrontendExpr, line: bool, args: Vec<TypedExpr>) -> TypedExpr {
+    fn lower_print(
+        &mut self,
+        show: FrontendExpr,
+        line: bool,
+        args: Vec<TypedExpr>,
+        mode: IoMode,
+    ) -> TypedExpr {
         let mut args = args.into_iter();
         let given = args.next().map(|a| a.expr);
-        let x = self.fresh.fresh("_x");
-        let shown = |x| call_closure(show, vec![x]);
-        let text = shown(given.clone().unwrap_or_else(|| var(&x)));
-        let print = if line {
-            mimoid_lang_common::ir::rt_println(text, &mut self.fresh)
-        } else {
-            mimoid_lang_common::ir::rt_putstr(text)
+        let print_of = |ctx: &mut Self, sh: FrontendExpr, val: FrontendExpr| {
+            let text = call_closure(sh, vec![val]);
+            if line {
+                mimoid_lang_common::ir::rt_println(text, &mut ctx.fresh)
+            } else {
+                mimoid_lang_common::ir::rt_putstr(text)
+            }
         };
         TypedExpr::scalar(match given {
-            Some(_) => print,
+            Some(val) if mode == IoMode::Run => print_of(self, show, val),
+            Some(val) => {
+                let sh = self.fresh.fresh("_sh");
+                let av = self.fresh.fresh("_x");
+                let io = self.fresh.fresh("_io");
+                let scope = BTreeSet::from([sh.clone(), av.clone()]);
+                let body = print_of(self, var(&sh), var(&av));
+                let act = self.lift_closure(vec![io], body, &scope);
+                let_in(&sh, show, let_in(&av, val, act))
+            }
             None => {
-                let dicts = self.dict_params.iter().cloned().collect();
-                self.lift_closure(vec![x], print, &dicts)
+                let sh = self.fresh.fresh("_sh");
+                let x = self.fresh.fresh("_x");
+                let io = self.fresh.fresh("_io");
+                let body = print_of(self, var(&sh), var(&x));
+                let inner_scope = BTreeSet::from([sh.clone(), x.clone()]);
+                let act = self.lift_closure(vec![io], body, &inner_scope);
+                let lam = self.lift_closure(vec![x], act, &BTreeSet::from([sh.clone()]));
+                let_in(&sh, show, lam)
             }
         })
     }
@@ -1007,6 +1109,7 @@ impl LowerCtx {
         nm: &CstNode,
         record: &str,
         args: Vec<TypedExpr>,
+        mode: IoMode,
     ) -> Result<TypedExpr, String> {
         let t = self.tables.clone();
         let f = field_name(nm);
@@ -1026,11 +1129,17 @@ impl LowerCtx {
             };
             let part = case_expr(first, vec![alt], None);
             let rest: Vec<FrontendExpr> = args.collect();
-            return Ok(TypedExpr::scalar(if rest.is_empty() {
+            let expr = if rest.is_empty() {
                 part
             } else {
                 call_closure(part, rest)
-            }));
+            };
+            let expr = if mode == IoMode::Run {
+                self.run_action(expr)
+            } else {
+                expr
+            };
+            return Ok(TypedExpr::scalar(expr));
         }
         let r = t.records.get(record).ok_or_else(|| {
             format!(
@@ -1052,10 +1161,15 @@ impl LowerCtx {
         };
         let v = app(sym, vec![first.expr]);
         let rest: Vec<FrontendExpr> = it.map(|a| a.expr).collect();
-        Ok(if rest.is_empty() {
-            typed(v, &fty)
+        let no_rest = rest.is_empty();
+        let expr = if no_rest { v } else { call_closure(v, rest) };
+        if mode == IoMode::Run {
+            return Ok(TypedExpr::scalar(self.run_action(expr)));
+        }
+        Ok(if no_rest {
+            typed(expr, &fty)
         } else {
-            TypedExpr::scalar(call_closure(v, rest))
+            TypedExpr::scalar(expr)
         })
     }
 
@@ -1064,11 +1178,14 @@ impl LowerCtx {
         &mut self,
         pp: &CstNode,
         base: TypedExpr,
+        mode: IoMode,
     ) -> Result<TypedExpr, String> {
         match self.decision(pp) {
-            Some(Decision::Field { record }) => self.lower_projection(pp, &record, vec![base]),
+            Some(Decision::Field { record }) => {
+                self.lower_projection(pp, &record, vec![base], mode)
+            }
             Some(Decision::PostfixFn { sym, dicts }) => {
-                Ok(self.lower_postfix_fn(&sym, &dicts, vec![base]))
+                Ok(self.lower_postfix_fn(&sym, &dicts, vec![base], mode))
             }
             _ => self.refuse(
                 pp,
@@ -1255,13 +1372,20 @@ impl LowerCtx {
                 .map(|i| self.fresh.fresh(&format!("_me{i}")))
                 .collect();
             scope.extend(extra.iter().cloned());
-            let body =
-                self.lower_clause_applied(clauses[0], &pvars, &extra, &method_env, &scope)?;
+            let body = self.lower_clause_applied(
+                clauses[0],
+                &pvars,
+                &extra,
+                &method_env,
+                &scope,
+                IoMode::Make,
+            )?;
             let mut ps = pvars;
             ps.extend(extra);
             (ps, body)
         } else {
-            let body = self.lower_clause_list(clauses, &pvars, &[], &method_env, &scope)?;
+            let body =
+                self.lower_clause_list_in(clauses, &pvars, &[], &method_env, &scope, IoMode::Make)?;
             (pvars, body)
         };
         self.dict_params = prev;
@@ -1281,6 +1405,7 @@ impl LowerCtx {
         extra: &[String],
         outer_env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
+        mode: IoMode,
     ) -> Result<FrontendExpr, String> {
         let ca = clause.child_rule("ClauseAt").ok_or("clause")?;
         let rhs = ca.child_rule("ParseRHS").ok_or("clause")?;
@@ -1288,7 +1413,12 @@ impl LowerCtx {
         self.drop_erased(&mut pats, pvars);
         if !pats.iter().all(|p| matches!(p, Pat::Var(_) | Pat::Wild)) {
             let f = self.lower_clause_list(&[clause], pvars, &[], outer_env, scope)?;
-            return Ok(call_closure(f, extra.iter().map(var).collect()));
+            let call = call_closure(f, extra.iter().map(var).collect());
+            return Ok(if mode == IoMode::Run {
+                self.run_action(call)
+            } else {
+                call
+            });
         }
         let (mut env, tested) = self.with_implicit_names(ca, outer_env);
         self.check_tested(&[(tested, &pats)])?;
@@ -1313,14 +1443,16 @@ impl LowerCtx {
                 param_is_float: &[],
                 outer: outer_env,
             };
-            let f = self.lower_with(ca, &frame, &env, scope)?;
-            return Ok(call_closure(
-                f,
-                extra_args.into_iter().map(|a| a.expr).collect(),
-            ));
+            let f = self.lower_with(ca, &frame, &env, scope, IoMode::Make)?;
+            let call = call_closure(f, extra_args.into_iter().map(|a| a.expr).collect());
+            return Ok(if mode == IoMode::Run {
+                self.run_action(call)
+            } else {
+                call
+            });
         }
         let Some(te) = rhs.child_rule("TypeExpr") else {
-            return self.lower_parse_rhs(rhs, &env, scope);
+            return self.lower_parse_rhs_in(rhs, &env, scope, mode);
         };
         if let Some(ae) = te
             .child_rule("Expr")
@@ -1330,13 +1462,17 @@ impl LowerCtx {
             .and_then(|o| o.child_rule("AppExpr"))
             .filter(|a| a.child_rule("SimpleExpr").is_some())
         {
-            return Ok(self.lower_app_expr_extra(ae, &env, scope, extra_args)?.expr);
+            return Ok(self
+                .lower_app_expr_extra(ae, &env, scope, extra_args, mode)?
+                .expr);
         }
         let f = self.lower_type_expr(te, &env, scope)?.expr;
-        Ok(call_closure(
-            f,
-            extra_args.into_iter().map(|a| a.expr).collect(),
-        ))
+        let call = call_closure(f, extra_args.into_iter().map(|a| a.expr).collect());
+        Ok(if mode == IoMode::Run {
+            self.run_action(call)
+        } else {
+            call
+        })
     }
 
     /// An implementation: a function from the context dictionaries to the dictionary.
@@ -1988,12 +2124,14 @@ impl LowerCtx {
     /// A call of `sym` with the arguments `args` (`total` in all, `mask` marking the
     /// erased ones): the erased arguments are dropped; with fewer arguments, a closure
     /// takes the rest.
-    pub(super) fn masked_call(
+    pub(super) fn masked_call_io(
         &mut self,
         sym: &str,
         args: Vec<FrontendExpr>,
         total: usize,
         mask: &[bool],
+        returns_io: bool,
+        mode: IoMode,
     ) -> FrontendExpr {
         let erased = |i: usize| mask.get(i).copied().unwrap_or(false);
         if args.len() >= total {
@@ -2006,11 +2144,22 @@ impl LowerCtx {
                     kept.push(a);
                 }
             }
+            if returns_io && rest.is_empty() {
+                return match mode {
+                    IoMode::Run => app(sym.to_owned(), kept),
+                    IoMode::Make => self.wrap_io_call(sym, kept),
+                };
+            }
             let call = app(sym.to_owned(), kept);
-            return if rest.is_empty() {
+            let expr = if rest.is_empty() {
                 call
             } else {
                 call_closure(call, rest)
+            };
+            return if mode == IoMode::Run {
+                self.run_action(expr)
+            } else {
+                expr
             };
         }
         let pap = self.fresh.fresh(&format!("_pap_{sym}"));
@@ -2019,7 +2168,7 @@ impl LowerCtx {
             .map(|_| self.fresh.fresh("_pa"))
             .collect();
         let all: Vec<&String> = sup.iter().chain(rem.iter()).collect();
-        let call_args = all
+        let call_args: Vec<FrontendExpr> = all
             .iter()
             .enumerate()
             .filter(|(i, _)| !erased(*i))
@@ -2027,12 +2176,15 @@ impl LowerCtx {
             .collect();
         let mut params = sup.clone();
         params.extend(rem);
-        self.funcs.push(simple_fn(
-            pap.clone(),
-            false,
-            params,
-            app(sym.to_owned(), call_args),
-        ));
+        let pap_body = if returns_io {
+            let io = self.fresh.fresh("_io");
+            let scope: BTreeSet<String> = params.iter().cloned().collect();
+            self.lift_closure(vec![io], app(sym.to_owned(), call_args), &scope)
+        } else {
+            app(sym.to_owned(), call_args)
+        };
+        self.funcs
+            .push(simple_fn(pap.clone(), false, params, pap_body));
         let mut res = closure(pap, sup.iter().map(var).collect());
         for (v, e) in sup.into_iter().zip(args).rev() {
             res = let_in(v, e, res);

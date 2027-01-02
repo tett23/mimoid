@@ -94,6 +94,7 @@ package scala {
     def withFilter(p: A => Boolean): VectorFilter[A] = new VectorFilter[A](items, p)
     def ++(that: Vector[A]): Vector[A] = new Vector[A](items.concat(that.items))
     def toList: List[A] = items
+    def toArray: Array[A] = items.toArray
   }
 
   class VectorFilter[A](val items: List[A], val p: A => Boolean) {

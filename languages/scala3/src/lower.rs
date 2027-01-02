@@ -83,6 +83,7 @@ const WRITER: &str = "scala__runtime__Writer";
 const BYTE_BUFFER: &str = "scala__runtime__ByteBuffer";
 const JPATH: &str = "scala__runtime__JPath";
 const RANDOM: &str = "scala__util__Random";
+const REGEX: &str = "scala__util__matching__Regex";
 const JITERATOR: &str = "scala__runtime__JIterator";
 const JITERABLE: &str = "scala__runtime__JIterable";
 const JLIST: &str = "scala__runtime__JList";
@@ -428,6 +429,7 @@ fn collect_stats(module: &ModulePath, stats: &[&CstNode], out: &mut InterfaceMod
                 tmpl,
                 public,
                 is_implicit,
+                &overloads,
                 &mut given_idx,
                 &mut ext_idx,
                 &mut names,
@@ -447,6 +449,40 @@ fn has_main_annotation(stat: &CstNode) -> bool {
             .iter()
             .filter_map(|a| a.child_rule("SimpleType1"))
             .any(|ty| matches!(ty.collect_text().trim(), "main" | "scala.main"))
+    })
+}
+
+fn main_uses_cli_args(dd: &CstNode) -> bool {
+    let Some((pname, _, _)) = dd
+        .child_rule("DefParamClauses")
+        .and_then(|c| extract_def_params(c).into_iter().next())
+    else {
+        return false;
+    };
+    fn scan(node: &CstNode, pname: &str) -> bool {
+        if node.kind == "SimpleExpr"
+            && let Some(se0) = node.child_rule("SimpleExpr0")
+            && se0.collect_text().trim() == pname
+        {
+            let tails = node.child_rules("SimpleExprTail");
+            if tails.len() == 1
+                && tails[0].child_rule("Id").map(node_id_text).as_deref() == Some("length")
+                && tails[0].child_rule("ArgumentExprs").is_none()
+            {
+                return false;
+            }
+            return true;
+        }
+        if node.kind == "Id" && node_id_text(node) == pname {
+            return true;
+        }
+        node.children.iter().any(|c| scan(c, pname))
+    }
+    dd.children.iter().any(|c| {
+        !matches!(
+            c.kind.as_str(),
+            "Id" | "DefParamClauses" | "DefTypeParamClause" | "Type"
+        ) && scan(c, &pname)
     })
 }
 
@@ -478,6 +514,7 @@ fn collect_tmpl(
     tmpl: &CstNode,
     public: bool,
     is_implicit: bool,
+    overloaded: &BTreeSet<String>,
     given_idx: &mut usize,
     ext_idx: &mut usize,
     names: &mut Vec<ExportedName>,
@@ -542,24 +579,35 @@ fn collect_tmpl(
                 ClassKind::Class
             };
             let meta = build_class_meta(module, &symbol, kind, cd);
-            if matches!(kind, ClassKind::CaseClass)
+            let ctor_exported = if matches!(kind, ClassKind::CaseClass)
                 || (kind == ClassKind::Class && !meta.has_body_defs && meta.parent_refs.is_empty())
             {
-                names.push(ctor_export(
+                Some(ctor_export(
                     name.clone(),
                     symbol.clone(),
                     fields.len(),
                     public,
-                ));
+                ))
             } else if kind != ClassKind::Trait {
-                names.push(ExportedName {
+                Some(ExportedName {
                     name: name.clone(),
                     symbol: format!("{symbol}__new"),
                     kind: NameKind::Function {
                         arity: meta.ctor_params.len(),
                     },
                     public,
-                });
+                })
+            } else {
+                None
+            };
+            if let Some(exported) = ctor_exported {
+                if overloaded.contains(&name) {
+                    names.push(ExportedName {
+                        name: format!("{OVERLOAD_EXPORT}{}", exported.symbol),
+                        ..exported.clone()
+                    });
+                }
+                names.push(exported);
             }
             if is_implicit && let Some(recv_ty) = extract_first_cls_param_ty(cd) {
                 for m in &meta.methods {
@@ -589,7 +637,9 @@ fn collect_tmpl(
             let mut nested_names = Vec::new();
             let mut nested_given = 0usize;
             let mut nested_ext = 0usize;
-            for ts in template_stats(cd) {
+            let nested_stats = template_stats(cd);
+            let nested_overloads = overloaded_defs(&nested_stats);
+            for ts in nested_stats {
                 if let Some(def) = ts.child_rule("Def")
                     && let Some(nested_tmpl) = def.child_rule("TmplDef")
                     && nested_tmpl.child_rule("ClassDef").is_some()
@@ -599,6 +649,7 @@ fn collect_tmpl(
                         nested_tmpl,
                         !is_private(ts),
                         stat_has_keyword(ts, "implicit"),
+                        &nested_overloads,
                         &mut nested_given,
                         &mut nested_ext,
                         &mut nested_names,
@@ -691,6 +742,7 @@ fn collect_object(
                 tmpl,
                 public,
                 is_implicit,
+                &overloads,
                 &mut given_idx,
                 &mut ext_idx,
                 &mut names,
@@ -705,14 +757,25 @@ fn collect_object(
 fn overloaded_defs(stats: &[&CstNode]) -> BTreeSet<String> {
     let mut seen = BTreeSet::new();
     let mut overloaded = BTreeSet::new();
-    for id in stats.iter().filter_map(|stat| {
-        stat.child_rule("Def")?
-            .child_rule("DefDef")?
-            .child_rule("Id")
-    }) {
-        let name = node_id_text(id);
-        if !seen.insert(name.clone()) {
-            overloaded.insert(name);
+    for stat in stats {
+        let Some(def) = stat.child_rule("Def") else {
+            continue;
+        };
+        let id = def
+            .child_rule("DefDef")
+            .and_then(|dd| dd.child_rule("Id"))
+            .or_else(|| {
+                let tmpl = def.child_rule("TmplDef")?;
+                if has_kw(tmpl, "trait") {
+                    return None;
+                }
+                tmpl.child_rule("ClassDef")?.child_rule("Id")
+            });
+        if let Some(id) = id {
+            let name = node_id_text(id);
+            if !seen.insert(name.clone()) {
+                overloaded.insert(name);
+            }
         }
     }
     overloaded
@@ -2205,6 +2268,26 @@ impl TypedExpr {
 }
 
 type EnumMethodEntry = Vec<(String, String, u32, usize)>;
+type CaseClassMethodEntry = Vec<(String, String, u32, usize, usize)>;
+
+#[derive(Clone)]
+struct PendingExtractor {
+    var_name: String,
+    target: ExtractorTarget,
+    is_seq: bool,
+    arg_pats: Vec<Pat>,
+    elem_ty: Ty,
+}
+
+#[derive(Clone)]
+enum ExtractorTarget {
+    ModuleFn(ExportedName),
+    ValueMethod {
+        parts: Vec<String>,
+        class_sym: String,
+        method: String,
+    },
+}
 type ValMetaEntry = (ScalaValKind, bool, bool, bool);
 type PlaceholderBinding = (String, Option<String>, Ty);
 
@@ -2278,12 +2361,14 @@ pub(crate) struct LowerCtx {
     /// Static return class symbol for functions/methods.
     fn_ret_class: BTreeMap<String, String>,
     /// Currently lowered class/trait/anonymous class symbol and its `this` IR var.
-    current_class: Option<String>,
+    pub(crate) current_class: Option<String>,
     current_this: Option<String>,
     /// All method/field names defined on any class/trait in `NameEnv`.
     all_class_members: Rc<BTreeSet<String>>,
     /// Enum methods indexed by method name -> `(enum_sym, case_ctor_sym, tag, arity)`.
     enum_by_method: Rc<BTreeMap<String, EnumMethodEntry>>,
+    /// Case class own/inherited methods indexed by method name -> `(fn_sym, ctor_sym, tag, ctor_arity, method_arity)`.
+    case_class_by_method: Rc<BTreeMap<String, CaseClassMethodEntry>>,
     /// Implicit candidates (`given` / `implicit`) across all inputs (ADR 0071).
     given_cands: Rc<Vec<ImplicitCandidate>>,
     /// Extension method candidates (`extension` / `implicit class`) across all inputs (ADR 0071).
@@ -2357,6 +2442,7 @@ impl LowerCtx {
         let mut all_class_members = BTreeSet::new();
         let mut enum_by_method: BTreeMap<String, Vec<(String, String, u32, usize)>> =
             BTreeMap::new();
+        let mut case_class_by_method: BTreeMap<String, CaseClassMethodEntry> = BTreeMap::new();
         for m in class_metas.values() {
             for f in &m.ctor_params {
                 all_class_members.insert(f.name.clone());
@@ -2370,6 +2456,52 @@ impl LowerCtx {
                     let entry = enum_by_method.entry(meth.name.clone()).or_default();
                     for (csym, tag, arity) in &m.enum_cases {
                         entry.push((m.symbol.clone(), csym.clone(), *tag, *arity));
+                    }
+                }
+            }
+            if m.kind == ClassKind::CaseClass {
+                let tag = ctor_hash(&m.symbol);
+                let ctor_arity = cases::layout(m).map_or(m.ctor_params.len(), |l| l.fields.len());
+                let mut seen_methods = BTreeSet::new();
+                for meth in &m.methods {
+                    if !meth.is_abstract {
+                        seen_methods.insert(meth.name.clone());
+                        case_class_by_method
+                            .entry(meth.name.clone())
+                            .or_default()
+                            .push((
+                                format!("{}__{}", m.symbol, meth.name),
+                                m.symbol.clone(),
+                                tag,
+                                ctor_arity,
+                                meth.arity,
+                            ));
+                    }
+                }
+                let lin = linearized_ancestors(&m.symbol, &class_metas);
+                for anc_sym in lin.iter().rev() {
+                    if anc_sym == &m.symbol {
+                        continue;
+                    }
+                    let Some(anc_meta) = class_metas.get(anc_sym) else {
+                        continue;
+                    };
+                    for meth in &anc_meta.methods {
+                        if !(anc_sym == "scala__Throwable" && meth.name == exceptions::GET_MESSAGE)
+                            && !meth.is_abstract
+                            && seen_methods.insert(meth.name.clone())
+                        {
+                            case_class_by_method
+                                .entry(meth.name.clone())
+                                .or_default()
+                                .push((
+                                    format!("{}__inh_{}", m.symbol, meth.name),
+                                    m.symbol.clone(),
+                                    tag,
+                                    ctor_arity,
+                                    meth.arity,
+                                ));
+                        }
                     }
                 }
             }
@@ -2413,6 +2545,7 @@ impl LowerCtx {
             current_this: None,
             all_class_members: Rc::new(all_class_members),
             enum_by_method: Rc::new(enum_by_method),
+            case_class_by_method: Rc::new(case_class_by_method),
             given_cands: Rc::new(given_cands),
             ext_cands: Rc::new(ext_cands),
             def_sigs: Rc::new(def_sigs),
@@ -2484,6 +2617,7 @@ impl LowerCtx {
             current_this: self.current_this.clone(),
             all_class_members: self.all_class_members.clone(),
             enum_by_method: self.enum_by_method.clone(),
+            case_class_by_method: self.case_class_by_method.clone(),
             given_cands: self.given_cands.clone(),
             ext_cands: self.ext_cands.clone(),
             def_sigs: self.def_sigs.clone(),
@@ -3128,10 +3262,25 @@ impl LowerCtx {
         })
     }
 
+    fn can_access_private(&self, module: &ModulePath) -> bool {
+        if self.module_path.0.starts_with(&module.0) {
+            return true;
+        }
+        if let Some(ref cur_cls) = self.current_class
+            && let Some((last, parent)) = module.0.split_last()
+        {
+            let parent_mod = ModulePath(parent.to_vec());
+            if qualified_symbol(&parent_mod, last) == *cur_cls {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Resolve a qualified name `M.f` (or `M.f.g...`, where the parts after `f` are member
     /// accesses on its value): the longest prefix that names a module, then the member in
-    /// it. Private members are found only from the module itself and the modules inside
-    /// it. Returns the definition and the number of parts it covers.
+    /// it. Private members are found only from the module itself, the modules inside
+    /// it, and its companion class. Returns the definition and the number of parts it covers.
     pub(crate) fn resolve_qualified(
         &self,
         parts: &[String],
@@ -3139,7 +3288,7 @@ impl LowerCtx {
     ) -> Option<(ExportedName, usize)> {
         (1..parts.len()).rev().find_map(|k| {
             let m = self.resolve_module_ref(&parts[..k])?;
-            let private_ok = self.module_path.0.starts_with(&m.0);
+            let private_ok = self.can_access_private(&m);
             self.find_in(&m, &parts[k], !private_ok, want)
                 .map(|n| (n, k + 1))
         })
@@ -3262,7 +3411,8 @@ impl LowerCtx {
                 expr: self.call_of(&n.symbol, arg_exprs),
                 is_float: self.fn_ret_float.get(&n.symbol).copied().unwrap_or(false)
                     || self.val_metas.get(&n.symbol).is_some_and(|v| v.1),
-                is_array: self.val_metas.get(&n.symbol).is_some_and(|v| v.2),
+                is_array: self.val_metas.get(&n.symbol).is_some_and(|v| v.2)
+                    || out_ty.head_con() == Some("Array"),
                 is_str: self.val_metas.get(&n.symbol).is_some_and(|v| v.3),
                 is_fn: false,
                 class_sym: ret_cs,
@@ -3526,11 +3676,21 @@ impl LowerCtx {
         } else {
             // main(args: Array[String]): a function without parameters for `mimoid_entry`.
             let wrap = generated_symbol(&self.module_path, self.input_index, "main_entry0");
+            let args_vec = if params == 1 && main_uses_cli_args(dd) {
+                vec![app("scala__runtime__CliArgs__cliArgs", Vec::new())]
+            } else if params == 1 {
+                vec![prim(
+                    PrimOp::ArrayNew,
+                    vec![int(0), str_lit("")], // default: unused or length-only main keeps empty Array[String] without CLI host effect
+                )]
+            } else {
+                vec![int(0); params] // default: multi-parameter main has no CLI host effect
+            };
             self.funcs.push(simple_fn(
                 wrap.clone(),
                 true,
                 Vec::new(),
-                app(symbol, vec![int(0); params]), // default: the command line is not passed
+                app(symbol, args_vec),
             ));
             wrap
         };
@@ -4745,6 +4905,13 @@ impl LowerCtx {
 
         if let Some(p2) = pd.child_rule("Pattern2") {
             let pat = self.lower_pattern2(p2)?;
+            let mut pat_tys = BTreeMap::new();
+            let rhs_ty = if rhs.ty != Ty::Undetermined {
+                rhs.ty.clone()
+            } else {
+                rhs.known_type()
+            };
+            self.collect_pat_var_tys(&pat, &rhs_ty, &mut pat_tys);
             let sv = self.fresh.fresh("_ps");
             let mut s2 = scope.clone();
             s2.insert(sv.clone());
@@ -4757,12 +4924,24 @@ impl LowerCtx {
                 Box::new(move |pat_env, pat_scope, fr| {
                     let mut env2 = env_c;
                     for (raw, pv) in pat_env {
+                        let vty = pat_tys.get(raw).cloned().unwrap_or(Ty::Undetermined);
+                        let is_float = is_float_type_text(vty.head_con().unwrap_or_default());
+                        let is_array = vty.head_con() == Some("Array");
+                        if vty != Ty::Undetermined {
+                            sub.var_tys.insert(pv.clone(), vty.clone());
+                        }
+                        if let Some(hc) = vty.head_con()
+                            && !is_primitive_type(&vty)
+                            && let Some(cs) = sub.resolve_class_by_parts(&[hc.to_owned()])
+                        {
+                            sub.var_classes.insert(pv.clone(), cs);
+                        }
                         env2.insert(
                             raw.clone(),
                             Binding::Val {
                                 var: pv.clone(),
-                                is_float: false,
-                                is_array: false,
+                                is_float,
+                                is_array,
                             },
                         );
                     }
@@ -4878,7 +5057,8 @@ impl LowerCtx {
         for (index, definition) in auxiliary_defs(&template_stats(cd)).enumerate() {
             self.lower_auxiliary_constructor(&meta, index, definition)?;
         }
-        if meta.kind == ClassKind::CaseClass && meta.has_body_defs {
+        if meta.kind == ClassKind::CaseClass && (meta.has_body_defs || !meta.parent_refs.is_empty())
+        {
             self.lower_case_class_methods(&meta, cd)?;
         }
         if meta.kind == ClassKind::CaseClass {
@@ -5078,7 +5258,10 @@ impl LowerCtx {
                 continue;
             };
             for m in &anc_meta.methods {
-                if !m.is_abstract && !own_methods.contains(&m.name) {
+                if !(anc_sym == "scala__Throwable" && m.name == exceptions::GET_MESSAGE)
+                    && !m.is_abstract
+                    && !own_methods.contains(&m.name)
+                {
                     if let Some(slot) = inherited.iter_mut().find(|(_, em)| em.name == m.name) {
                         *slot = (anc_sym.clone(), m.clone());
                     } else {
@@ -5258,7 +5441,23 @@ impl LowerCtx {
                 if !m.is_abstract {
                     let key = vt_key_method(&m.name);
                     let m_fn = format!("{anc_sym}__{}", m.name);
-                    vt_entries.insert(key, mimoid_lang_common::ir::closure(m_fn, Vec::new()));
+                    let clo = if anc_sym == &meta.symbol && !fbinds.is_empty() {
+                        let mut c_params = vec![self.fresh.fresh("_vt_this")];
+                        let mut call_args = vec![make_con(
+                            tag,
+                            &meta.symbol,
+                            fbinds.iter().map(var).collect(),
+                        )];
+                        for i in 0..m.arity {
+                            let p = self.fresh.fresh(&format!("_vp_{i}"));
+                            call_args.push(var(&p));
+                            c_params.push(p);
+                        }
+                        self.lift_closure(c_params, app(m_fn, call_args), &field_scope)
+                    } else {
+                        mimoid_lang_common::ir::closure(m_fn, Vec::new())
+                    };
+                    vt_entries.insert(key, clo);
                 }
             }
         }
@@ -6738,13 +6937,18 @@ impl LowerCtx {
             let mut env2 = env.clone();
             let mut scope2 = scope.clone();
             let pvars = self.bind_fun_params(fp, &mut env2, &mut scope2);
-            let body_e = self
-                .inside(Place::Closure, |ctx| ctx.lower_body(body, &env2, &scope2))?
-                .expr;
-            let (pvars, body_e) = self.untupled(fp, pvars, body_e);
+            let body_te =
+                self.inside(Place::Closure, |ctx| ctx.lower_body(body, &env2, &scope2))?;
+            let body_ty = body_te.known_type();
+            let (pvars, body_e) = self.untupled(fp, pvars, body_te.expr);
+            let fn_ty = if body_ty == Ty::Undetermined {
+                Ty::Undetermined
+            } else {
+                Ty::arrows(vec![Ty::Undetermined; pvars.len()], body_ty)
+            };
             return Ok(TypedExpr::func(
                 self.lift_closure(pvars, body_e, scope),
-                Ty::Undetermined,
+                fn_ty,
             ));
         }
         if let Some(e1) = node.child_rule("Expr1") {
@@ -7148,11 +7352,52 @@ impl LowerCtx {
             })
     }
 
+    fn collect_pat_var_tys(&self, pat: &Pat, ty: &Ty, out: &mut BTreeMap<String, Ty>) {
+        match pat {
+            Pat::Var(name) => {
+                if *ty != Ty::Undetermined {
+                    out.insert(name.clone(), ty.clone());
+                }
+            }
+            Pat::As(name, inner) => {
+                if *ty != Ty::Undetermined {
+                    out.insert(name.clone(), ty.clone());
+                }
+                self.collect_pat_var_tys(inner, ty, out);
+            }
+            Pat::Con { ctor, args, .. } => {
+                let (head, ty_args) = ty.spine();
+                let hc = head.head_con().unwrap_or_default();
+                if ctor.starts_with("_Tuple") && hc == ctor {
+                    for (arg_pat, arg_ty) in args.iter().zip(ty_args) {
+                        self.collect_pat_var_tys(arg_pat, arg_ty, out);
+                    }
+                } else if ctor == "Some" && hc == "Option" && args.len() == 1 && ty_args.len() == 1
+                {
+                    self.collect_pat_var_tys(&args[0], ty_args[0], out);
+                } else if ctor == "_Cons" && hc == "List" && args.len() == 2 && ty_args.len() == 1 {
+                    self.collect_pat_var_tys(&args[0], ty_args[0], out);
+                    self.collect_pat_var_tys(&args[1], ty, out);
+                } else if let Some(meta) = self.class_metas.get(ctor) {
+                    for (arg_pat, field) in args.iter().zip(&meta.ctor_params) {
+                        let fty = crate::typeck::parse_type_text(&field.ty, &BTreeSet::new());
+                        self.collect_pat_var_tys(arg_pat, &fty, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// `expr` with the type `ty` if it is one that no type parameter can stand for.
     fn with_known_ty(&self, expr: FrontendExpr, ty: Ty) -> TypedExpr {
         let known = match &ty {
             Ty::App(head, elem) => {
                 (head.head_con() == Some("Array") && is_primitive_type(elem))
+                    || head.head_con().is_some_and(|h| {
+                        h.starts_with("_Tuple")
+                            || self.resolve_class_by_parts(&[h.to_owned()]).is_some()
+                    })
                     || matches!(
                         head.head_con(),
                         Some(
@@ -7171,6 +7416,9 @@ impl LowerCtx {
             }
             ty => {
                 is_primitive_type(ty)
+                    || ty
+                        .head_con()
+                        .is_some_and(|h| self.resolve_class_by_parts(&[h.to_owned()]).is_some())
                     || matches!(
                         ty.head_con(),
                         Some(
@@ -8335,6 +8583,21 @@ impl LowerCtx {
                         cname,
                     ));
                 }
+                if matches!(ty_parts.join(".").as_str(), "String" | "java.lang.String") {
+                    if args.is_empty() {
+                        return Ok(TypedExpr::text(str_lit("")));
+                    }
+                    if args.len() == 1 {
+                        let arg = args.into_iter().next().unwrap();
+                        if arg.is_text() {
+                            return Ok(TypedExpr::text(arg.expr));
+                        }
+                        let module = ModulePath::from_dotted("scala.runtime.StringOrder");
+                        let s = app(qualified_symbol(&module, "fromChars"), vec![arg.expr]);
+                        return Ok(TypedExpr::text(s));
+                    }
+                    return self.reject_expr(nb);
+                }
                 if matches!(
                     ty_parts.join(".").as_str(),
                     "StringBuilder"
@@ -8887,45 +9150,84 @@ impl LowerCtx {
         Ok(TypedExpr::scalar(call_function(callee.expr, args)))
     }
 
+    pub(crate) fn overload_base(symbol: &str) -> &str {
+        symbol
+            .split_once(OVERLOAD_SUFFIX)
+            .map(|(b, _)| b)
+            .or_else(|| symbol.strip_suffix("__new"))
+            .unwrap_or(symbol)
+    }
+
+    fn overload_param_types(&self, candidate: &ExportedName) -> Option<Vec<Ty>> {
+        if let Some(sig) = self.def_sigs.get(&candidate.symbol) {
+            return Some(sig.explicit_params.clone());
+        }
+        if matches!(candidate.kind, NameKind::Constructor { .. })
+            || candidate.symbol.ends_with("__new")
+        {
+            let cls_sym = candidate
+                .symbol
+                .strip_suffix("__new")
+                .unwrap_or(&candidate.symbol);
+            if let Some(meta) = self.class_metas.get(cls_sym) {
+                let tparams: BTreeSet<String> = self
+                    .env
+                    .inference
+                    .classes
+                    .get(cls_sym)
+                    .map(|(ps, _)| ps.iter().cloned().collect())
+                    .unwrap_or_default();
+                return Some(
+                    meta.ctor_params
+                        .iter()
+                        .map(|p| {
+                            let ty = crate::typeck::parse_type_text(&p.ty, &tparams);
+                            if matches!(ty, Ty::Var(_)) {
+                                Ty::Undetermined
+                            } else {
+                                ty
+                            }
+                        })
+                        .collect(),
+                );
+            }
+        }
+        None
+    }
+
     fn select_module_overload(
         &self,
         first: &ExportedName,
         args: &[TypedExpr],
         node: &CstNode,
     ) -> Result<Option<ExportedName>, String> {
-        let Some((base, _)) = first.symbol.split_once(OVERLOAD_SUFFIX) else {
-            return Ok(None);
-        };
-        let types = args.iter().map(overload_argument_type).collect::<Vec<_>>();
-        let mut matching = self
+        let base = Self::overload_base(&first.symbol);
+        let candidates: Vec<&ExportedName> = self
             .env
             .modules
             .iter()
             .flat_map(|(path, entry)| {
-                let visible = self.scopes.iter().any(|s| &s.path == path);
+                let visible =
+                    self.scopes.iter().any(|s| &s.path == path) || self.can_access_private(path);
                 entry.names.iter().filter(move |candidate| {
                     candidate.name.starts_with(OVERLOAD_EXPORT)
                         && (candidate.public || visible)
-                        && candidate
-                            .symbol
-                            .split_once(OVERLOAD_SUFFIX)
-                            .is_some_and(|(b, _)| b == base)
+                        && Self::overload_base(&candidate.symbol) == base
                 })
             })
-            .filter(|candidate| {
-                self.def_sigs.get(&candidate.symbol).is_some_and(|sig| {
-                    sig.explicit_params.len() == types.len()
-                        && sig
-                            .explicit_params
-                            .iter()
-                            .zip(&types)
-                            .all(|(param, actual)| {
-                                param == actual
-                                    || *param == Ty::Undetermined
-                                    || *actual == Ty::Undetermined
-                            })
-                })
-            });
+            .collect();
+        if candidates.is_empty() && !first.symbol.contains(OVERLOAD_SUFFIX) {
+            return Ok(None);
+        }
+        let types = args.iter().map(overload_argument_type).collect::<Vec<_>>();
+        let mut matching = candidates.into_iter().filter(|candidate| {
+            self.overload_param_types(candidate).is_some_and(|params| {
+                params.len() == types.len()
+                    && params.iter().zip(&types).all(|(param, actual)| {
+                        param == actual || *param == Ty::Undetermined || *actual == Ty::Undetermined
+                    })
+            })
+        });
         let span = node.span.start;
         let name = &first.name;
         let Some(selected) = matching.next() else {
@@ -9076,7 +9378,7 @@ impl LowerCtx {
                 if let Some(te) = self.try_lower_collection_ctor(&m.0.join("."), &args) {
                     return Ok(te);
                 }
-                let private_ok = self.module_path.0.starts_with(&m.0);
+                let private_ok = self.can_access_private(&m);
                 if let Some(apply) = self.find_in(&m, "apply", !private_ok, any_kind) {
                     return self.call_resolved(&apply, parts, ends, args, has_explicit_using, node);
                 }
@@ -9107,7 +9409,7 @@ impl LowerCtx {
                 if let Some(te) = self.try_lower_collection_ctor(&m.0.join("."), &args) {
                     return Ok(te);
                 }
-                let private_ok = self.module_path.0.starts_with(&m.0);
+                let private_ok = self.can_access_private(&m);
                 if let Some(apply) = self.find_in(&m, "apply", !private_ok, any_kind) {
                     return self.call_resolved(&apply, parts, ends, args, has_explicit_using, node);
                 }
@@ -10007,6 +10309,17 @@ impl LowerCtx {
                 _ => {}
             }
         }
+        if method == "trim" && recv.is_text() && args.is_empty() {
+            return self.lower_property(recv, "trim", node);
+        }
+        if method == "stripMargin" && recv.is_text() && args.is_empty() {
+            return self.lower_property(recv, "stripMargin", node);
+        }
+        if method == "replaceAll" && recv.is_text() && args.len() == 2 {
+            let pat = self.compile_pattern(node, &args[0..1])?;
+            let matcher = self.pattern_matcher(pat, recv);
+            return Ok(self.matcher_replace_all(matcher, args[1].clone()));
+        }
         if args.is_empty()
             && matches!(
                 method,
@@ -10099,24 +10412,27 @@ impl LowerCtx {
             let read = self.array_get(recv.expr, args[0].expr.clone());
             return Ok(TypedExpr::scalar(read));
         }
+        let arg_tys: Vec<Ty> = args.iter().map(|a| a.known_type()).collect();
         let arg_exprs: Vec<FrontendExpr> = args.into_iter().map(|a| a.expr).collect();
         if library.is_some() {
-            return match self.try_lower_extension_call(&recv, method, &arg_exprs) {
+            return match self.try_lower_extension_call(&recv, method, &arg_exprs, &arg_tys) {
                 Some(call) => Ok(call),
                 None => self.unknown_member(&recv, method, node),
             };
         }
         if let Some(ref csym) = recv.class_sym
             && let Some(meta) = self.class_metas.get(csym).cloned()
-            && (meta.kind == ClassKind::Enum || meta.kind == ClassKind::CaseClass)
-            && meta
-                .methods
-                .iter()
-                .any(|m| m.name == method && !m.is_abstract)
+            && let Some(fn_sym) = self.case_class_method_symbol(&meta, method)
         {
+            let ty = self.method_result(csym, method);
             let mut call_args = vec![recv.expr];
             call_args.extend(arg_exprs);
-            return Ok(self.call_direct_member(&format!("{csym}__{method}"), call_args));
+            let call = self.call_direct_member(&fn_sym, call_args);
+            return Ok(if call.ty == Ty::Undetermined {
+                self.with_known_ty(call.expr, ty)
+            } else {
+                call
+            });
         }
         let has_native_member = recv.class_sym.is_some() && self.all_class_members.contains(method);
         if recv.class_sym.is_some()
@@ -10126,28 +10442,13 @@ impl LowerCtx {
                 return self.unknown_member(&recv, method, node);
             }
             let mut extra_alts = Vec::new();
-            if let Some(ecands) = self.enum_by_method.get(method) {
-                for (esym, csym, tag, arity) in ecands {
-                    if !self.enum_method_matches_arity(esym, method, arg_exprs.len()) {
-                        continue;
-                    }
-                    let binds: Vec<String> = (0..*arity).map(|_| self.fresh.fresh("_ef")).collect();
-                    let scrut_var = self.fresh.fresh("_escr");
-                    let recon = make_con(*tag, csym.clone(), binds.iter().map(var).collect());
-                    let mut call_args = vec![var(&scrut_var)];
-                    call_args.extend(arg_exprs.iter().cloned());
-                    extra_alts.push(FrontendAlt {
-                        tag: *tag,
-                        ctor_name: csym.clone(),
-                        bindings: binds,
-                        body: let_in(
-                            &scrut_var,
-                            recon,
-                            app(format!("{esym}__{method}"), call_args),
-                        ),
-                    });
-                }
-            }
+            self.add_enum_method_alts(method, &arg_exprs, &mut extra_alts);
+            self.add_case_class_method_alts(
+                recv.class_sym.as_deref(),
+                method,
+                &arg_exprs,
+                &mut extra_alts,
+            );
             let ty = recv
                 .class_sym
                 .as_deref()
@@ -10158,33 +10459,13 @@ impl LowerCtx {
             let call = vt_call_or(recv.expr, key, all, extra_alts, stop, &mut self.fresh);
             return Ok(self.with_known_ty(call, ty));
         }
-        if let Some(ext_te) = self.try_lower_extension_call(&recv, method, &arg_exprs) {
+        if let Some(ext_te) = self.try_lower_extension_call(&recv, method, &arg_exprs, &arg_tys) {
             return Ok(ext_te);
         }
         if self.all_class_members.contains(method) {
             let mut extra_alts = Vec::new();
-            if let Some(ecands) = self.enum_by_method.get(method) {
-                for (esym, csym, tag, arity) in ecands {
-                    if !self.enum_method_matches_arity(esym, method, arg_exprs.len()) {
-                        continue;
-                    }
-                    let binds: Vec<String> = (0..*arity).map(|_| self.fresh.fresh("_ef")).collect();
-                    let scrut_var = self.fresh.fresh("_escr");
-                    let recon = make_con(*tag, csym.clone(), binds.iter().map(var).collect());
-                    let mut call_args = vec![var(&scrut_var)];
-                    call_args.extend(arg_exprs.iter().cloned());
-                    extra_alts.push(FrontendAlt {
-                        tag: *tag,
-                        ctor_name: csym.clone(),
-                        bindings: binds,
-                        body: let_in(
-                            &scrut_var,
-                            recon,
-                            app(format!("{esym}__{method}"), call_args),
-                        ),
-                    });
-                }
-            }
+            self.add_enum_method_alts(method, &arg_exprs, &mut extra_alts);
+            self.add_case_class_method_alts(None, method, &arg_exprs, &mut extra_alts);
             let stop = self.unknown_member(&recv, method, node)?.expr;
             return Ok(TypedExpr::scalar(vt_call_or(
                 recv.expr,
@@ -10239,7 +10520,7 @@ impl LowerCtx {
         TypedExpr {
             expr: self.call_of(fn_sym, call_args),
             is_float: out_ty == Ty::Con("Double".to_owned()),
-            is_array: false,
+            is_array: out_ty.head_con() == Some("Array"),
             is_str: out_ty == Ty::Con("String".to_owned()),
             is_fn: false,
             class_sym: out_cs,
@@ -10298,6 +10579,7 @@ impl LowerCtx {
         recv: &TypedExpr,
         method: &str,
         arg_exprs: &[FrontendExpr],
+        arg_tys: &[Ty],
     ) -> Option<TypedExpr> {
         let cands = self.ext_cands.clone();
         if recv.ty == Ty::Undetermined {
@@ -10322,6 +10604,27 @@ impl LowerCtx {
             let inst_recv = instantiate_ty(&cand.receiver_ty, &vmap);
             if unify(&mut s, &inst_recv, recv_ty).is_err() {
                 continue;
+            }
+            for (vp, aty) in cand.value_params.iter().zip(arg_tys) {
+                if *aty != Ty::Undetermined {
+                    let inst_vp = instantiate_ty(vp, &vmap);
+                    if unify(&mut s, &inst_vp, aty).is_err() {
+                        let norm = choose::source_type(aty);
+                        if unify(&mut s, &inst_vp, &norm).is_err()
+                            && let (
+                                Ty::Pi {
+                                    dom: d1, cod: c1, ..
+                                },
+                                Ty::Pi {
+                                    dom: d2, cod: c2, ..
+                                },
+                            ) = (&inst_vp, &norm)
+                        {
+                            let _ = unify(&mut s, d1, d2.as_ref());
+                            let _ = unify(&mut s, c1, c2.as_ref());
+                        }
+                    }
+                }
             }
             let dummy = CstNode {
                 is_token: false,
@@ -10367,7 +10670,10 @@ impl LowerCtx {
             call_args.extend(arg_exprs.iter().cloned());
             let out_ty = strip_metas(&s.apply(&instantiate_ty(&cand.return_ty, &vmap)));
             let call = self.call_of(&cand.target_symbol, call_args);
-            return Some(TypedExpr::scalar(call).with_ty(out_ty));
+            return Some(TypedExpr {
+                is_array: out_ty.head_con() == Some("Array"),
+                ..TypedExpr::scalar(call).with_ty(out_ty)
+            });
         }
         None
     }
@@ -10539,8 +10845,22 @@ impl LowerCtx {
             let lower = app(qualified_symbol(&module, "toLowerCase"), vec![recv.expr]);
             return Ok(TypedExpr::text(lower));
         }
+        if prop == "trim" && recv.is_text() {
+            let module = ModulePath::from_dotted("scala.runtime.StringOrder");
+            let trimmed = app(qualified_symbol(&module, "trim"), vec![recv.expr]);
+            return Ok(TypedExpr::text(trimmed));
+        }
+        if prop == "stripMargin" && recv.is_text() {
+            let module = ModulePath::from_dotted("scala.runtime.StringOrder");
+            let stripped = app(qualified_symbol(&module, "stripMargin"), vec![recv.expr]);
+            return Ok(TypedExpr::text(stripped));
+        }
+        if prop == "r" && recv.is_text() {
+            let made = app(format!("{REGEX}__new"), vec![recv.expr]);
+            return Ok(TypedExpr::inst(made, REGEX.to_owned()));
+        }
         if library.is_some() {
-            return match self.try_lower_extension_call(&recv, prop, &[]) {
+            return match self.try_lower_extension_call(&recv, prop, &[], &[]) {
                 Some(call) => Ok(call),
                 None => self.unknown_member(&recv, prop, node),
             };
@@ -10573,17 +10893,19 @@ impl LowerCtx {
         // Known static enum / case class method without parens (e.g. `E.A.code`)
         if let Some(ref csym) = recv.class_sym
             && let Some(meta) = self.class_metas.get(csym).cloned()
-            && (meta.kind == ClassKind::Enum || meta.kind == ClassKind::CaseClass)
-            && meta
-                .methods
-                .iter()
-                .any(|m| m.name == prop && !m.is_abstract)
+            && let Some(fn_sym) = self.case_class_method_symbol(&meta, prop)
         {
-            return Ok(self.call_direct_member(&format!("{csym}__{prop}"), vec![recv.expr]));
+            let ty = self.method_result(csym, prop);
+            let call = self.call_direct_member(&fn_sym, vec![recv.expr]);
+            return Ok(if call.ty == Ty::Undetermined {
+                self.with_known_ty(call.expr, ty)
+            } else {
+                call
+            });
         }
         if recv.class_sym.is_none()
             && recv.ty != Ty::Undetermined
-            && let Some(ext_te) = self.try_lower_extension_call(&recv, prop, &[])
+            && let Some(ext_te) = self.try_lower_extension_call(&recv, prop, &[], &[])
         {
             return Ok(ext_te);
         }
@@ -10614,27 +10936,9 @@ impl LowerCtx {
         {
             extra_alts.push(alt);
         }
-        // Enum methods when receiver static type is not tracked
-        if let Some(ecands) = self.enum_by_method.get(prop) {
-            for (esym, csym, tag, arity) in ecands {
-                if !self.enum_method_matches_arity(esym, prop, 0) {
-                    continue;
-                }
-                let binds: Vec<String> = (0..*arity).map(|_| self.fresh.fresh("_ef")).collect();
-                let scrut_var = self.fresh.fresh("_escr");
-                let recon = make_con(*tag, csym.clone(), binds.iter().map(var).collect());
-                extra_alts.push(FrontendAlt {
-                    tag: *tag,
-                    ctor_name: csym.clone(),
-                    bindings: binds,
-                    body: let_in(
-                        &scrut_var,
-                        recon,
-                        app(format!("{esym}__{prop}"), vec![var(&scrut_var)]),
-                    ),
-                });
-            }
-        }
+        // Enum and case class methods when receiver static type is an ancestor or not tracked
+        self.add_enum_method_alts(prop, &[], &mut extra_alts);
+        self.add_case_class_method_alts(recv.class_sym.as_deref(), prop, &[], &mut extra_alts);
         if recv.class_sym.is_some()
             && (self.all_class_members.contains(prop) || !self.has_extension(&recv, prop, 0))
         {
@@ -10662,7 +10966,7 @@ impl LowerCtx {
                 &mut self.fresh,
             )));
         }
-        if let Some(ext_te) = self.try_lower_extension_call(&recv, prop, &[]) {
+        if let Some(ext_te) = self.try_lower_extension_call(&recv, prop, &[], &[]) {
             return Ok(ext_te);
         }
         if self.all_class_members.contains(prop) {
@@ -10677,6 +10981,105 @@ impl LowerCtx {
             )));
         }
         self.unknown_member(&recv, prop, node)
+    }
+
+    fn case_class_method_symbol(&self, meta: &ScalaClassMeta, name: &str) -> Option<String> {
+        if !matches!(meta.kind, ClassKind::Enum | ClassKind::CaseClass) {
+            return None;
+        }
+        if meta
+            .methods
+            .iter()
+            .any(|m| m.name == name && !m.is_abstract)
+        {
+            return Some(format!("{}__{name}", meta.symbol));
+        }
+        if meta.kind == ClassKind::CaseClass
+            && linearized_ancestors(&meta.symbol, &self.class_metas)
+                .iter()
+                .skip(1)
+                .filter_map(|s| self.class_metas.get(s))
+                .any(|anc| {
+                    anc.methods.iter().any(|m| {
+                        !(anc.symbol == "scala__Throwable" && m.name == exceptions::GET_MESSAGE)
+                            && m.name == name
+                            && !m.is_abstract
+                    })
+                })
+        {
+            return Some(format!("{}__inh_{name}", meta.symbol));
+        }
+        None
+    }
+
+    fn add_enum_method_alts(
+        &mut self,
+        method: &str,
+        arg_exprs: &[FrontendExpr],
+        extra_alts: &mut Vec<FrontendAlt>,
+    ) {
+        let Some(ecands) = self.enum_by_method.get(method).cloned() else {
+            return;
+        };
+        for (esym, csym, tag, arity) in ecands {
+            if !self.enum_method_matches_arity(&esym, method, arg_exprs.len()) {
+                continue;
+            }
+            let binds: Vec<String> = (0..arity).map(|_| self.fresh.fresh("_ef")).collect();
+            let scrut_var = self.fresh.fresh("_escr");
+            let recon = make_con(tag, csym.clone(), binds.iter().map(var).collect());
+            let mut call_args = vec![var(&scrut_var)];
+            call_args.extend(arg_exprs.iter().cloned());
+            extra_alts.push(FrontendAlt {
+                tag,
+                ctor_name: csym,
+                bindings: binds,
+                body: let_in(
+                    &scrut_var,
+                    recon,
+                    app(format!("{esym}__{method}"), call_args),
+                ),
+            });
+        }
+    }
+
+    fn add_case_class_method_alts(
+        &mut self,
+        receiver_class: Option<&str>,
+        method: &str,
+        arg_exprs: &[FrontendExpr],
+        extra_alts: &mut Vec<FrontendAlt>,
+    ) {
+        let Some(cands) = self.case_class_by_method.get(method).cloned() else {
+            return;
+        };
+        for (fn_sym, csym, tag, ctor_arity, method_arity) in cands {
+            if method_arity != arg_exprs.len() {
+                continue;
+            }
+            if let Some(rc) = receiver_class
+                && !linearized_ancestors(&csym, &self.class_metas)
+                    .iter()
+                    .any(|a| a == rc)
+            {
+                continue;
+            }
+            if extra_alts.iter().any(|a| a.ctor_name == csym) {
+                continue;
+            }
+            self.ctors.register_fixed(&csym, tag, ctor_arity);
+            let binds: Vec<String> = (0..ctor_arity).map(|_| self.fresh.fresh("_cf")).collect();
+            let scrut_var = self.fresh.fresh("_cscr");
+            let recon = make_con(tag, csym.clone(), binds.iter().map(var).collect());
+            let mut call_args = vec![var(&scrut_var)];
+            call_args.extend(arg_exprs.iter().cloned());
+            extra_alts.push(FrontendAlt {
+                tag,
+                ctor_name: csym,
+                bindings: binds,
+                body: let_in(&scrut_var, recon, app(fn_sym, call_args)),
+            });
+        }
     }
 
     fn lower_exprs_in_parens_value(
@@ -10901,10 +11304,17 @@ impl LowerCtx {
         for span in inserted {
             self.placeholders.remove(&span);
         }
-        let (ph_vars, body) = self.untupled(node, ph_vars, res?.expr);
+        let res = res?;
+        let body_ty = res.known_type();
+        let (ph_vars, body) = self.untupled(node, ph_vars, res.expr);
+        let fn_ty = if body_ty == Ty::Undetermined {
+            Ty::Undetermined
+        } else {
+            Ty::arrows(vec![Ty::Undetermined; ph_vars.len()], body_ty)
+        };
         Ok(TypedExpr::func(
             self.lift_closure(ph_vars, body, scope),
-            Ty::Undetermined,
+            fn_ty,
         ))
     }
 
@@ -10940,17 +11350,23 @@ impl LowerCtx {
         let mut env2 = env.clone();
         let mut scope2 = scope.clone();
         let pvars = self.bind_fun_params(fp, &mut env2, &mut scope2);
-        let body = match blk {
+        let (body, body_ty) = match blk {
             Some(blk) => {
-                self.inside(Place::Closure, |ctx| ctx.lower_block(blk, &env2, &scope2))?
-                    .expr
+                let te = self.inside(Place::Closure, |ctx| ctx.lower_block(blk, &env2, &scope2))?;
+                let ty = te.known_type();
+                (te.expr, ty)
             }
-            None => unit(), // default: `{ x => }`
+            None => (unit(), Ty::Con("Unit".to_owned())), // default: `{ x => }`
         };
         let (pvars, body) = self.untupled(fp, pvars, body);
+        let fn_ty = if body_ty == Ty::Undetermined {
+            Ty::Undetermined
+        } else {
+            Ty::arrows(vec![Ty::Undetermined; pvars.len()], body_ty)
+        };
         Ok(TypedExpr::func(
             self.lift_closure(pvars, body, scope),
-            Ty::Undetermined,
+            fn_ty,
         ))
     }
 
@@ -11191,7 +11607,8 @@ impl LowerCtx {
                     let fail_v = self.fresh.fresh("_ufail");
                     let fail_call = call_closure(var(&fail_v), vec![unit()]); // default: ADR 0316 zero-arg closure takes unit
                     let fail_clo = self.lift_closure(Vec::new(), rest, scope);
-                    let arm = self.build_case_arm_with_pat(cl, inner_pat, env)?;
+                    let arm =
+                        self.build_case_arm_with_pat(cl, inner_pat, &scrutinee.known_type(), env)?;
                     let uv = self.fresh.fresh("_uval");
                     let mut inner_scope = scope.clone();
                     inner_scope.insert(uv.clone());
@@ -11231,7 +11648,13 @@ impl LowerCtx {
                     let mut prefix_arms = Vec::with_capacity(idx);
                     for pcl in &clauses[..idx] {
                         let bex = self.boolean_extractor(pcl, &scrutinee)?;
-                        prefix_arms.push(self.build_case_arm(pcl, false, env, bex)?);
+                        prefix_arms.push(self.build_case_arm(
+                            pcl,
+                            false,
+                            &scrutinee.known_type(),
+                            env,
+                            bex,
+                        )?);
                     }
                     let e = compile_pat_arms_or(
                         sv,
@@ -11244,6 +11667,95 @@ impl LowerCtx {
                     self.drain_arms()?;
                     return Ok(e);
                 }
+                if self.boolean_extractor(cl, &scrutinee)?.is_none()
+                    && let Some(pn) = cl.child_rule("Pattern")
+                {
+                    let mut pending = Vec::new();
+                    let outer_pat = self.lower_pattern_with(pn, env, &mut pending)?;
+                    if !pending.is_empty() {
+                        let rest = if idx + 1 < clauses.len() {
+                            self.lower_clauses(sv, &clauses[idx + 1..], kind, env, scope)?
+                        } else {
+                            let Clauses::Values(is_written_tuple) = kind else {
+                                unreachable!()
+                            };
+                            let matched = Matched {
+                                var: sv,
+                                ty: self.matched_type(first),
+                                is_written_tuple,
+                                at: first,
+                            };
+                            self.match_error(&matched, scope)
+                        };
+                        let fail_v = self.fresh.fresh("_ufail");
+                        let fail_call = call_closure(var(&fail_v), vec![unit()]); // default: ADR 0316 zero-arg closure takes unit
+                        let fail_clo = self.lift_closure(Vec::new(), rest, scope);
+                        let mut outer_scope = scope.clone();
+                        outer_scope.insert(fail_v.clone());
+                        let mut classes = Vec::new();
+                        self.typed_pattern_vars(pn, &mut classes);
+                        let mut pat_tys = BTreeMap::new();
+                        self.collect_pat_var_tys(&outer_pat, &scrutinee.known_type(), &mut pat_tys);
+                        let clause_c = (*cl).clone();
+                        let outer_env = env.clone();
+                        let mut sub = self.snapshot();
+                        let fail_call_arm = fail_call.clone();
+                        let outer_arm: PatArm<'_> = (
+                            outer_pat,
+                            None,
+                            Box::new(move |p_env, p_scope, fr| {
+                                sub.fresh = fr.clone();
+                                let mut env2 = with_pattern_vars(outer_env, p_env);
+                                sub.note_pattern_classes(&classes, p_env);
+                                sub.apply_pat_var_tys(&pat_tys, p_env, &mut env2);
+                                let res = sub.lower_pending_extractors(
+                                    &pending,
+                                    &env2,
+                                    p_scope,
+                                    &fail_call_arm,
+                                    &clause_c,
+                                    &classes,
+                                );
+                                sub.finish_arm(fr, res, unit()) // default: after an error
+                            }),
+                        );
+                        let empty_pat_env = BTreeMap::new();
+                        let outer_match = compile_pat_arms_or(
+                            sv,
+                            vec![outer_arm],
+                            fail_call,
+                            &empty_pat_env,
+                            &outer_scope,
+                            &mut self.fresh,
+                        );
+                        self.drain_arms()?;
+                        let ext_with_fail = let_in(fail_v, fail_clo, outer_match);
+                        if idx == 0 {
+                            return Ok(ext_with_fail);
+                        }
+                        let mut prefix_arms = Vec::with_capacity(idx);
+                        for pcl in &clauses[..idx] {
+                            let bex = self.boolean_extractor(pcl, &scrutinee)?;
+                            prefix_arms.push(self.build_case_arm(
+                                pcl,
+                                false,
+                                &scrutinee.known_type(),
+                                env,
+                                bex,
+                            )?);
+                        }
+                        let e = compile_pat_arms_or(
+                            sv,
+                            prefix_arms,
+                            ext_with_fail,
+                            &empty_pat_env,
+                            scope,
+                            &mut self.fresh,
+                        );
+                        self.drain_arms()?;
+                        return Ok(e);
+                    }
+                }
             }
         }
         let mut arms = Vec::with_capacity(clauses.len());
@@ -11253,7 +11765,13 @@ impl LowerCtx {
             } else {
                 self.boolean_extractor(cl, &scrutinee)?
             };
-            arms.push(self.build_case_arm(cl, kind == Clauses::Exceptions, env, extractor)?);
+            arms.push(self.build_case_arm(
+                cl,
+                kind == Clauses::Exceptions,
+                &scrutinee.known_type(),
+                env,
+                extractor,
+            )?);
         }
         let fail = match kind {
             // An exception that no `case` matches goes on.
@@ -11387,12 +11905,15 @@ impl LowerCtx {
         &mut self,
         cl: &CstNode,
         pat: Pat,
+        scrutinee_ty: &Ty,
         env: &BTreeMap<String, Binding>,
     ) -> Result<PatArm<'static>, String> {
         let mut classes = Vec::new();
         if let Some(pn) = cl.child_rule("Pattern") {
             self.typed_pattern_vars(pn, &mut classes);
         }
+        let mut pat_tys = BTreeMap::new();
+        self.collect_pat_var_tys(&pat, scrutinee_ty, &mut pat_tys);
         let clause = cl.clone();
         let cb_cloned = cl.child_rule("CaseBody").cloned();
         let body_cloned = cl.child_rule("Body").cloned();
@@ -11405,6 +11926,7 @@ impl LowerCtx {
         let guard_cb = guard_node.map(|gn| {
             let oe = outer_env.clone();
             let classes = classes.clone();
+            let pat_tys = pat_tys.clone();
             let tmpl2 = tmpl.snapshot();
             Box::new(
                 move |p_env: &BTreeMap<String, String>,
@@ -11414,8 +11936,9 @@ impl LowerCtx {
                         fresh: fr.clone(),
                         ..tmpl2
                     };
-                    let env2 = with_pattern_vars(oe, p_env);
+                    let mut env2 = with_pattern_vars(oe, p_env);
                     sub.note_pattern_classes(&classes, p_env);
+                    sub.apply_pat_var_tys(&pat_tys, p_env, &mut env2);
                     let res = sub.lower_postfix_expr(&gn, &env2, p_scope).map(|t| t.expr);
                     sub.finish_arm(fr, res, bool_lit(false)) // default: after an error
                 },
@@ -11436,8 +11959,9 @@ impl LowerCtx {
                     fresh: fr.clone(),
                     ..tmpl
                 };
-                let env2 = with_pattern_vars(outer_env, p_env);
+                let mut env2 = with_pattern_vars(outer_env, p_env);
                 sub.note_pattern_classes(&classes, p_env);
+                sub.apply_pat_var_tys(&pat_tys, p_env, &mut env2);
                 let res = if let Some(ref cb) = cb_cloned {
                     let mut all_stats = Vec::new();
                     if let Some(ib) = cb.child_rule("IndentBlock")
@@ -11526,6 +12050,7 @@ impl LowerCtx {
         &mut self,
         cl: &CstNode,
         catch: bool,
+        scrutinee_ty: &Ty,
         env: &BTreeMap<String, Binding>,
         extractor: Option<FrontendExpr>,
     ) -> Result<PatArm<'static>, String> {
@@ -11544,6 +12069,8 @@ impl LowerCtx {
         if catch && let Pat::Var(name) = &pat {
             classes.push((name.clone(), "scala__Throwable".to_owned()));
         }
+        let mut pat_tys = BTreeMap::new();
+        self.collect_pat_var_tys(&pat, scrutinee_ty, &mut pat_tys);
         let clause = cl.clone();
         let cb_cloned = cl.child_rule("CaseBody").cloned();
         let body_cloned = cl.child_rule("Body").cloned();
@@ -11558,6 +12085,7 @@ impl LowerCtx {
         let guard_cb = (guard_node.is_some() || extractor.is_some()).then(|| {
             let oe = outer_env.clone();
             let classes = classes.clone();
+            let pat_tys = pat_tys.clone();
             let tmpl2 = tmpl.snapshot();
             Box::new(
                 move |p_env: &BTreeMap<String, String>,
@@ -11567,8 +12095,9 @@ impl LowerCtx {
                         fresh: fr.clone(),
                         ..tmpl2
                     };
-                    let env2 = with_pattern_vars(oe, p_env);
+                    let mut env2 = with_pattern_vars(oe, p_env);
                     sub.note_pattern_classes(&classes, p_env);
+                    sub.apply_pat_var_tys(&pat_tys, p_env, &mut env2);
                     let res = guard_node.as_ref().map_or(Ok(bool_lit(true)), |gn| {
                         sub.lower_postfix_expr(gn, &env2, p_scope).map(|t| t.expr)
                     });
@@ -11596,8 +12125,9 @@ impl LowerCtx {
                     fresh: fr.clone(),
                     ..tmpl
                 };
-                let env2 = with_pattern_vars(outer_env, p_env);
+                let mut env2 = with_pattern_vars(outer_env, p_env);
                 sub.note_pattern_classes(&classes, p_env);
+                sub.apply_pat_var_tys(&pat_tys, p_env, &mut env2);
                 let res = if let Some(ref cb) = cb_cloned {
                     let mut all_stats = Vec::new();
                     if let Some(ib) = cb.child_rule("IndentBlock")
@@ -11624,11 +12154,338 @@ impl LowerCtx {
         ))
     }
 
+    fn apply_pat_var_tys(
+        &mut self,
+        pat_tys: &BTreeMap<String, Ty>,
+        p_env: &BTreeMap<String, String>,
+        env: &mut BTreeMap<String, Binding>,
+    ) {
+        for (raw, pv) in p_env {
+            let Some(vty) = pat_tys.get(raw) else {
+                continue;
+            };
+            if *vty == Ty::Undetermined {
+                continue;
+            }
+            self.var_tys.insert(pv.clone(), vty.clone());
+            let hc = vty.head_con().unwrap_or_default();
+            let is_float = is_float_type_text(hc);
+            let is_array = hc == "Array";
+            if !hc.is_empty()
+                && !is_primitive_type(vty)
+                && let Some(cs) = self.resolve_class_by_parts(&[hc.to_owned()])
+            {
+                self.var_classes.insert(pv.clone(), cs);
+            }
+            env.insert(
+                raw.clone(),
+                Binding::Val {
+                    var: pv.clone(),
+                    is_float,
+                    is_array,
+                },
+            );
+        }
+    }
+
+    fn lower_pending_extractors(
+        &mut self,
+        pending: &[PendingExtractor],
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+        fail_call: &FrontendExpr,
+        clause: &CstNode,
+        classes: &[(String, String)],
+    ) -> Result<FrontendExpr, String> {
+        if let Some((ext, rest)) = pending.split_first() {
+            let ev_var = match env.get(&ext.var_name) {
+                Some(Binding::Val { var: v, .. }) => v.clone(),
+                _ => return Err("missing extractor binding".to_owned()),
+            };
+            let opt_expr = match &ext.target {
+                ExtractorTarget::ModuleFn(selected) => {
+                    self.apply_resolved_checked(
+                        selected,
+                        vec![TypedExpr::scalar(var(&ev_var))],
+                        false,
+                        Some(clause),
+                    )?
+                    .expr
+                }
+                ExtractorTarget::ValueMethod {
+                    parts,
+                    class_sym,
+                    method,
+                } => {
+                    let recv = self.lower_name_value(parts, &[], env, clause)?;
+                    app(
+                        format!("{class_sym}__{method}"),
+                        vec![recv.expr, var(&ev_var)],
+                    )
+                }
+            };
+            let inner_pat = if ext.is_seq {
+                let mut cur = Pat::Con {
+                    ctor: "Nil".to_owned(),
+                    tag: TAG_NIL,
+                    args: Vec::new(),
+                };
+                for p in ext.arg_pats.iter().rev() {
+                    cur = Pat::Con {
+                        ctor: "_Cons".to_owned(),
+                        tag: TAG_CONS,
+                        args: vec![p.clone(), cur],
+                    };
+                }
+                cur
+            } else {
+                match ext.arg_pats.len() {
+                    0 => Pat::Wild, // default: empty extractor pattern list discards extracted value
+                    1 => ext.arg_pats[0].clone(),
+                    n => {
+                        let (tag, cname) = match n {
+                            2 => (TAG_TUPLE2, "_Tuple2".to_owned()),
+                            3 => (TAG_TUPLE3, "_Tuple3".to_owned()),
+                            4 => (TAG_TUPLE4, "_Tuple4".to_owned()),
+                            k => {
+                                let nm = format!("_Tuple{k}");
+                                let t = self.ctors.get_or_register(&nm, k);
+                                (t, nm)
+                            }
+                        };
+                        Pat::Con {
+                            ctor: cname,
+                            tag,
+                            args: ext.arg_pats.clone(),
+                        }
+                    }
+                }
+            };
+            let inner_ty = if ext.is_seq {
+                Ty::app(Ty::Con("List".to_owned()), ext.elem_ty.clone())
+            } else {
+                ext.elem_ty.clone()
+            };
+            let mut pat_tys = BTreeMap::new();
+            self.collect_pat_var_tys(&inner_pat, &inner_ty, &mut pat_tys);
+            let uv = self.fresh.fresh("_uval");
+            let mut inner_scope = scope.clone();
+            inner_scope.insert(uv.clone());
+            let rest_owned: Vec<PendingExtractor> = rest.to_vec();
+            let env_c = env.clone();
+            let fail_c = fail_call.clone();
+            let clause_c = clause.clone();
+            let classes_c = classes.to_vec();
+            let mut sub = self.snapshot();
+            let inner_arm: PatArm<'_> = (
+                inner_pat,
+                None,
+                Box::new(move |pat_env, pat_scope, fr| {
+                    sub.fresh = fr.clone();
+                    let mut env2 = with_pattern_vars(env_c, pat_env);
+                    sub.note_pattern_classes(&classes_c, pat_env);
+                    sub.apply_pat_var_tys(&pat_tys, pat_env, &mut env2);
+                    let res = sub.lower_pending_extractors(
+                        &rest_owned,
+                        &env2,
+                        pat_scope,
+                        &fail_c,
+                        &clause_c,
+                        &classes_c,
+                    );
+                    sub.finish_arm(fr, res, unit()) // default: after an error
+                }),
+            );
+            let empty_pat_env = BTreeMap::new();
+            let inner_body = compile_pat_arms_or(
+                &uv,
+                vec![inner_arm],
+                fail_call.clone(),
+                &empty_pat_env,
+                &inner_scope,
+                &mut self.fresh,
+            );
+            return Ok(case_expr(
+                opt_expr,
+                vec![
+                    FrontendAlt {
+                        tag: TAG_SOME,
+                        ctor_name: "Some".to_owned(),
+                        bindings: vec![uv],
+                        body: inner_body,
+                    },
+                    FrontendAlt {
+                        tag: TAG_NONE,
+                        ctor_name: "None".to_owned(),
+                        bindings: Vec::new(),
+                        body: fail_call.clone(),
+                    },
+                ],
+                None,
+            ));
+        }
+
+        let body_res = if let Some(cb) = clause.child_rule("CaseBody") {
+            let mut all_stats = Vec::new();
+            if let Some(ib) = cb.child_rule("IndentBlock")
+                && let Some(blk) = ib.child_rule("Block")
+            {
+                collect_list_nodes(blk, "BlockStat", "BlockMore", "Block", &mut all_stats);
+            }
+            if let Some(blk) = cb.child_rule("Block") {
+                collect_list_nodes(blk, "BlockStat", "BlockMore", "Block", &mut all_stats);
+            }
+            if all_stats.is_empty() {
+                TypedExpr::scalar(unit()) // default: `case p =>`
+            } else {
+                let t = self.lower_block_stats(&all_stats, env, scope)?;
+                self.changed_at(cb, t)
+            }
+        } else if let Some(bn) = clause.child_rule("Body") {
+            self.lower_body(bn, env, scope)?
+        } else {
+            self.reject_expr(clause)?
+        };
+        if let Some(gn) = clause
+            .child_rule("Guard")
+            .and_then(|g| g.child_rule("PostfixExpr"))
+        {
+            let guard_e = self.lower_postfix_expr(gn, env, scope)?.expr;
+            Ok(if_else(guard_e, body_res.expr, fail_call.clone()))
+        } else {
+            Ok(body_res.expr)
+        }
+    }
+
+    fn resolve_extractor(
+        &self,
+        parts: &[String],
+        env: &BTreeMap<String, Binding>,
+        reference: &CstNode,
+    ) -> Result<Option<(ExtractorTarget, bool, Ty)>, String> {
+        let check_class = |csym: &str| -> Option<(ExtractorTarget, bool, Ty)> {
+            let meta = self.class_metas.get(csym)?;
+            for (method, is_seq) in [("unapplySeq", true), ("unapply", false)] {
+                if let Some(m) = meta
+                    .methods
+                    .iter()
+                    .find(|m| m.name == method && !m.is_abstract)
+                {
+                    let ret = crate::typeck::parse_type_text(&m.ret_ty, &BTreeSet::new());
+                    let (oh, oargs) = ret.spine();
+                    if oh.head_con() == Some("Option") && oargs.len() == 1 {
+                        let elem_ty = if is_seq {
+                            let (lh, largs) = oargs[0].spine();
+                            if lh.head_con() == Some("List") && largs.len() == 1 {
+                                largs[0].clone()
+                            } else {
+                                Ty::Undetermined
+                            }
+                        } else {
+                            oargs[0].clone()
+                        };
+                        return Some((
+                            ExtractorTarget::ValueMethod {
+                                parts: parts.to_vec(),
+                                class_sym: csym.to_owned(),
+                                method: method.to_owned(),
+                            },
+                            is_seq,
+                            elem_ty,
+                        ));
+                    }
+                }
+            }
+            None
+        };
+        // Local value with `unapplySeq` / `unapply` (e.g. `val reg = "...".r; case reg(a, b) =>`)
+        if let [local_name] = parts
+            && let Some(Binding::Val { var, .. }) = env.get(local_name)
+            && let Some(csym) = self.var_classes.get(var)
+            && let Some(found) = check_class(csym)
+        {
+            return Ok(Some(found));
+        }
+        // Module-level `val` of a class with `unapplySeq` / `unapply`
+        let mod_val = if parts.len() == 1 {
+            self.resolve_name(&parts[0], is_value_kind, reference)?
+        } else {
+            self.resolve_qualified(parts, is_value_kind)
+                .filter(|(_, used)| *used == parts.len())
+                .map(|(n, _)| n)
+        };
+        if let Some(n) = mod_val
+            && let Some(csym) = self.fn_ret_class.get(&n.symbol).cloned().or_else(|| {
+                self.def_sigs
+                    .get(&n.symbol)
+                    .and_then(|s| ty_head_con(&s.return_ty))
+                    .and_then(|hc| self.resolve_class_by_parts(&[hc.to_owned()]))
+            })
+            && let Some(found) = check_class(&csym)
+        {
+            return Ok(Some(found));
+        }
+        // Module `M.unapply` / `M.unapplySeq`
+        for (method, is_seq) in [("unapply", false), ("unapplySeq", true)] {
+            let mut u_parts = parts.to_vec();
+            u_parts.push(method.to_owned());
+            if let Some((first, used)) = self.resolve_qualified(&u_parts, any_kind)
+                && used == u_parts.len()
+            {
+                let args = [TypedExpr::scalar(unit())]; // default: arity probe for extractor overload
+                let Ok(selected) = self.select_module_overload(&first, &args, reference) else {
+                    continue;
+                };
+                let selected = selected.unwrap_or(first);
+                if let Some(sig) = self.def_sigs.get(&selected.symbol)
+                    && sig.explicit_params.len() == 1
+                    && matches!(
+                        sig.return_ty.head_con(),
+                        Some("Some" | "scala.Some" | "Option" | "scala.Option")
+                    )
+                {
+                    let elem_ty = if is_seq {
+                        let (_, oargs) = sig.return_ty.spine();
+                        oargs
+                            .first()
+                            .and_then(|lt| {
+                                let (lh, largs) = lt.spine();
+                                (lh.head_con() == Some("List") && largs.len() == 1)
+                                    .then(|| largs[0].clone())
+                            })
+                            .unwrap_or(Ty::Undetermined)
+                    } else {
+                        sig.return_ty
+                            .spine()
+                            .1
+                            .into_iter()
+                            .next()
+                            .cloned()
+                            .unwrap_or(Ty::Undetermined)
+                    };
+                    return Ok(Some((ExtractorTarget::ModuleFn(selected), is_seq, elem_ty)));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     fn lower_pattern(&mut self, pn: &CstNode) -> Result<Pat, String> {
+        let empty = BTreeMap::new();
+        let mut pending = Vec::new();
+        self.lower_pattern_with(pn, &empty, &mut pending)
+    }
+
+    fn lower_pattern_with(
+        &mut self,
+        pn: &CstNode,
+        env: &BTreeMap<String, Binding>,
+        pending: &mut Vec<PendingExtractor>,
+    ) -> Result<Pat, String> {
         let mut alts = pn
             .child_rules("Pattern1")
             .into_iter()
-            .map(|p1| self.lower_pattern1(p1));
+            .map(|p1| self.lower_pattern1_with(p1, env, pending));
         let Some(first) = alts.next() else {
             return self.reject_pattern(pn);
         };
@@ -11649,10 +12506,15 @@ impl LowerCtx {
         }
     }
 
-    fn lower_pattern1(&mut self, p1: &CstNode) -> Result<Pat, String> {
+    fn lower_pattern1_with(
+        &mut self,
+        p1: &CstNode,
+        env: &BTreeMap<String, Binding>,
+        pending: &mut Vec<PendingExtractor>,
+    ) -> Result<Pat, String> {
         let pat = match (p1.child_rule("RefinedType"), p1.child_rule("Pattern2")) {
             (Some(ty), _) => self.lower_typed_pattern(p1, ty)?,
-            (None, Some(p2)) => Some(self.lower_pattern2(p2)?),
+            (None, Some(p2)) => Some(self.lower_pattern2_with(p2, env, pending)?),
             (None, None) => None,
         };
         match pat {
@@ -11661,11 +12523,16 @@ impl LowerCtx {
         }
     }
 
-    fn lower_pattern2(&mut self, p2: &CstNode) -> Result<Pat, String> {
+    fn lower_pattern2_with(
+        &mut self,
+        p2: &CstNode,
+        env: &BTreeMap<String, Binding>,
+        pending: &mut Vec<PendingExtractor>,
+    ) -> Result<Pat, String> {
         let ip = p2
             .child_rule("InfixPattern")
             .ok_or("Pattern2 missing InfixPattern")?;
-        let inner = self.lower_infix_pattern(ip)?;
+        let inner = self.lower_infix_pattern_with(ip, env, pending)?;
         if p2.has_token("@")
             && let Some(id_n) = p2.child_rule("Id")
         {
@@ -11674,7 +12541,12 @@ impl LowerCtx {
         Ok(inner)
     }
 
-    fn lower_infix_pattern(&mut self, ip: &CstNode) -> Result<Pat, String> {
+    fn lower_infix_pattern_with(
+        &mut self,
+        ip: &CstNode,
+        env: &BTreeMap<String, Binding>,
+        pending: &mut Vec<PendingExtractor>,
+    ) -> Result<Pat, String> {
         let sps = ip.child_rules("SimplePattern");
         let ops = ip.child_rules("InfixOp");
         if sps.len() != ops.len() + 1 || ops.iter().any(|op| op.collect_text().trim() != "::") {
@@ -11682,7 +12554,7 @@ impl LowerCtx {
         }
         let mut pats: Vec<Pat> = sps
             .into_iter()
-            .map(|sp| self.lower_simple_pattern(sp))
+            .map(|sp| self.lower_simple_pattern_with(sp, env, pending))
             .collect::<Result<Vec<_>, _>>()?;
         // Infix pattern like `q :: rest` (right-associative `::`)
         let Some(mut cur) = pats.pop() else {
@@ -11703,7 +12575,12 @@ impl LowerCtx {
         Ok(cur)
     }
 
-    fn lower_simple_pattern(&mut self, sp: &CstNode) -> Result<Pat, String> {
+    fn lower_simple_pattern_with(
+        &mut self,
+        sp: &CstNode,
+        env: &BTreeMap<String, Binding>,
+        pending: &mut Vec<PendingExtractor>,
+    ) -> Result<Pat, String> {
         if sp.has_token("_") {
             return Ok(Pat::Wild); // default: `_`
         }
@@ -11711,13 +12588,24 @@ impl LowerCtx {
             if ty == Ty::Undetermined {
                 return self.reject_pattern(sp);
             }
-            let inner = self.lower_plain_pattern(sp)?;
+            let inner = self.lower_plain_pattern_with(sp, env, pending)?;
             return Ok(self.unboxed_pattern(sp, &ty, inner));
         }
-        self.lower_plain_pattern(sp)
+        self.lower_plain_pattern_with(sp, env, pending)
     }
 
-    fn lower_plain_pattern(&mut self, sp: &CstNode) -> Result<Pat, String> {
+    fn lower_pattern2(&mut self, p2: &CstNode) -> Result<Pat, String> {
+        let empty = BTreeMap::new();
+        let mut pending = Vec::new();
+        self.lower_pattern2_with(p2, &empty, &mut pending)
+    }
+
+    fn lower_plain_pattern_with(
+        &mut self,
+        sp: &CstNode,
+        env: &BTreeMap<String, Binding>,
+        pending: &mut Vec<PendingExtractor>,
+    ) -> Result<Pat, String> {
         if let Some(lit) = sp.child_rule("Literal") {
             if lit.child_rule("InterpolatedString").is_some() {
                 return self.reject_pattern(lit);
@@ -11742,7 +12630,7 @@ impl LowerCtx {
                 let items: Vec<Pat> = tps
                     .child_rules("TuplePattern")
                     .into_iter()
-                    .map(|tp| self.lower_pattern_item(tp))
+                    .map(|tp| self.lower_pattern_item_with(tp, env, pending))
                     .collect::<Result<Vec<_>, _>>()?;
                 return Ok(match items.len() {
                     0 => return self.reject_pattern(tps),
@@ -11793,16 +12681,6 @@ impl LowerCtx {
             for id in sp1.child_rules("Id") {
                 parts.push(node_id_text(id));
             }
-            let arg_pats: Vec<Pat> = if let Some(ap) = sp.child_rule("ArgumentPatterns")
-                && let Some(ps) = ap.child_rule("Patterns")
-            {
-                ps.child_rules("PatternItem")
-                    .into_iter()
-                    .map(|pi| self.lower_pattern_item(pi))
-                    .collect::<Result<Vec<_>, _>>()?
-            } else {
-                Vec::new()
-            };
             let has_args = sp.child_rule("ArgumentPatterns").is_some();
             if parts.len() == 1 && !has_args {
                 let name = &parts[0];
@@ -11823,6 +12701,79 @@ impl LowerCtx {
                 if !name.starts_with(|c: char| c.is_ascii_uppercase()) {
                     return Ok(Pat::Var(name.clone()));
                 }
+            }
+            let ext_spec = if has_args
+                && !(parts.len() == 1 && parts[0] == "Some")
+                && !matches!(
+                    parts
+                        .iter()
+                        .map(String::as_str)
+                        .collect::<Vec<_>>()
+                        .as_slice(),
+                    ["List"] | ["scala", "List"] | ["scala", "collection", "immutable", "List"]
+                )
+                && self.resolve_ctor(&parts, sp1)?.is_none()
+            {
+                self.resolve_extractor(&parts, env, sp1)?
+            } else {
+                None
+            };
+            if let Some((target, is_seq, elem_ty)) = ext_spec {
+                let ev = self.fresh.fresh("_ext");
+                let idx = pending.len();
+                pending.push(PendingExtractor {
+                    var_name: ev.clone(),
+                    target,
+                    is_seq,
+                    arg_pats: Vec::new(),
+                    elem_ty,
+                });
+                let arg_pats: Vec<Pat> = if let Some(ap) = sp.child_rule("ArgumentPatterns")
+                    && let Some(ps) = ap.child_rule("Patterns")
+                {
+                    ps.child_rules("PatternItem")
+                        .into_iter()
+                        .map(|pi| self.lower_pattern_item_with(pi, env, pending))
+                        .collect::<Result<Vec<_>, _>>()?
+                } else {
+                    Vec::new()
+                };
+                pending[idx].arg_pats = arg_pats;
+                return Ok(Pat::Var(ev));
+            }
+            let arg_pats: Vec<Pat> = if let Some(ap) = sp.child_rule("ArgumentPatterns")
+                && let Some(ps) = ap.child_rule("Patterns")
+            {
+                ps.child_rules("PatternItem")
+                    .into_iter()
+                    .map(|pi| self.lower_pattern_item_with(pi, env, pending))
+                    .collect::<Result<Vec<_>, _>>()?
+            } else {
+                Vec::new()
+            };
+            if has_args
+                && matches!(
+                    parts
+                        .iter()
+                        .map(String::as_str)
+                        .collect::<Vec<_>>()
+                        .as_slice(),
+                    ["List"] | ["scala", "List"] | ["scala", "collection", "immutable", "List"]
+                )
+            {
+                let mut cur = Pat::Con {
+                    ctor: "Nil".to_owned(),
+                    tag: TAG_NIL,
+                    args: Vec::new(),
+                };
+                for item in arg_pats.into_iter().rev() {
+                    cur = Pat::Con {
+                        ctor: "_Cons".to_owned(),
+                        tag: TAG_CONS,
+                        args: vec![item, cur],
+                    };
+                }
+                return Ok(cur);
             }
             // ADR 0052: a constructor pattern names a constructor in scope.
             if let Some((cname, tag, arity)) = self.resolve_ctor(&parts, sp1)? {
@@ -11874,11 +12825,22 @@ impl LowerCtx {
         self.reject_pattern(sp)
     }
 
+    fn lower_pattern_item(&mut self, item: &CstNode) -> Result<Pat, String> {
+        let empty = BTreeMap::new();
+        let mut pending = Vec::new();
+        self.lower_pattern_item_with(item, &empty, &mut pending)
+    }
+
     /// A pattern in a list. A named one (`a = p`) and the rest of the list (`xs*`) are not
     /// lowered.
-    fn lower_pattern_item(&mut self, item: &CstNode) -> Result<Pat, String> {
+    fn lower_pattern_item_with(
+        &mut self,
+        item: &CstNode,
+        env: &BTreeMap<String, Binding>,
+        pending: &mut Vec<PendingExtractor>,
+    ) -> Result<Pat, String> {
         match item.child_rule("Pattern") {
-            Some(p) if item.child_rule("Id").is_none() => self.lower_pattern(p),
+            Some(p) if item.child_rule("Id").is_none() => self.lower_pattern_with(p, env, pending),
             _ => self.reject_pattern(item),
         }
     }
@@ -12186,10 +13148,10 @@ fn lower_literal(lit: &CstNode) -> Result<TypedExpr, String> {
     }
     if let Some(tok) = find_token_kind(lit, "IntegerLiteral") {
         let neg = trimmed.starts_with('-');
+        let is_long = tok.text.ends_with(['l', 'L']);
         let v = parse_int_text(&tok.text)?;
-        return Ok(
-            TypedExpr::scalar(int(if neg { -v } else { v })).with_ty(Ty::Con("Int".to_owned()))
-        );
+        let ty = if is_long { "Long" } else { "Int" };
+        return Ok(TypedExpr::scalar(int(if neg { -v } else { v })).with_ty(Ty::Con(ty.to_owned())));
     }
     if let Some(tok) = find_token_kind(lit, "CharacterLiteral") {
         let inner = tok
@@ -12234,6 +13196,7 @@ pub(crate) fn find_token_kind<'a>(n: &'a CstNode, kind: &str) -> Option<&'a CstN
 }
 
 fn parse_int_text(s: &str) -> Result<i64, String> {
+    let is_long = s.ends_with(['l', 'L']);
     let clean: String = s
         .chars()
         .filter(|c| *c != '_' && !matches!(c, 'l' | 'L'))
@@ -12242,12 +13205,28 @@ fn parse_int_text(s: &str) -> Result<i64, String> {
         .strip_prefix("0x")
         .or_else(|| clean.strip_prefix("0X"))
     {
-        i64::from_str_radix(hex, 16).map_err(|e| format!("bad hex '{s}': {e}"))
+        if is_long {
+            u64::from_str_radix(hex, 16)
+                .map(|v| v as i64)
+                .map_err(|e| format!("bad hex '{s}': {e}"))
+        } else {
+            u32::from_str_radix(hex, 16)
+                .map(|v| i64::from(v as i32))
+                .map_err(|e| format!("bad hex '{s}': {e}"))
+        }
     } else if let Some(bin) = clean
         .strip_prefix("0b")
         .or_else(|| clean.strip_prefix("0B"))
     {
-        i64::from_str_radix(bin, 2).map_err(|e| format!("bad bin '{s}': {e}"))
+        if is_long {
+            u64::from_str_radix(bin, 2)
+                .map(|v| v as i64)
+                .map_err(|e| format!("bad bin '{s}': {e}"))
+        } else {
+            u32::from_str_radix(bin, 2)
+                .map(|v| i64::from(v as i32))
+                .map_err(|e| format!("bad bin '{s}': {e}"))
+        }
     } else {
         clean
             .parse::<i64>()

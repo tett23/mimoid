@@ -335,7 +335,13 @@ pub(crate) fn number_styles_value(path: &[String]) -> Option<i64> {
 pub(crate) const HASH_SET: &str = "System.Collections.Generic.HashSet";
 pub(crate) const RESIZE_ARRAY: &str = "System.Collections.Generic.List";
 pub(crate) const DICTIONARY: &str = "System.Collections.Generic.Dictionary";
+pub(crate) const IDICTIONARY: &str = "System.Collections.Generic.IDictionary";
 pub(crate) const ENUMERATOR: &str = "__Sequence.__Enumerator`1";
+
+/// The key and value types of `Dictionary<'K, 'V>` or `IDictionary<'K, 'V>`.
+pub(crate) fn dictionary_args(ty: &Ty) -> Option<(&Ty, &Ty)> {
+    two_arguments_of(ty, DICTIONARY).or_else(|| two_arguments_of(ty, IDICTIONARY))
+}
 
 /// Whether `path` is `HashSet`, `Generic.HashSet`, `Collections.Generic.HashSet`, or
 /// `System.Collections.Generic.HashSet` (with optional `` `1 `` generic arity suffix).
@@ -672,6 +678,8 @@ struct FileTypes {
     param_specs: BTreeMap<String, Vec<ParamSpec>>,
     /// The types of the type parameters that the heads of the functions write, in order.
     written: BTreeMap<String, Vec<Ty>>,
+    /// Symbols of top-level `let inline` functions defined in this file (ADR 0470).
+    inline_fns: BTreeSet<String>,
     types: BTreeMap<String, TypeDef>,
     data: BTreeMap<String, DataType>,
     runtime_types: BTreeMap<String, RuntimeType>,
@@ -682,6 +690,7 @@ impl FileTypes {
         self.values.extend(other.values);
         self.param_specs.extend(other.param_specs);
         self.written.extend(other.written);
+        self.inline_fns.extend(other.inline_fns);
         self.types.extend(other.types);
         self.data.extend(other.data);
         self.runtime_types.extend(other.runtime_types);
@@ -905,7 +914,7 @@ impl<'a> Infer<'a> {
     /// Whether values of other types are passed where `ty` is needed.
     fn accepts_subtypes(&self, ty: &Ty) -> bool {
         match ty.head_con() {
-            Some(OBJ | SEQ) => true,
+            Some(OBJ | SEQ | IDICTIONARY) => true,
             Some(c) => self
                 .type_def(c)
                 .is_some_and(|d| matches!(d.kind, Kind::Class)),
@@ -918,6 +927,12 @@ impl<'a> Infer<'a> {
     fn is_subtype(&mut self, node: &CstNode, wanted: &Ty, actual: &Ty) -> bool {
         if matches!(actual, Ty::Meta(_)) || !self.accepts_subtypes(wanted) {
             return false;
+        }
+        if let (Some((wk, wv)), Some((ak, av))) = (
+            two_arguments_of(wanted, IDICTIONARY),
+            two_arguments_of(actual, DICTIONARY),
+        ) {
+            return self.same(node, wk, ak) && self.same(node, wv, av);
         }
         match (argument_of(wanted, SEQ), actual) {
             (Some(item), Ty::App(f, a)) if matches!(&**f, Ty::Con(c) if [LIST, ARRAY, "Set"].contains(&c.as_str())) => {
@@ -1272,16 +1287,36 @@ impl InlineTypeck {
         full_env: &NameEnv,
         chunks: &[&'static str],
     ) -> Self {
+        Self::new_with_inputs(
+            path,
+            cst,
+            input_index,
+            full_env,
+            chunks,
+            &FileTypes::default(),
+        )
+    }
+
+    fn new_with_inputs(
+        path: &Path,
+        cst: &CstNode,
+        input_index: usize,
+        full_env: &NameEnv,
+        chunks: &[&'static str],
+        prior_inputs: &FileTypes,
+    ) -> Self {
         let library: Vec<&'static FileTypes> = std::iter::once(signatures())
             .chain(chunks.iter().filter_map(|c| chunk_types(c)))
             .collect();
         let known = Known {
-            inputs: &FileTypes::default(),
+            inputs: prior_inputs,
             library: &library,
         };
-        let (_, file_types) = infer_file(path, cst, input_index, full_env, known);
+        let (_, mut file_types) = infer_file(path, cst, input_index, full_env, known);
+        let mut combined = prior_inputs.clone();
+        combined.extend(std::mem::take(&mut file_types));
         Self {
-            file_types,
+            file_types: combined,
             library,
             env: Rc::new(full_env.clone()),
             path: path.to_path_buf(),
@@ -1343,6 +1378,62 @@ impl InlineTypeck {
     }
 }
 
+/// Build an [`InlineTypeck`] for `target_idx` with inferred types from all dependencies.
+pub(crate) fn inline_typeck_for(
+    sources: &[SourceText],
+    env: &NameEnv,
+    target_idx: usize,
+    cst: &CstNode,
+    full_env: &NameEnv,
+    chunks: &[&'static str],
+) -> InlineTypeck {
+    let is_signature = |s: &SourceText| s.path.extension().is_some_and(|e| e == "fsi");
+    let mut prior = FileTypes::default();
+    if sources.len() > 1 {
+        let paths: Vec<Vec<ModulePath>> = sources
+            .iter()
+            .map(|s| {
+                let mut paths = module_paths(&s.text);
+                paths.push(module_path_from_path(&s.path));
+                paths
+            })
+            .collect();
+        for i in dependency_order(sources, &paths) {
+            if i == target_idx {
+                break;
+            }
+            let src = &sources[i];
+            if is_signature(src) {
+                continue;
+            }
+            let Ok(dep_cst) = parse(&src.text) else {
+                continue;
+            };
+            let dep_chunks = needed_fsharp_core_chunks_for_cst(&dep_cst);
+            let dep_library: Vec<&'static FileTypes> = std::iter::once(signatures())
+                .chain(dep_chunks.iter().filter_map(|c| chunk_types(c)))
+                .collect();
+            let Ok(dep_env) = with_fsharp_core_env_for_chunks(env, dep_chunks) else {
+                continue;
+            };
+            let known = Known {
+                inputs: &prior,
+                library: &dep_library,
+            };
+            let (_, types) = infer_file(&src.path, &dep_cst, i, &dep_env, known);
+            prior.extend(types);
+        }
+    }
+    InlineTypeck::new_with_inputs(
+        &sources[target_idx].path,
+        cst,
+        target_idx,
+        full_env,
+        chunks,
+        &prior,
+    )
+}
+
 /// Infer the types of all inputs (ADR 0303).
 pub(crate) fn infer(sources: &[SourceText], csts: &[CstNode], env: &NameEnv) -> Inference {
     infer_program(sources, csts, env).0
@@ -1366,6 +1457,7 @@ fn infer_program(
     let is_signature = |s: &SourceText| s.path.extension().is_some_and(|e| e == "fsi");
     let mut tables = vec![TypeTable::default(); sources.len()];
     let mut inputs = FileTypes::default();
+    let mut needs: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut library_data = BTreeMap::new();
     let paths: Vec<Vec<ModulePath>> = match sources {
         [_] => vec![Vec::new()],
@@ -1418,6 +1510,9 @@ fn infer_program(
             report_undetermined(&src.path, &table);
         }
         tables[i] = table;
+        for sym in &types.inline_fns {
+            needs.insert(sym.clone(), vec![i.to_string()]);
+        }
         inputs.extend(types);
     }
     let mut data = library_data;
@@ -1463,8 +1558,7 @@ fn infer_program(
         tables,
         data,
         first_input: first_input.unwrap_or_default(),
-        // No function of F# takes its type parameters at run time.
-        needs: BTreeMap::new(),
+        needs,
         classes: BTreeMap::new(),
         runtime_types,
     };

@@ -2,10 +2,11 @@
 
 use super::syntax::constant;
 use super::{
-    ARRAY, BIGINT, BOOL, CHAR, CULTURE_INFO, DICTIONARY, EXN, FLOAT, FLOAT32, HASH_SET, INT, Infer,
-    Kind, LAZY, LIST, NUMBER_STYLES, OBJ, OPTION, REF, REGEX, REGEX_OPTIONS, RESIZE_ARRAY, RESULT,
-    SEQ, STRING, STRING_BUILDER, STRING_COMPARISON, STRING_SPLIT_OPTIONS, Scheme, TESTED,
-    TEXT_READER, UNICODE_CATEGORY, UNIT, VALUE_OPTION, builtin_enum_value, is_regex, of, tuple,
+    ARRAY, BIGINT, BOOL, CHAR, CULTURE_INFO, DICTIONARY, EXN, FLOAT, FLOAT32, HASH_SET,
+    IDICTIONARY, INT, Infer, Kind, LAZY, LIST, NUMBER_STYLES, OBJ, OPTION, REF, REGEX,
+    REGEX_OPTIONS, RESIZE_ARRAY, RESULT, SEQ, STRING, STRING_BUILDER, STRING_COMPARISON,
+    STRING_SPLIT_OPTIONS, Scheme, TESTED, TEXT_READER, UNICODE_CATEGORY, UNIT, VALUE_OPTION,
+    builtin_enum_value, is_regex, of, tuple,
 };
 use crate::lower::{ActiveCase, ActiveKind};
 use crate::lower::{
@@ -38,7 +39,7 @@ pub(super) fn split_path(text: &str) -> Vec<String> {
 }
 
 /// The type constructor of F# with the name `name`, and the number of its arguments.
-fn known_type(name: &str) -> Option<(&'static str, usize)> {
+pub(super) fn known_type(name: &str) -> Option<(&'static str, usize)> {
     Some(match name {
         "int" | "int32" | "Int32" => (INT, 0),
         "int64" | "Int64" => ("int64", 0),
@@ -80,6 +81,7 @@ fn known_type(name: &str) -> Option<(&'static str, usize)> {
         "HashSet" => (HASH_SET, 1),
         "ResizeArray" => (RESIZE_ARRAY, 1),
         "Dictionary" => (DICTIONARY, 2),
+        "IDictionary" => (IDICTIONARY, 2),
         "Result" => (RESULT, 2),
         "Map" => ("Map", 2),
         "Set" => ("Set", 1),

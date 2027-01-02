@@ -13,9 +13,9 @@ use super::dependent::replace_type;
 use super::dpair::inside;
 use super::tables::{Tables, simple_name};
 use super::{
-    Binding, ClauseArg, LowerCtx, OpTree, Pat, TypedExpr, app, call_closure, clean_idr_name,
-    clean_sym, collect_free_vars, extract_clause_lhs_from_ca, let_in, make_con, simple_fn,
-    split_op_expr_base, unit, unsupported_pattern, var,
+    Binding, ClauseArg, IoMode, LowerCtx, OpTree, Pat, TypedExpr, app, call_closure,
+    clean_idr_name, clean_sym, collect_free_vars, extract_clause_lhs_from_ca, let_in, make_con,
+    simple_fn, split_op_expr_base, unit, unsupported_pattern, var,
 };
 use mimoid::frontend_ir::FrontendExpr;
 use mimoid_lang_common::peghs::CstNode;
@@ -242,6 +242,7 @@ impl LowerCtx {
         frame: &Frame<'_>,
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
+        mode: IoMode,
     ) -> Result<FrontendExpr, String> {
         let clause = WithClause {
             at: ca,
@@ -256,7 +257,7 @@ impl LowerCtx {
         let problems = problems(rhs);
         let mut values = Vec::new();
         for p in &problems {
-            let value = self.lower_simpler_expr(p, env, scope)?.expr;
+            let value = self.lower_simpler_expr(p, env, scope, IoMode::Make)?.expr;
             values.push((self.fresh.fresh("_with"), value));
         }
         let name = clean_sym(&head);
@@ -302,21 +303,24 @@ impl LowerCtx {
             }
         }
         let key = with_key(&head, arity - explicit);
+        let returns_io = mode == IoMode::Run;
         let binding = |caps: &[String]| Binding::LocalFn {
             sym: sym.clone(),
             caps: caps.to_vec(),
             arity,
             ret_float: false,
+            returns_io,
         };
         let refl = make_con(self.ctors.get_or_register("Refl", 0), "Refl", Vec::new());
         let mut body_of = |ctx: &mut Self, caps: &[String]| {
             outer.insert(key.clone(), binding(caps));
-            let body = ctx.lower_parsed_clauses(
+            let body = ctx.lower_parsed_clauses_in(
                 &clauses,
                 &params,
                 frame.param_is_float,
                 &outer,
                 &inner_scope,
+                mode,
             )?;
             Ok::<_, String>(
                 proofs
@@ -361,11 +365,16 @@ impl LowerCtx {
         head: Option<String>,
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
+        mode: IoMode,
     ) -> Result<TypedExpr, String> {
         let values = bars(ae);
         let head = head.unwrap_or_default();
         let Some(Binding::LocalFn {
-            sym, caps, arity, ..
+            sym,
+            caps,
+            arity,
+            returns_io,
+            ..
         }) = env.get(&with_key(&head, values.len())).cloned()
         else {
             return Err(no_enclosing_with(ae, &head));
@@ -390,12 +399,26 @@ impl LowerCtx {
         for v in values {
             args.push(self.lower_expr(v, env, scope)?.expr);
         }
-        let call = app(sym, caps.iter().map(var).chain(args).collect());
-        Ok(TypedExpr::scalar(if rest.is_empty() {
-            call
+        let full: Vec<FrontendExpr> = caps.iter().map(var).chain(args).collect();
+        let expr = if returns_io && rest.is_empty() {
+            match mode {
+                IoMode::Run => app(sym, full),
+                IoMode::Make => self.wrap_io_call(&sym, full),
+            }
         } else {
-            call_closure(call, rest)
-        }))
+            let call = app(sym, full);
+            let e = if rest.is_empty() {
+                call
+            } else {
+                call_closure(call, rest)
+            };
+            if mode == IoMode::Run {
+                self.run_action(e)
+            } else {
+                e
+            }
+        };
+        Ok(TypedExpr::scalar(expr))
     }
 
     /// The type `sig` in a clause of a `with`: the value `e` of the `with` has the form of the

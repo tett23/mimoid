@@ -4,8 +4,8 @@ use super::patterns::split_path;
 use super::syntax::constant;
 use super::{EXN, Expected, INT, Infer, Kind, TypeDef, UNIT, names_of, tuple};
 use crate::lower::{
-    ActiveKind, ParsedMemberHead, binding_head, collect_type_member_defns, declared_key,
-    exception_name, extract_member_param_specs, extract_primary_ctor_param_specs,
+    ActiveKind, ParsedMemberHead, binding_active_pattern, binding_head, collect_type_member_defns,
+    declared_key, exception_name, extract_member_param_specs, extract_primary_ctor_param_specs,
     find_first_token_kind, getter_of, is_rec_module, module_abbrev, nested_module, only_child_rule,
     parse_member_binding_head, plain_name, setter_of, type_parameter_names, type_parameters,
 };
@@ -237,9 +237,17 @@ impl Infer<'_> {
         self.shared.truncate(shared);
         for (b, sym, t) in functions {
             let written = self.file.written.remove(&sym).unwrap_or_default();
-            let (scheme, written) = self.generalize_written(&t, &written, b.has_token("inline"));
+            let is_inline = b.has_token("inline");
+            let (scheme, written) = self.generalize_written(&t, &written, is_inline);
             if !written.is_empty() {
                 self.file.written.insert(sym.clone(), written);
+            }
+            if is_inline
+                && binding_head(b).is_some_and(|h| !h.params.is_empty())
+                && binding_active_pattern(b).is_none()
+                && b.child_rule("Block").is_some()
+            {
+                self.file.inline_fns.insert(sym.clone());
             }
             self.define(sym, scheme);
         }
@@ -326,7 +334,13 @@ impl Infer<'_> {
             let mut path = split_path(long.split('<').next().unwrap_or(&long));
             path.pop();
             path.push(name.clone());
-            self.find_type(&path)
+            self.find_type(&path).or_else(|| {
+                let raw = long.split('<').next().unwrap_or(&long).trim();
+                let short = raw.rsplit('.').next().unwrap_or(raw);
+                super::patterns::known_type(short)
+                    .filter(|(_, arity)| *arity == own.len())
+                    .map(|(con, _)| con.to_owned())
+            })
         } else {
             Some(self.names.module_path.child(&name).dotted())
         };
@@ -372,9 +386,16 @@ impl Infer<'_> {
     fn definition(&mut self, d: &Declared) -> Option<&mut TypeDef> {
         let path = d.path.as_deref()?;
         if !self.file.types.contains_key(path) {
-            // `type T with` adds to a type of another file.
-            let known = self.known.type_def(path)?.clone();
-            self.file.types.insert(path.to_owned(), known);
+            // `type T with` adds to a type of another file (or a built-in .NET type).
+            let def = match self.known.type_def(path) {
+                Some(known) => known.clone(),
+                None => TypeDef {
+                    params: d.params.clone(),
+                    kind: Kind::Class,
+                    ..TypeDef::default()
+                },
+            };
+            self.file.types.insert(path.to_owned(), def);
         }
         self.file.types.get_mut(path)
     }

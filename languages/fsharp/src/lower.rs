@@ -3,15 +3,15 @@
 use crate::library::library_trees;
 use crate::number::{Number, Value};
 use crate::typeck::{
-    ARRAY, BIGINT, BOOL, CHAR, CULTURE_INFO, DICTIONARY, ENUMERATOR, EXN, FLOAT, FLOAT32, HASH_SET,
-    INT, InlineTypeck, LAZY, LIST, NUMBER_STYLES, NumericBound, ParamSpec, REGEX, REGEX_MATCH,
+    ARRAY, BIGINT, BOOL, CHAR, CULTURE_INFO, ENUMERATOR, EXN, FLOAT, FLOAT32, HASH_SET, INT,
+    InlineTypeck, LAZY, LIST, NUMBER_STYLES, NumericBound, ParamSpec, REGEX, REGEX_MATCH,
     REGEX_OPTIONS, RESIZE_ARRAY, SEQ, STRING, STRING_BUILDER, STRING_COMPARISON,
     STRING_SPLIT_OPTIONS, TEXT_READER, UNICODE_CATEGORY, argument_of, builtin_enum_value,
-    char_change_case, char_predicate, double_predicate, is_char_get_unicode_category,
-    is_dictionary, is_hash_set, is_invariant_culture, is_object_reference_equals, is_plain,
-    is_regex, is_resize_array, is_string_builder, is_string_concat, is_string_equals,
-    is_string_format, is_string_is_null_or_empty, is_string_join, is_string_reader,
-    is_system_string_ctor, numeric_bound_value, try_parse_target, two_arguments_of,
+    char_change_case, char_predicate, dictionary_args, double_predicate,
+    is_char_get_unicode_category, is_dictionary, is_hash_set, is_invariant_culture,
+    is_object_reference_equals, is_plain, is_regex, is_resize_array, is_string_builder,
+    is_string_concat, is_string_equals, is_string_format, is_string_is_null_or_empty,
+    is_string_join, is_string_reader, is_system_string_ctor, numeric_bound_value, try_parse_target,
     whole_type_test,
 };
 use mimoid::frontend_ir::{FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, PrimOp};
@@ -515,16 +515,164 @@ fn collect_expr_refs(e: &FrontendExpr, out: &mut Vec<String>) {
 /// The character that .NET writes for a half of a surrogate pair without the other.
 pub(crate) const LONE_SURROGATE: char = char::REPLACEMENT_CHARACTER;
 
+const CROSS_INLINE_PREFIX: &str = "__mimoid_fs_cinl_";
+
+fn encode_cross_inline_sym(sym: &str, arg_tys: &[Ty], expected_ret: Option<&Ty>) -> String {
+    let mut parts: Vec<String> = arg_tys.iter().map(Ty::encode).collect();
+    parts.push(expected_ret.map_or_else(String::new, Ty::encode));
+    let payload = parts.join("\n");
+    let mut hex = String::with_capacity(payload.len() * 2);
+    for b in payload.as_bytes() {
+        use std::fmt::Write;
+        let _ = write!(hex, "{b:02x}");
+    }
+    format!("{CROSS_INLINE_PREFIX}{}_{sym}__{hex}", sym.len())
+}
+
+fn decode_cross_inline_sym(spec_sym: &str) -> Option<(String, Vec<Ty>, Option<Ty>)> {
+    let rest = spec_sym.strip_prefix(CROSS_INLINE_PREFIX)?;
+    let (len_str, after_len) = rest.split_once('_')?;
+    let sym_len: usize = len_str.parse().ok()?;
+    let sym = after_len.get(..sym_len)?.to_owned();
+    let hex = after_len.get(sym_len..)?.strip_prefix("__")?;
+    let (pairs, rem) = hex.as_bytes().as_chunks::<2>();
+    if !rem.is_empty() {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(pairs.len());
+    for pair in pairs {
+        let s = std::str::from_utf8(pair).ok()?;
+        bytes.push(u8::from_str_radix(s, 16).ok()?);
+    }
+    let payload = String::from_utf8(bytes).ok()?;
+    let mut parts: Vec<&str> = payload.split('\n').collect();
+    let ret_str = parts.pop()?;
+    let expected_ret = if ret_str.is_empty() {
+        None
+    } else {
+        Some(Ty::decode(ret_str)?)
+    };
+    let arg_tys = parts
+        .into_iter()
+        .map(Ty::decode)
+        .collect::<Option<Vec<Ty>>>()?;
+    Some((sym, arg_tys, expected_ret))
+}
+
 /// Add what the program needs of `FSharp.Core`, and turn its strings into those of UTF-16 units
 /// (ADR 0321).
 pub fn compile_fsharp_library(
-    _sources: &[mimoid_lang_common::cli::SourceText],
-    _csts: &[CstNode],
+    sources: &[mimoid_lang_common::cli::SourceText],
+    csts: &[CstNode],
     user_env: &NameEnv,
     mods: Vec<FrontendCoreModule>,
 ) -> Result<Vec<FrontendCoreModule>, String> {
+    let mods = specialize_cross_file_inlines(sources, csts, user_env, mods)?;
     let mut mods = with_fsharp_core(user_env, mods)?;
     utf16::convert(&mut mods, "fsharp", LONE_SURROGATE);
+    Ok(mods)
+}
+
+/// Materialize cross-file `let inline` specializations referenced across lowered modules (ADR 0470).
+fn specialize_cross_file_inlines(
+    sources: &[mimoid_lang_common::cli::SourceText],
+    csts: &[CstNode],
+    user_env: &NameEnv,
+    mut mods: Vec<FrontendCoreModule>,
+) -> Result<Vec<FrontendCoreModule>, String> {
+    if sources.len() <= 1 || user_env.inference.needs.is_empty() {
+        return Ok(mods);
+    }
+    let mut queue = Vec::new();
+    for m in &mods {
+        for f in &m.funcs {
+            collect_expr_refs(&f.body, &mut queue);
+        }
+    }
+    if !queue.iter().any(|s| s.starts_with(CROSS_INLINE_PREFIX)) {
+        return Ok(mods);
+    }
+
+    let mut emitted: BTreeSet<String> = BTreeSet::new();
+    let mut ctxs: BTreeMap<usize, LowerCtx> = BTreeMap::new();
+    while let Some(spec_sym) = queue.pop() {
+        if !spec_sym.starts_with(CROSS_INLINE_PREFIX) || !emitted.insert(spec_sym.clone()) {
+            continue;
+        }
+        let Some((sym, arg_tys, expected_ret)) = decode_cross_inline_sym(&spec_sym) else {
+            continue;
+        };
+        let Some(owner_idx) = user_env
+            .inference
+            .needs
+            .get(&sym)
+            .and_then(|v| v.first())
+            .and_then(|s| s.parse::<usize>().ok())
+        else {
+            continue;
+        };
+        let Some(src) = sources.get(owner_idx) else {
+            continue;
+        };
+        let ctx = match ctxs.entry(owner_idx) {
+            std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::btree_map::Entry::Vacant(e) => {
+                let parsed;
+                let cst = match csts.get(owner_idx) {
+                    Some(c) => c,
+                    None => {
+                        parsed = parse(&src.text)?;
+                        &parsed
+                    }
+                };
+                let chunks = needed_fsharp_core_chunks_for_cst(cst);
+                let full_env = with_fsharp_core_env_for_chunks(user_env, chunks.iter().copied())?;
+                let scopes = file_scopes(&src.path, cst);
+                let module = scopes
+                    .first()
+                    .map_or_else(|| module_path_from_path(&src.path), |s| s.path.clone());
+                let mut ctx = LowerCtx::new(module, owner_idx, Rc::new(full_env.clone()));
+                ctx.file = src.path.display().to_string();
+                for c in &mods[owner_idx].ctors {
+                    ctx.ctors
+                        .borrow_mut()
+                        .register_fixed(c.name.clone(), c.tag, c.arity);
+                }
+                ctx.gen_sym_prefix = "cinl_".to_owned();
+                ctx.fresh =
+                    Fresh::with_prefix(generated_symbol(&ctx.module_path, owner_idx, "cinl_"));
+                let chunks_vec: Vec<&'static str> = chunks.iter().copied().collect();
+                ctx.inline_typeck = Some(Rc::new(crate::typeck::inline_typeck_for(
+                    sources,
+                    user_env,
+                    owner_idx,
+                    cst,
+                    &full_env,
+                    &chunks_vec,
+                )));
+                ctx.declare_file(&scopes);
+                ctx.collect_inline_defs_in_scopes(&scopes)?;
+                e.insert(ctx)
+            }
+        };
+        let prev_funcs = ctx.funcs.borrow().len();
+        let prev_tfs = ctx.type_functions.borrow().funcs.len();
+        ctx.materialize_cross_inline(&spec_sym, &sym, &arg_tys, expected_ret.as_ref())?;
+        for f in &ctx.funcs.borrow()[prev_funcs..] {
+            collect_expr_refs(&f.body, &mut queue);
+        }
+        for f in &ctx.type_functions.borrow().funcs[prev_tfs..] {
+            collect_expr_refs(&f.body, &mut queue);
+        }
+    }
+
+    for (owner_idx, ctx) in ctxs {
+        mods[owner_idx].ctors = ctx.ctors.borrow().clone().into_frontend_ctors();
+        mods[owner_idx].funcs.extend(ctx.funcs.take());
+        mods[owner_idx]
+            .funcs
+            .append(&mut ctx.type_functions.borrow_mut().funcs);
+    }
     Ok(mods)
 }
 
@@ -755,6 +903,14 @@ fn collect_module(
             out,
         );
     }
+}
+
+fn is_dictionary_expr(e: &TypedExpr) -> bool {
+    e.ty.as_ref().and_then(dictionary_args).is_some()
+        || matches!(
+            e.type_name.as_deref(),
+            Some(crate::typeck::DICTIONARY | crate::typeck::IDICTIONARY)
+        )
 }
 
 pub fn compile_source(
@@ -1484,6 +1640,8 @@ pub(crate) struct LowerCtx {
     inline_depth: usize,
     /// Type abbreviations mapping a local type alias name to its target path.
     type_abbrevs: BTreeMap<String, Vec<String>>,
+    /// Prefix added to generated symbols (used during cross-file inline specialization).
+    gen_sym_prefix: String,
     /// True while lowering method or primary-constructor parameter patterns (`?opt` allowed).
     in_method_params: bool,
 }
@@ -1546,6 +1704,7 @@ impl LowerCtx {
             inline_typeck: None,
             inline_depth: 0,
             type_abbrevs: BTreeMap::new(),
+            gen_sym_prefix: String::new(),
             in_method_params: false,
         }
     }
@@ -1566,7 +1725,11 @@ impl LowerCtx {
 
     /// The symbol of a name the lowering generates (ADR 0052).
     fn gen_sym(&self, name: &str) -> String {
-        generated_symbol(&self.module_path, self.input_index, name)
+        generated_symbol(
+            &self.module_path,
+            self.input_index,
+            &format!("{}{name}", self.gen_sym_prefix),
+        )
     }
 
     /// Keep the first error raised inside a match-arm callback.
@@ -2216,10 +2379,16 @@ impl LowerCtx {
     }
 
     fn lookup_type_info(&self, name: &str) -> Option<TypeMemberInfo> {
-        self.find_type_info(name).or_else(|| {
-            let path: Vec<String> = name.split('.').map(|s| s.trim().to_owned()).collect();
-            self.find_type_info(&self.with_type_key(&path)?.join("."))
-        })
+        self.find_type_info(name)
+            .or_else(|| {
+                let path: Vec<String> = name.split('.').map(|s| s.trim().to_owned()).collect();
+                self.find_type_info(&self.with_type_key(&path)?.join("."))
+            })
+            .or_else(|| match name {
+                crate::typeck::IDICTIONARY => self.find_type_info("IDictionary`2"),
+                crate::typeck::DICTIONARY => self.find_type_info("Dictionary`2"),
+                _ => None,
+            })
     }
 
     fn interface_layout(&self, mut info: TypeMemberInfo) -> Result<TypeMemberInfo, String> {
@@ -2459,22 +2628,112 @@ impl LowerCtx {
             .or_else(|| self.env.inference.tables.get(self.input_index))
     }
 
-    fn specialize_inline_fn(
+    fn collect_inline_defs_in_scopes(&mut self, scopes: &[FileScope]) -> Result<(), String> {
+        for scope in scopes {
+            self.namespace_len = scope.namespace_len;
+            self.collect_inline_defs_in_module(scope.path.clone(), &scope.decls, scope.is_rec)?;
+        }
+        Ok(())
+    }
+
+    fn collect_inline_defs_in_module(
         &mut self,
+        path: ModulePath,
+        decls: &[&CstNode],
+        is_rec: bool,
+    ) -> Result<(), String> {
+        let saved = self.enter_module(path, decls, is_rec);
+        let res = (|| -> Result<(), String> {
+            for d in decls {
+                self.here = d.span.end.offset;
+                let Some(item) = d
+                    .child_rule("ModuleDeclCore")
+                    .and_then(|core| core.children.iter().find(|c| !c.is_token))
+                else {
+                    continue;
+                };
+                match item.kind.as_str() {
+                    "OpenDecl" => self.open_module(item)?,
+                    "ModuleDefn" => {
+                        if let Some((name, inner, _)) = nested_module(d) {
+                            let sub = self.module_path.child(&name);
+                            let sub_rec = self.is_rec() || is_rec_module(d);
+                            self.collect_inline_defs_in_module(sub, &inner, sub_rec)?;
+                        } else if let Some((alias, target)) = module_abbrev(d)
+                            && let Some(resolved) = self.resolve_module_ref(&target, false)
+                        {
+                            self.declare_module_abbrev(&alias, d.span.end.offset, resolved);
+                        }
+                    }
+                    "LetDecl" => {
+                        if let Some(la) = item.child_rule("LetAt") {
+                            let has_entry_attr = has_attribute(d, "EntryPoint");
+                            for b in la.child_rules("Binding") {
+                                if let Some((fname, params, _, is_attr_entry)) =
+                                    parse_binding_head(b)
+                                    && !has_entry_attr
+                                    && !is_attr_entry
+                                {
+                                    let sym = self.top_sym(&fname);
+                                    self.record_inline_def(b, &sym, &params, false);
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok(())
+        })();
+        self.leave_module(saved);
+        res
+    }
+
+    fn record_inline_def(
+        &mut self,
+        b: &CstNode,
         sym: &str,
+        params: &[(String, bool, bool, bool)],
+        allow_simple_inline: bool,
+    ) {
+        if !self.is_stdlib_unit
+            && b.has_token("inline")
+            && !params.is_empty()
+            && binding_active_pattern(b).is_none()
+            && b.child_rule("Block").is_some()
+        {
+            self.inline_defs.insert(
+                sym.to_owned(),
+                InlineDef {
+                    binding: b.clone(),
+                    module_path: self.module_path.clone(),
+                    namespace_len: self.namespace_len,
+                    opens: self.opens.clone(),
+                    arity: params.len(),
+                },
+            );
+            if allow_simple_inline
+                && params.iter().all(|(n, ..)| n != "_" && n != "_unit")
+                && let Some(blk) = b.child_rule("Block")
+                && matches!(
+                    crate::typeck::core_of(blk).kind.as_str(),
+                    "AddExpr" | "MulExpr"
+                )
+            {
+                let pnames: Vec<String> = params.iter().map(|(n, ..)| n.clone()).collect();
+                self.inline_fns
+                    .insert(sym.to_owned(), (pnames, blk.clone()));
+            }
+        }
+    }
+
+    fn lower_specialized_inline(
+        &mut self,
+        def: InlineDef,
+        spec_sym: &str,
         arg_tys: &[Ty],
         expected_ret: Option<&Ty>,
-    ) -> Result<Option<(String, Ty)>, String> {
-        let key = (sym.to_owned(), arg_tys.to_vec(), expected_ret.cloned());
-        if let Some(cached) = self.inline_specs.borrow().get(&key) {
-            return Ok(Some(cached.clone()));
-        }
-        if self.inline_depth >= 8 || self.inline_active.borrow().contains(&key) {
-            return Ok(None);
-        }
-        let Some(def) = self.inline_defs.get(sym).cloned() else {
-            return Ok(None);
-        };
+    ) -> Result<Option<Ty>, String> {
         if def.arity != arg_tys.len() {
             return Ok(None);
         }
@@ -2490,17 +2749,11 @@ impl LowerCtx {
         ) else {
             return Ok(None);
         };
-        let spec_id = self.inline_specs.borrow().len();
-        let spec_sym = self.gen_sym(&format!("{}_inl_{spec_id}", clean_sym(sym)));
-        self.inline_specs
-            .borrow_mut()
-            .insert(key.clone(), (spec_sym.clone(), ret_ty.clone()));
-        self.inline_active.borrow_mut().insert(key.clone());
-        self.inline_depth += 1;
         let saved_table = self.table_override.replace(Rc::new(spec_table));
         let saved_module = std::mem::replace(&mut self.module_path, def.module_path);
         let saved_ns = std::mem::replace(&mut self.namespace_len, def.namespace_len);
         let saved_opens = std::mem::replace(&mut self.opens, def.opens);
+        let saved_here = std::mem::replace(&mut self.here, def.binding.span.end.offset);
 
         let lowered = (|| -> Result<(Vec<String>, FrontendExpr), String> {
             let mut env = BTreeMap::new();
@@ -2515,20 +2768,117 @@ impl LowerCtx {
         self.module_path = saved_module;
         self.namespace_len = saved_ns;
         self.opens = saved_opens;
+        self.here = saved_here;
+
+        let (pvars, body) = lowered?;
+        self.funcs
+            .borrow_mut()
+            .push(simple_fn(spec_sym.to_owned(), false, pvars, body));
+        Ok(Some(ret_ty))
+    }
+
+    fn materialize_cross_inline(
+        &mut self,
+        spec_sym: &str,
+        sym: &str,
+        arg_tys: &[Ty],
+        expected_ret: Option<&Ty>,
+    ) -> Result<(), String> {
+        let key = (sym.to_owned(), arg_tys.to_vec(), expected_ret.cloned());
+        if let Some(def) = self.inline_defs.get(sym).cloned()
+            && !self.inline_active.borrow().contains(&key)
+        {
+            self.inline_specs.borrow_mut().insert(
+                key.clone(),
+                (
+                    spec_sym.to_owned(),
+                    expected_ret.cloned().unwrap_or(Ty::Undetermined),
+                ),
+            );
+            self.inline_active.borrow_mut().insert(key.clone());
+            self.inline_depth += 1;
+            let res = self.lower_specialized_inline(def, spec_sym, arg_tys, expected_ret);
+            self.inline_depth -= 1;
+            self.inline_active.borrow_mut().remove(&key);
+            if let Some(ret_ty) = res? {
+                self.inline_specs
+                    .borrow_mut()
+                    .insert(key, (spec_sym.to_owned(), ret_ty));
+                return Ok(());
+            }
+        }
+        let params: Vec<String> = (0..arg_tys.len())
+            .map(|i| self.fresh.fresh(&format!("_p{i}")))
+            .collect();
+        let body = app(sym, params.iter().map(var).collect());
+        self.funcs
+            .borrow_mut()
+            .push(simple_fn(spec_sym.to_owned(), false, params, body));
+        Ok(())
+    }
+
+    fn specialize_inline_fn(
+        &mut self,
+        sym: &str,
+        arg_tys: &[Ty],
+        expected_ret: Option<&Ty>,
+    ) -> Result<Option<(String, Ty)>, String> {
+        let key = (sym.to_owned(), arg_tys.to_vec(), expected_ret.cloned());
+        if let Some(cached) = self.inline_specs.borrow().get(&key) {
+            return Ok(Some(cached.clone()));
+        }
+        if self.inline_depth >= 8 || self.inline_active.borrow().contains(&key) {
+            return Ok(None);
+        }
+        let Some(def) = self.inline_defs.get(sym).cloned() else {
+            if !self.is_stdlib_unit
+                && self.env.inference.needs.contains_key(sym)
+                && arg_tys.iter().all(is_determined)
+                && expected_ret.is_none_or(is_determined)
+            {
+                let spec_sym = encode_cross_inline_sym(sym, arg_tys, expected_ret);
+                let ret_ty = expected_ret.cloned().unwrap_or(Ty::Undetermined);
+                self.inline_specs
+                    .borrow_mut()
+                    .insert(key, (spec_sym.clone(), ret_ty.clone()));
+                return Ok(Some((spec_sym, ret_ty)));
+            }
+            return Ok(None);
+        };
+        if def.arity != arg_tys.len() || self.inline_typeck.is_none() {
+            return Ok(None);
+        }
+        let spec_id = self.inline_specs.borrow().len();
+        let spec_sym = self.gen_sym(&format!("{}_inl_{spec_id}", clean_sym(sym)));
+        self.inline_specs.borrow_mut().insert(
+            key.clone(),
+            (
+                spec_sym.clone(),
+                expected_ret.cloned().unwrap_or(Ty::Undetermined),
+            ),
+        );
+        self.inline_active.borrow_mut().insert(key.clone());
+        self.inline_depth += 1;
+        let lowered = self.lower_specialized_inline(def, &spec_sym, arg_tys, expected_ret);
         self.inline_depth -= 1;
         self.inline_active.borrow_mut().remove(&key);
 
-        let (pvars, body) = match lowered {
-            Ok(res) => res,
+        match lowered {
+            Ok(Some(ret_ty)) => {
+                self.inline_specs
+                    .borrow_mut()
+                    .insert(key, (spec_sym.clone(), ret_ty.clone()));
+                Ok(Some((spec_sym, ret_ty)))
+            }
+            Ok(None) => {
+                self.inline_specs.borrow_mut().remove(&key);
+                Ok(None)
+            }
             Err(err) => {
                 self.inline_specs.borrow_mut().remove(&key);
-                return Err(err);
+                Err(err)
             }
-        };
-        self.funcs
-            .borrow_mut()
-            .push(simple_fn(spec_sym.clone(), false, pvars, body));
-        Ok(Some((spec_sym, ret_ty)))
+        }
     }
 
     fn specialize_inline_value(
@@ -2537,7 +2887,9 @@ impl LowerCtx {
         arity: usize,
         ty: &Ty,
     ) -> Result<Option<TypedExpr>, String> {
-        if !self.inline_defs.contains_key(sym) {
+        if !self.inline_defs.contains_key(sym)
+            && (self.is_stdlib_unit || !self.env.inference.needs.contains_key(sym))
+        {
             return Ok(None);
         }
         let mut arg_tys = Vec::with_capacity(arity);
@@ -2549,7 +2901,9 @@ impl LowerCtx {
             arg_tys.push((**dom).clone());
             rest = cod;
         }
-        let Some((spec_sym, ret_ty)) = self.specialize_inline_fn(sym, &arg_tys, Some(rest))? else {
+        let expected_ret = is_determined(rest).then_some(rest);
+        let Some((spec_sym, ret_ty)) = self.specialize_inline_fn(sym, &arg_tys, expected_ret)?
+        else {
             return Ok(None);
         };
         let ret_float = ret_ty == Ty::con(FLOAT) || ret_ty == Ty::con(FLOAT32);
@@ -3677,34 +4031,8 @@ impl LowerCtx {
         let mut env = BTreeMap::new();
         let mut scope = BTreeSet::new();
         let (pvars, complex_pats) = self.prepare_fn_params(b, &mut env, &mut scope)?;
-        if !self.is_stdlib_unit
-            && b.has_token("inline")
-            && !params.is_empty()
-            && !is_entry_pt
-            && binding_active_pattern(b).is_none()
-            && b.child_rule("Block").is_some()
-        {
-            self.inline_defs.insert(
-                sym.clone(),
-                InlineDef {
-                    binding: b.clone(),
-                    module_path: self.module_path.clone(),
-                    namespace_len: self.namespace_len,
-                    opens: self.opens.clone(),
-                    arity: params.len(),
-                },
-            );
-            if complex_pats.is_empty()
-                && params.iter().all(|(n, ..)| n != "_" && n != "_unit")
-                && let Some(blk) = b.child_rule("Block")
-                && matches!(
-                    crate::typeck::core_of(blk).kind.as_str(),
-                    "AddExpr" | "MulExpr"
-                )
-            {
-                let pnames: Vec<String> = params.iter().map(|(n, ..)| n.clone()).collect();
-                self.inline_fns.insert(sym.clone(), (pnames, blk.clone()));
-            }
+        if !is_entry_pt {
+            self.record_inline_def(b, &sym, &params, complex_pats.is_empty());
         }
         if !self.is_stdlib_unit
             && b.has_token("inline")
@@ -4337,6 +4665,14 @@ impl LowerCtx {
     fn checked_cast(&mut self, x: TypedExpr, target: &CstNode) -> Result<TypedExpr, String> {
         if x.ty.as_ref().is_some_and(boxes::is_object) {
             return self.cast_object(x.expr, target);
+        }
+        if x.type_name.as_deref() == Some(crate::typeck::IDICTIONARY)
+            && self.type_head(target).as_deref() == Some(crate::typeck::DICTIONARY)
+        {
+            return Ok(match self.type_at(target) {
+                Some(ty) => x.of_type(&ty),
+                None => x.with_type_name(Some(crate::typeck::DICTIONARY.to_owned())),
+            });
         }
         match self.test_of(x.ty.as_ref(), target) {
             Some(Test::Always) => return Ok(x),
@@ -5221,12 +5557,7 @@ impl LowerCtx {
                     _ => {}
                 }
             }
-            if recv
-                .ty
-                .as_ref()
-                .and_then(|t| two_arguments_of(t, DICTIONARY))
-                .is_some()
-            {
+            if is_dictionary_expr(&recv) {
                 match (last.as_str(), args.as_slice()) {
                     ("TryGetValue", [arg]) => {
                         return Ok(self.dictionary_try_get(recv, arg.clone()));
@@ -5291,7 +5622,8 @@ impl LowerCtx {
                     .map(|a| a.ty.clone().filter(is_determined))
                     .collect();
                 if let Some(arg_tys) = arg_tys
-                    && self.inline_defs.contains_key(sym)
+                    && (self.inline_defs.contains_key(sym)
+                        || (!self.is_stdlib_unit && self.env.inference.needs.contains_key(sym)))
                     && let Some((spec_sym, ret_ty)) =
                         self.specialize_inline_fn(sym, &arg_tys, expected_ret)?
                 {
@@ -5476,6 +5808,27 @@ impl LowerCtx {
         }
         if !self.is_stdlib_unit && self.is_regex_path(path) && self.resolve_name(path).is_none() {
             return self.new_regex(node, args);
+        }
+        if !self.is_stdlib_unit
+            && matches!(
+                path.iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .as_slice(),
+                ["lock"]
+                    | ["Operators", "lock"]
+                    | ["Microsoft", "FSharp", "Core", "Operators", "lock"]
+            )
+            && self.resolve_name(path).is_none()
+            && let [lock_obj, action] = args.as_slice()
+        {
+            let lv = self.fresh.fresh("_lock");
+            let body = mimoid_lang_common::ir::call_closure(action.expr.clone(), vec![unit()]);
+            let out = TypedExpr::scalar(let_in(lv, lock_obj.expr.clone(), body));
+            return Ok(match self.type_at(node) {
+                Some(ty) => out.of_type(&ty),
+                None => out,
+            });
         }
         if !self.is_stdlib_unit
             && matches!(
@@ -6309,11 +6662,7 @@ impl LowerCtx {
             if let Some(dt) = pfs[i].child_rule("DotTarget")
                 && let Some(call) = pfs.get(i + 1)
                 && call.has_token("(")
-                && cur
-                    .ty
-                    .as_ref()
-                    .and_then(|t| two_arguments_of(t, DICTIONARY))
-                    .is_some()
+                && is_dictionary_expr(&cur)
             {
                 let name = dot_target_name(dt);
                 let is_empty_call = call
@@ -6495,12 +6844,7 @@ impl LowerCtx {
                 let index = self.lower_range_expr(index, env, scope)?;
                 return Ok(self.resize_array_get(recv, index));
             }
-            if recv
-                .ty
-                .as_ref()
-                .and_then(|t| two_arguments_of(t, DICTIONARY))
-                .is_some()
-            {
+            if is_dictionary_expr(&recv) {
                 let index = self.lower_range_expr(index, env, scope)?;
                 return Ok(self.dictionary_get(recv, index));
             }
@@ -6887,13 +7231,7 @@ impl LowerCtx {
         {
             return Ok(self.resize_array_count(recv));
         }
-        if recv
-            .ty
-            .as_ref()
-            .and_then(|t| two_arguments_of(t, DICTIONARY))
-            .is_some()
-            && prop == "Count"
-        {
+        if is_dictionary_expr(&recv) && prop == "Count" {
             return Ok(self.dictionary_count(recv));
         }
         if recv.ty.as_ref() == Some(&Ty::con(CULTURE_INFO)) {

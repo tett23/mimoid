@@ -68,6 +68,10 @@ pub const EMBEDDED: &[(&str, &str)] = &[
         "scala/Source.scala",
         include_str!("../lib/scala/Source.scala"),
     ),
+    (
+        "scala/Regex.scala",
+        include_str!("../lib/scala/Regex.scala"),
+    ),
 ];
 
 /// The files below `trees`, which `cargo run --example gen_library_trees` writes (ADR 0484).
