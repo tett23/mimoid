@@ -4118,6 +4118,14 @@ pub(super) fn emit_bounce_handle_for_outer(
     if emit_bounce && let CoreExpr::App { func, .. } = lowered {
         func_ops.insert(syms.resolve(func).to_owned(), remaining);
     }
+    if emit_bounce && !in_bounce_fn && outer_ops.is_empty() {
+        // The caller takes a value, and no operation leaves the handle.
+        return CoreExpr::App {
+            func: syms.intern("__eff_unwrap"),
+            args: vec![lowered],
+            is_tail: false,
+        };
+    }
     lowered
 }
 
@@ -7624,6 +7632,7 @@ pub(super) fn lower_handle_on_bounce(
     let eff_args = syms.intern("__EffArgs");
     let busy_var = info
         .effect_thunks
+        .as_ref()
         .map(|_| syms.intern_owned(format!("__eff_hbusy_{id}")));
 
     let done_raw = wrap_ret(CoreExpr::Var(done_var), ret);
@@ -7727,14 +7736,15 @@ pub(super) fn lower_handle_on_bounce(
         let Some(&target_op_id) = info.op_ids.get(syms.resolve(h.op)) else {
             continue;
         };
-        let clause = match (busy_var, info.effect_thunks) {
-            (Some(busy), Some(EffectThunks { catches })) => {
+        let clause = match (busy_var, &info.effect_thunks) {
+            (Some(busy), Some(thunks)) => {
                 let mut release = Release {
                     busy,
-                    catches,
+                    catches: thunks.catches,
+                    resumes: thunks.resumptions.clone(),
                     b: Build { syms, fresh },
                 };
-                if h.kind == HandlerKind::CaptureCont {
+                if has_raw_kont(h, &thunks.resumptions) {
                     // The resumption can outlive the clause.
                     let all = release.call();
                     release.b.seq(all, h.body.clone())
