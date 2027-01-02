@@ -2413,6 +2413,12 @@ const HOST_IO: &[HostIo] = {
         host_io("hCheck", "_hs_io_hcheck", "rt_hcheck", &[I, I]),
         host_io("hWait", "_hs_io_hwait", "rt_hwait", &[I, I]),
         host_io(
+            "monotonicNow",
+            "_hs_io_monotonic_now",
+            "rt_monotonic_now",
+            &[],
+        ),
+        host_io(
             "handleEncoding",
             "_hs_io_handle_encoding",
             "rt_handle_encoding",
