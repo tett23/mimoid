@@ -85,7 +85,9 @@ done
 
 mkdir -p "$(dirname "$out_archive")"
 if command -v zstd >/dev/null 2>&1; then
-  tar -cf - -C "$tmp/stage" . | zstd -q -T0 -1 -o "$out_archive"
+  # The test executables share most of their code, which only a long window finds. 27 is the
+  # longest window that `zstd -d` reads without an option.
+  tar -cf - -C "$tmp/stage" . | zstd -q -T0 -1 --long=27 -o "$out_archive"
 else
   tar -czf "$out_archive" -C "$tmp/stage" .
 fi
