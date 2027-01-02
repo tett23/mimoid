@@ -155,6 +155,8 @@ pub struct ScalaClassMeta {
     pub methods: Vec<ClassMethodMeta>,
     pub enum_cases: Vec<(String, u32, usize)>,
     pub has_body_defs: bool,
+    /// Immediate enclosing class/trait symbol when nested inside a class or trait (ADR 0485).
+    pub outer_class: Option<String>,
 }
 
 impl ScalaClassMeta {
@@ -200,6 +202,8 @@ impl ScalaClassMeta {
             .map(|(s, t, a)| format!("{s}:{t}:{a}"))
             .collect();
         out.push_str(&cases.join(","));
+        out.push('|');
+        out.push_str(self.outer_class.as_deref().unwrap_or(""));
         for params in &self.auxiliary {
             out.push('|');
             let ty = mimoid_lang_common::types::Ty::arrows(
@@ -213,7 +217,7 @@ impl ScalaClassMeta {
 
     pub fn decode(s: &str) -> Option<Self> {
         let parts: Vec<&str> = s.split('|').collect();
-        if parts.len() < 9 {
+        if parts.len() < 10 {
             return None;
         }
         let kind = ClassKind::from_tag(parts[0])?;
@@ -239,13 +243,14 @@ impl ScalaClassMeta {
                 Some((sym, tag, arity))
             })
             .collect();
+        let outer_class = (!parts[9].is_empty()).then(|| parts[9].to_owned());
         Some(Self {
             symbol,
             module_path,
             kind,
             parent_refs,
             ctor_params,
-            auxiliary: parts[9..]
+            auxiliary: parts[10..]
                 .iter()
                 .map(|s| {
                     let mut ty = mimoid_lang_common::types::Ty::decode(&unescape_type_text(s))?;
@@ -261,6 +266,7 @@ impl ScalaClassMeta {
             methods,
             enum_cases,
             has_body_defs,
+            outer_class,
         })
     }
 
@@ -541,6 +547,48 @@ pub fn is_throwable(sym: &str, metas: &BTreeMap<String, ScalaClassMeta>) -> bool
         .any(|c| c == "scala__Throwable" && metas.contains_key(c))
 }
 
+/// Resolve `parts` as a direct nested class/trait inside `owner_meta`.
+pub fn exact_nested_class(
+    owner_meta: &ScalaClassMeta,
+    parts: &[String],
+    metas: &BTreeMap<String, ScalaClassMeta>,
+) -> Option<String> {
+    let owner_name = symbol_name(
+        owner_meta
+            .symbol
+            .strip_suffix(OBJ_META_SUFFIX)
+            .unwrap_or(&owner_meta.symbol),
+    );
+    let mut full = owner_meta.module_path.child(&owner_name).0;
+    full.extend(parts.iter().cloned());
+    let cand = qualified_symbol(&ModulePath(full), "");
+    let cand = cand.strip_suffix("__").unwrap_or(&cand);
+    metas.contains_key(cand).then(|| cand.to_owned())
+}
+
+fn resolve_parent_in_outer(
+    meta: &ScalaClassMeta,
+    parts: &[String],
+    metas: &BTreeMap<String, ScalaClassMeta>,
+    visiting: &mut BTreeSet<String>,
+) -> Option<String> {
+    let mut outer_opt = meta.outer_class.clone();
+    while let Some(outer_sym) = outer_opt {
+        if !visiting.contains(&outer_sym) {
+            let outer_lin = linearize_class(&outer_sym, metas, visiting);
+            for anc_sym in outer_lin {
+                if let Some(anc_meta) = metas.get(&anc_sym)
+                    && let Some(hit) = exact_nested_class(anc_meta, parts, metas)
+                {
+                    return Some(hit);
+                }
+            }
+        }
+        outer_opt = metas.get(&outer_sym).and_then(|m| m.outer_class.clone());
+    }
+    None
+}
+
 /// Scala class/trait linearization (C3 right-to-left precedence, most specific first).
 pub fn linearize_class(
     sym: &str,
@@ -556,7 +604,10 @@ pub fn linearize_class(
     let parent_syms: Vec<String> = meta
         .parent_refs
         .iter()
-        .filter_map(|parts| resolve_parent(&meta.module_path, parts, metas))
+        .filter_map(|parts| {
+            resolve_parent_in_outer(meta, parts, metas, visiting)
+                .or_else(|| resolve_parent(&meta.module_path, parts, metas))
+        })
         .collect();
     let mut acc: Vec<String> = Vec::new();
     for (idx, psym) in parent_syms.iter().enumerate() {

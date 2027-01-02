@@ -588,11 +588,13 @@ impl Infer {
             }
             self.parent_arguments(node);
         }
-        // The methods of an `enum` can name its cases alone.
-        let outer = (kind == ClassKind::Enum && !self.collecting).then(|| {
-            let module = self.ctx.module_path.child(&own_name);
-            self.ctx.enter_module(module, false)
-        });
+        // The methods of an `enum` can name its cases alone; `class` and `trait` align nested module paths with lowering (ADR 0485).
+        let outer = (matches!(kind, ClassKind::Class | ClassKind::Trait)
+            || (kind == ClassKind::Enum && !self.collecting))
+            .then(|| {
+                let module = self.ctx.module_path.child(&own_name);
+                self.ctx.enter_module(module, false)
+            });
         let saved_class = self.ctx.current_class.replace(symbol.clone());
         for stat in template_stats(node) {
             self.statement(stat, Some(&symbol));
@@ -687,12 +689,14 @@ impl Infer {
         let outer = self.ctx.enter_module(path, false);
         let imports = self.ctx.imports.len();
         self.frames.push(Frame::Class(self.own_type(&own)));
+        let saved_class = self.ctx.current_class.replace(own.clone());
         if !self.collecting {
             self.parent_arguments(node);
         }
         for stat in template_stats(node) {
             self.statement(stat, None);
         }
+        self.ctx.current_class = saved_class;
         self.frames.pop();
         self.ctx.imports.truncate(imports);
         self.ctx.leave_module(outer);

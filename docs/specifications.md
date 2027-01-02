@@ -2989,6 +2989,8 @@ Scala 3 のフロントエンドは、`class`、`abstract class`、`sealed class
 クラスと無名クラスのインスタンスは、線形化（C3 に準ずる右優先の継承順）に従うメソッドとフィールドのテーブルを持つ `_Inst` 構築子として表し、`override` と `super` 呼び出しを動的に解決する。
 `object` による継承はシングルトン `_Inst` を生成し、最上位および `object` の `val` と `var` は入口（`main`）の開始前に依存順で一度だけ初期化し、`lazy val` は初回参照時に一度だけ評価する。
 本体に `def` を持つ `enum` は構築子表現を保ったままメソッドを `this` 引数付き関数として下ろし、パターン分解 `val (a, b) = e` と `val x, y = e` は右辺を一度だけ評価して全変数を束縛する。
+`class` と `trait` の内部に定義された `class` と `trait` は、隠しフィールド `_outer` として囲むクラスのインスタンスを受け取り、囲むクラスとその祖先のメソッド、`val`、`var`、および `lazy val` を非修飾名と `<外側クラス>.this` から参照および更新できる（[ADR 0485](adr/0485-allow-scala3-inner-classes-to-access-enclosing-members.md)）。
+`new <外側式>.<内部クラス>(...)` は指定された外側式を `_outer` として生成し、外側のインスタンスが無い文脈での `new <外側クラス名>.<内部クラス>(...)` はコンパイルのエラーにする。
 
 Scala 3 のフロントエンドは、`given` と `using`、`implicit` 定義、コンテキスト境界 `[T: C]`、`extension` メソッドと `implicit class`、プレースホルダ無名関数（`_`）、単一抽象メソッド（SAM）変換、および `NotGiven[T]` を型解決付きで下ろす（[ADR 0071](adr/0071-scala3-given-using-extension-and-typeclass-resolution.md)）。
 `summon[T]`、`implicitly[T]`、および省略された `using`/`implicit` 引数は、局所変数、静的スコープ、明示およびワイルドカードインポート、コンパニオンオブジェクトの順で暗黙候補（条件付き `given` の最大 16 段再帰導出と `NotGiven[T]` を含む）から一意な辞書を合成し、重複は `ambiguous given`、欠如は `no implicit instance` のエラーにする。
