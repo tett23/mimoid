@@ -125,6 +125,37 @@ if ! grep -q '^repos=1$' "$tmp/summary.txt" || ! grep -q '^total=1$' "$tmp/summa
 fi
 printf 'PASS adr0133_i2_mock_fetch_and_run\n'
 
+# --shard: each file is compiled in exactly one of the shards
+mkdir "$tmp/many"
+git -C "$tmp/many" init -q
+for n in 1 2 3 4 5; do printf 'module M%s where\n' "$n" > "$tmp/many/M$n.hs"; done
+rm -rf "$ws/languages/haskell/.popular-libs/org__lib"
+cp -R "$tmp/many" "$ws/languages/haskell/.popular-libs/org__lib"
+cat > "$tmp/list-mimoid-hs" <<EOF
+#!/bin/sh
+basename "\$1" >> "$tmp/compiled"
+EOF
+chmod +x "$tmp/list-mimoid-hs"
+for i in 0 1 2; do
+  MIMOID_REPO_ROOT="$ws" MIMOID_COMPILER_BIN="$tmp/list-mimoid-hs" \
+    sh "$run_cmd" --lang haskell --mode full --shard "$i/3" --summary "$tmp/shard-$i" >/dev/null
+done
+if [ "$(LC_ALL=C sort "$tmp/compiled" | tr '\n' ' ')" != "M1.hs M2.hs M3.hs M4.hs M5.hs " ]; then
+  printf 'FAIL shard: compiled:\n%s\n' "$(cat "$tmp/compiled")" >&2
+  exit 1
+fi
+if [ "$(cat "$tmp"/shard-? | grep '^total=' | tr '\n' ' ')" != "total=2 total=2 total=1 " ]; then
+  printf 'FAIL shard: unexpected totals\n' >&2
+  exit 1
+fi
+for bad in 3/3 1 x/3 1/0; do
+  if sh "$run_cmd" --lang haskell --dry-run --shard "$bad" >/dev/null 2>&1; then
+    printf 'FAIL shard: accepted %s\n' "$bad" >&2
+    exit 1
+  fi
+done
+printf 'PASS run_popular_libs_shards\n'
+
 # I3: ci.yml uses --mode sample, nightly.yml uses --mode full
 if ! grep -q 'fetch-popular-libs.sh --mode sample' "$repo_root/.github/workflows/ci.yml" || \
    ! grep -q 'run-popular-libs.sh --lang .*--mode sample' "$repo_root/.github/workflows/ci.yml"; then

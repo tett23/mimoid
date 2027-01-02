@@ -4,13 +4,14 @@ set -eu
 
 usage() {
   cat <<'EOF'
-Usage: run-popular-libs.sh --lang <lang> [--mode <sample|full>] [--all] [--seed <SEED>] [--timeout <sec>] [--summary <path>] [--dry-run] [--strict] [--help]
+Usage: run-popular-libs.sh --lang <lang> [--mode <sample|full>] [--all] [--seed <SEED>] [--shard <I>/<N>] [--timeout <sec>] [--summary <path>] [--dry-run] [--strict] [--help]
 Compile popular library source files with mimoid-<lang> --emit mcor and summarize counts.
   --lang <lang>         Target language (haskell, scala3, ocaml, fsharp, koka, idris2)
   --mode <sample|full>  Selection mode (default: sample, 10 random repos; full: all 20)
   --all                 Alias for --mode full
   --seed <SEED>         Deterministic sampling seed (or set MIMOID_LIB_SEED)
   --timeout <sec>       Per-file timeout in seconds (default: 10)
+  --shard <I>/<N>       Compile only every N-th file, from the I-th (I is 0 to N-1; default: 0/1)
   --max-seconds <sec>   Optional total wall-time budget in seconds (0 = unlimited)
   --summary <path>      Write summary counts to file
   --dry-run             Print selected repos without compiling
@@ -31,6 +32,7 @@ mode="sample"
 seed=${MIMOID_LIB_SEED:-}
 timeout_sec=10
 max_seconds=0
+shard=0/1
 summary_file=""
 dry_run=0
 strict=0
@@ -59,6 +61,10 @@ while [ "$#" -gt 0 ]; do
     --timeout)
       shift
       timeout_sec=${1-}
+      ;;
+    --shard)
+      shift
+      shard=${1-}
       ;;
     --max-seconds)
       shift
@@ -106,6 +112,19 @@ case "$max_seconds" in
     exit 2
     ;;
 esac
+
+shard_index=${shard%%/*}
+shard_count=${shard#*/}
+case "$shard_index:$shard_count" in
+  *[!0-9:]*|:*|*:|*:0)
+    echo "error: --shard must be <I>/<N>" >&2
+    exit 2
+    ;;
+esac
+if [ "$shard_index" -ge "$shard_count" ]; then
+  echo "error: --shard: $shard_index is not below $shard_count" >&2
+  exit 2
+fi
 
 manifest="$repo_root/languages/$lang/popular-libs.tsv"
 selected=$(select_popular_libs "$manifest" "$lang" "$mode" "$seed")
@@ -193,6 +212,7 @@ list_lib_sources() {
 
 start_ts=$(date +%s)
 repos_count=0
+seen=0
 total=0
 ok=0
 fail=0
@@ -220,6 +240,8 @@ while IFS="$tab" read -r repo commit; do
       truncated=1
       break
     fi
+    seen=$((seen + 1))
+    [ $(((seen - 1) % shard_count)) -eq "$shard_index" ] || continue
     total=$((total + 1))
     out_mcor="$work/out.mcor"
     rm -f "$out_mcor"
