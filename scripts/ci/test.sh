@@ -279,6 +279,16 @@ check_needs_build "ADR 0133: test-popular-libs.sh skips root rust build" "false"
 check_needs_languages "ADR 0133: test-popular-libs.sh selects all language crates" '["common","haskell","scala3","ocaml","fsharp","koka","idris2","emet"]' "scripts/test-popular-libs.sh
 "
 
+# ADR 0484: the trees of a library are input of the build of its language only.
+for lang in scala3 fsharp koka ocaml; do
+  for tree in List std/core/list FSharpCore.types; do
+    check_needs_build "ADR 0484: languages/$lang/trees/$tree.cst skips root rust build" "false" "languages/$lang/trees/$tree.cst
+"
+    check_needs_languages "ADR 0484: languages/$lang/trees/$tree.cst selects only $lang" "[\"$lang\"]" "languages/$lang/trees/$tree.cst
+"
+  done
+done
+
 # haskell-e2e shards: every test runs in exactly one shard, and slow tests are kept apart.
 shard_script="$repo_root/languages/haskell/e2e-shard.sh"
 {
