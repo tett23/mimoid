@@ -49,8 +49,14 @@ fn adr0084_i3_auto_field_resolves_interface_dictionary_and_explicit_dict() {
 #[test]
 fn adr0084_i4_named_constructor_arguments_reorder_fields() {
     assert_prints(
-        "module Main\n\nrecord P where\n  constructor MkP\n  {meta : Int}\n  x, y : Int\n\nmain : IO ()\nmain = do\n  let p = MkP { y = 2, x = 40, meta = 0 }\n  printLn (p.x + p.y)\n  let q = MkP { y = 10, x = 32 }\n  printLn (q.x + q.y)\n",
+        "module Main\n\nrecord P where\n  constructor MkP\n  {meta : Int}\n  x, y : Int\n\nmain : IO ()\nmain = do\n  let p = MkP { y = 2, x = 40, meta = 0 }\n  printLn (p.x + p.y)\n  let q = MkP { y = 10, x = 32, meta = 7 }\n  printLn (q.x + q.y)\n",
         "42\n42\n",
+    );
+    let err_src = "module Main\n\nrecord P where\n  constructor MkP\n  {meta : Int}\n  x, y : Int\n\nmain : IO ()\nmain = do\n  let q = MkP { y = 10, x = 32 }\n  printLn (q.x + q.y)\n";
+    let err = compile_all(&[("Main.idr", err_src)]).expect_err("omitted undetermined implicit");
+    assert!(
+        err.contains("cannot determine the value of `meta`"),
+        "{err}"
     );
 }
 

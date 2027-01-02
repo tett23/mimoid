@@ -3350,7 +3350,11 @@ impl LowerCtx {
                     if is_auto && let Some(c) = ty_to_constraint(&fty, &t) {
                         tc.push_pat_dict(c, Some(fname.clone()), fname.clone());
                     }
-                    env.insert(fname, Local::Mono(fty));
+                    tc.erased_locals.remove(&fname);
+                    tc.local_ids.insert(fname.clone(), sna.span.start.offset);
+                    tc.shown_ids.insert(fname.clone(), sna.span.start.offset);
+                    env.insert(fname.clone(), Local::Dependent(fty, Some(fname.clone())));
+                    map.insert(r.fields[i].0.clone(), Ty::var(&fname));
                 }
                 Some(RecArg::Dict(de)) => {
                     if is_auto
@@ -5019,6 +5023,10 @@ impl LowerCtx {
                                     tc.push_hole(atom, fty, value.clone(), false, env);
                                 } else {
                                     self.tc_check(tc, e, &fty, env)?;
+                                    let ev = self.expr_type_value(e, &t, env);
+                                    if !ev.has_undetermined() {
+                                        value = ev;
+                                    }
                                 }
                                 map.insert(r.fields[i].0.clone(), value);
                             }
@@ -5027,7 +5035,12 @@ impl LowerCtx {
                                 if let Some(l) = env.get(&fname) {
                                     let actual = match l.clone() {
                                         Local::Mono(mt) => mt,
-                                        Local::Dependent(dt, _) => settled(&tc.t, &dt),
+                                        Local::Dependent(dt, shown) => {
+                                            if let Some(s) = shown {
+                                                map.insert(r.fields[i].0.clone(), Ty::var(&s));
+                                            }
+                                            settled(&tc.t, &dt)
+                                        }
                                         Local::Poly(pf) => tc.instantiate(&pf).0,
                                     };
                                     tc.check_ty_at(sna, &fty, &actual)?;
@@ -5064,7 +5077,29 @@ impl LowerCtx {
                                         constraints.push(c);
                                         named_dicts.push(None);
                                     }
-                                } else if !r.field_metas[i].implicit {
+                                } else if r.field_metas[i].implicit {
+                                    let meta = tc.fresh();
+                                    map.insert(r.fields[i].0.clone(), meta.clone());
+                                    if !tc.zero_fn
+                                        && !hole::is_kind(&fty)
+                                        && !hole::is_equality(&fty)
+                                    {
+                                        tc.call_implicits.push(CallImplicitCheck {
+                                            call_key: key(nm),
+                                            imp_idx: i,
+                                            dom: fty,
+                                            meta,
+                                            kind: ImplicitKind::Plain,
+                                            explicit_given: false,
+                                            needed: true,
+                                            env: env.clone(),
+                                            erased_locals: tc.erased_locals.clone(),
+                                            local_ids: tc.local_ids.clone(),
+                                            shown_ids: tc.shown_ids.clone(),
+                                            left_params: Vec::new(),
+                                        });
+                                    }
+                                } else {
                                     missing_explicit.push(fty);
                                 }
                             }

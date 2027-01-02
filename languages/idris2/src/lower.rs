@@ -3255,7 +3255,16 @@ impl LowerCtx {
                                 slot_exprs.push(self.omitted_field(nm, &r, i)?.expr);
                             }
                         } else if r.field_metas[i].implicit {
-                            slot_exprs.push(unit()); // ADR 0307: ADR 0084 gives it no value
+                            if let Some(hv) = self
+                                .decisions
+                                .call_implicits
+                                .get(&(nm.span.start.offset, i))
+                                .cloned()
+                            {
+                                slot_exprs.push(self.lower_hole_value(nm, &hv, env)?.expr);
+                            } else {
+                                slot_exprs.push(self.omitted_field(nm, &r, i)?.expr);
+                            }
                         } else {
                             let pv = self.fresh.fresh(&format!("_rp{i}"));
                             s2.insert(pv.clone());
