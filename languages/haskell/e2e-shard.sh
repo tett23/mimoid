@@ -1,11 +1,13 @@
 #!/bin/sh
 # Select the tests of one haskell-e2e CI shard, or of one of its lanes.
 #   usage: e2e-shard.sh <shard> <count> < all tests, one `<target>::<test>` per line
-#          e2e-shard.sh alone|paired < tests
+#          e2e-shard.sh alone|paired|darwin < tests
 #
 # A shard runs its tests in two lanes at a time (e2e-run.sh), except the ones in `alone`. Those
 # use several CPUs, much memory or a time limit, and run with nothing beside them. `alone` and
-# `paired` print the tests of each kind.
+# `paired` print the tests of each kind. `darwin` selects the Darwin-native and ABI representative
+# subset run in <= 2 macos-15 shards on PR CI (ADR 0480); `ubuntu-latest` runs all 32 shards and
+# nightly.yml runs all tests on macos-15.
 #
 # Each test goes to the shard with the least expected time so far, slowest test first. A test
 # that runs alone holds both lanes, so it counts twice. Every shard runs this script on the same
@@ -206,6 +208,20 @@ adr0182::
 adr0182_lib::
 '
 
+# Prefixes of `<target>::<test>` for Darwin-native and ABI representative CI shards (ADR 0480).
+darwin_native='
+adr0131::
+adr0146::
+adr0184::
+adr0194::
+adr0196::adr0196_i9_arguments_round_trip_to_paths
+adr0214_clock::
+adr0216::
+adr0340_foreign_c::
+adr0353_storable::
+e2e::adr0048_i5_existing_haskell_e2e_unchanged
+'
+
 mark_alone() {
   awk -v alone="$(printf '%s' "$alone" | tr '\n' ' ')" '
     BEGIN { n = split(alone, prefix) }
@@ -217,18 +233,56 @@ mark_alone() {
   '
 }
 
-case "$1" in
+filter_darwin() {
+  awk -v pat="$(printf '%s' "$darwin_native" | tr '\n' ' ')" '
+    BEGIN { n = split(pat, prefix) }
+    NF {
+      for (i = 1; i <= n; i++) {
+        if (index($1, prefix[i]) == 1) {
+          print $1
+          found++
+          break
+        }
+      }
+    }
+    END { if (found + 0 == 0) exit 1 }
+  ' | LC_ALL=C sort
+}
+
+case "${1:-}" in
   alone) mark_alone | sed -n 's/^1 //p'; exit ;;
   paired) mark_alone | sed -n 's/^0 //p'; exit ;;
+  darwin) filter_darwin; exit ;;
 esac
+
+if [ "$#" -ne 2 ]; then
+  echo "usage: e2e-shard.sh <shard> <count> | alone | paired | darwin" >&2
+  exit 2
+fi
 
 shard=$1
 count=$2
+case "$count" in
+  ''|*[!0-9]*) echo "error: invalid shard count '$count'" >&2; exit 2 ;;
+esac
+case "$shard" in
+  ''|*[!0-9]*) echo "error: invalid shard '$shard'" >&2; exit 2 ;;
+esac
+if [ "$count" -lt 1 ] || [ "$shard" -ge "$count" ]; then
+  echo "error: shard $shard out of range 0..$((count - 1))" >&2
+  exit 2
+fi
+
+input_tests=$(cat)
+if [ -z "$(printf '%s' "$input_tests" | tr -d ' \t\r\n')" ]; then
+  echo "error: empty test set for e2e-shard.sh" >&2
+  exit 1
+fi
 
 {
   printf '%s' "$weights"
   printf '%s\n' '--'
-  mark_alone
+  printf '%s\n' "$input_tests" | mark_alone
 } | awk '
   $0 == "--" { tests = 1; next }
   NF == 0 { next }
