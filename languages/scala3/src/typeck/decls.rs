@@ -4,9 +4,9 @@ use super::infer::{Frame, Infer, Local, Owner, maker_of};
 use super::{extract_type_params_and_bounds, parse_scala_type, parse_type_text};
 use crate::classes::{BY_NAME, ClassKind, parent_constr_apps};
 use crate::lower::{
-    class_ctor, enum_cases, extension_methods_of, has_kw, is_by_name, node_id_text,
-    packaging_block, patdef_bound_names, stat_has_keyword, template_self_alias, template_stats,
-    template_stats_from_body_container,
+    auxiliary_body, auxiliary_symbol, class_ctor, enum_cases, extension_methods_of, has_kw,
+    is_by_name, node_id_text, overload_suffix, packaging_block, patdef_bound_names,
+    stat_has_keyword, template_self_alias, template_stats, template_stats_from_body_container,
 };
 use crate::lower::{extract_def_implicit_params, extract_given_info};
 use crate::typeck::infer::parameters_of;
@@ -44,6 +44,11 @@ pub(super) struct Sig {
     pub has_default: bool,
     /// The written type of the result.
     pub ret: Option<Ty>,
+    /// What tells a `def` from the others with its name ([`overload_suffix`]).
+    pub suffix: String,
+    /// The definitions that an overloaded name can mean. The rest of the signature is then that of
+    /// a value without a known type.
+    pub variants: Vec<Sig>,
 }
 
 impl Sig {
@@ -63,6 +68,25 @@ impl Sig {
         }
     }
 
+    /// One name for several definitions.
+    pub fn overloaded(variants: Vec<Self>) -> Self {
+        Self {
+            variants,
+            ..Self::value(String::new(), Some(Ty::Undetermined))
+        }
+    }
+
+    /// The number of the parameter lists that a call gives at most.
+    pub fn list_count(&self) -> usize {
+        let of_variants = self.variants.iter().map(Self::list_count).max();
+        of_variants.unwrap_or(self.lists.len())
+    }
+
+    /// The name of the type of the body in [`Decls::results`].
+    pub fn result_key(&self) -> String {
+        format!("{}{}", self.key, self.suffix)
+    }
+
     /// Whether a parameter takes its argument by name.
     pub fn has_by_name(&self) -> bool {
         let mut params = self.lists.iter().flatten();
@@ -75,11 +99,13 @@ pub(super) struct Class {
     pub kind: ClassKind,
     pub params: Vec<String>,
     pub parents: Vec<Ty>,
-    /// The members of a class. `None` for an overloaded one.
-    pub members: BTreeMap<String, Option<Sig>>,
+    /// The members of a class. An overloaded one has several.
+    pub members: BTreeMap<String, Vec<Sig>>,
     /// The module whose definitions are the members of an object.
     pub module: Option<ModulePath>,
     pub ctor: Sig,
+    /// The constructors `def this`, in the order of the source.
+    pub auxiliary: Vec<Sig>,
     pub case_object: bool,
     /// The constructors of the values of a `case class` or an `enum`.
     pub cases: Vec<Case>,
@@ -102,6 +128,7 @@ impl Class {
             members: BTreeMap::new(),
             module: None,
             ctor: Sig::default(),
+            auxiliary: Vec::new(),
             case_object: false,
             cases: Vec::new(),
         }
@@ -114,10 +141,7 @@ impl Class {
     }
 
     fn add(&mut self, name: String, sig: Sig) {
-        self.members
-            .entry(name)
-            .and_modify(|m| *m = None)
-            .or_insert(Some(sig));
+        self.members.entry(name).or_default().push(sig);
     }
 }
 
@@ -234,6 +258,9 @@ impl Infer {
     fn definition(&mut self, def: &CstNode, owner: Option<&str>) {
         if let Some(dd) = def.child_rule("DefDef") {
             let Some(name) = dd.child_rule("Id").map(node_id_text) else {
+                if let Some(class) = owner {
+                    self.auxiliary_constructor(dd, class);
+                }
                 return;
             };
             let key = self.key(owner, &name);
@@ -271,6 +298,32 @@ impl Infer {
         }
     }
 
+    /// The constructor `def this` of the class `owner`.
+    fn auxiliary_constructor(&mut self, dd: &CstNode, owner: &str) {
+        let own = self.own_type(owner);
+        if self.collecting {
+            let mut sig = self.head(dd, String::new()).sig;
+            if let Some(class) = self.decls.classes.get_mut(owner) {
+                sig.tparams.clone_from(&class.params);
+                sig.ret = Some(own);
+                sig.suffix = auxiliary_symbol(owner, class.auxiliary.len());
+                class.auxiliary.push(sig);
+            }
+            return;
+        }
+        let Some((_, list, rest)) = auxiliary_body(dd) else {
+            // The lowering reports it.
+            return;
+        };
+        let params = self.head(dd, String::new()).params;
+        let locals = (params.into_iter()).map(|(n, t)| (n, Local::Value(by_name(t).0)));
+        self.frames.push(Frame::Locals(locals.collect()));
+        // The type arguments of the instance are those of the class.
+        self.construct(&own, &[list], None);
+        self.block(&rest, None);
+        self.frames.pop();
+    }
+
     /// Whether a method of the class `owner` can be overridden.
     fn is_virtual(&self, owner: Option<&str>) -> bool {
         let class = owner.and_then(|o| self.decls.classes.get(o));
@@ -299,11 +352,10 @@ impl Infer {
                 }
             }
             None => {
-                self.decls
-                    .defs
-                    .entry(sig.key.clone())
-                    .or_default()
-                    .push(sig);
+                let variants = self.decls.defs.entry(sig.key.clone()).or_default();
+                if variants.iter().all(|v| v.suffix != sig.suffix) {
+                    variants.push(sig);
+                }
             }
         }
     }
@@ -344,6 +396,7 @@ impl Infer {
             ret: dd.child_rule("Type").map(|t| self.parse(t)),
             has_default: dd.child_rule("DefParamClauses").is_some_and(has_default),
             takes_givens: !extract_def_implicit_params(dd).is_empty(),
+            suffix: overload_suffix(dd),
             ..Sig::default()
         };
         let mut params = Vec::new();
@@ -418,7 +471,7 @@ impl Infer {
         self.frames.pop();
         self.owners.pop();
         if def.sig.ret.is_none() {
-            self.set_result(def.sig.key, &ty);
+            self.set_result(def.sig.result_key(), &ty);
         }
     }
 

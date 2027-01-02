@@ -29,6 +29,8 @@ pub struct TypeTable {
     by_name: HashMap<Place, bool>,
     /// The type arguments of the calls, by the end and the name of the function.
     calls: HashMap<(usize, String), BTreeMap<String, Ty>>,
+    /// The calls of overloaded functions, by the end of the name of the function.
+    overloads: HashMap<usize, Overload>,
     /// The operations that are chosen by type, whose type the inference did not determine.
     pub undetermined: Vec<UndeterminedPlace>,
     /// The errors that a frontend reports instead of lowering the file: `<line>:<column>: <why>`.
@@ -43,6 +45,17 @@ pub struct Change {
     pub column: usize,
     pub from: Ty,
     pub to: Ty,
+}
+
+/// What an inference found for a call of an overloaded function.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Overload {
+    /// The one definition that takes the arguments, by its name.
+    Chosen(String),
+    /// No definition takes the arguments.
+    Missing,
+    /// The types do not tell which definition is called.
+    Ambiguous,
 }
 
 /// An operation that is chosen by type, whose type the inference did not determine.
@@ -119,6 +132,17 @@ impl TypeTable {
     #[must_use]
     pub fn call(&self, end: usize, name: &str) -> Option<&BTreeMap<String, Ty>> {
         self.calls.get(&(end, name.to_owned()))
+    }
+
+    /// Record what the overloaded function whose name ends at `end` means.
+    pub fn record_overload(&mut self, end: usize, overload: Overload) {
+        self.overloads.insert(end, overload);
+    }
+
+    /// What [`Self::record_overload`] recorded for the function whose name ends at `end`.
+    #[must_use]
+    pub fn overload(&self, end: usize) -> Option<&Overload> {
+        self.overloads.get(&end)
     }
 
     /// The type of the expression at `place`, when the table has one.
