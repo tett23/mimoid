@@ -1,3 +1,4 @@
+{-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE ExistentialQuantification #-}
 -- The exceptions, the types at run time, and the values of the failures of a program
 -- (ADR 0190). Every program has this module: the compiler calls the functions at its end.
@@ -42,6 +43,8 @@ module GHC.Internal.Exception
   , prim'catch
   , prim'throwIO
   , prim'holdTurn
+  , prim'maskWith
+  , prim'restoreMask
   , BlockedIndefinitelyOnSTM (..)
   , Prim'Str
   , unpackStr
@@ -429,10 +432,36 @@ getMaskingState = do
   return (if m == 0 then Unmasked else if m == 1 then MaskedInterruptible else MaskedUninterruptible)
 
 prim'holdTurn :: IO a -> IO a
-prim'holdTurn io = do
+prim'holdTurn !io = do
   _ <- prim'threadHoldDelta 1
   r <- prim'catch io (\se -> prim'threadHoldDelta (0 - 1) >> prim'throwIO se)
   _ <- prim'threadHoldDelta (0 - 1)
+  return r
+
+-- A program where another thread can throw an exception to this one has `f'masked` in the place of
+-- `f`, for each `f` of the library with such a partner (ADR 0250). Inside `f'masked`, `f` is the
+-- function without a mask. The compiler makes this change, so a program without threads stays as
+-- it is. Both take the same number of arguments to the left of `=`.
+
+-- Runs `io` with at least `level` as the state of the mask. Gives `io` the state from before. An
+-- exception leaves the state as it is, and `catch` sets it back. Or another one could come before
+-- the handler.
+prim'maskWith :: Int -> (Int -> IO a) -> IO a
+prim'maskWith level io = do
+  prev <- prim'threadGetMask
+  _ <- prim'threadSetMask (if prev > level then prev else level)
+  r <- io prev
+  _ <- prim'threadSetMask prev
+  if prev == 0 then prim'threadRaisePending 0 >> return r else return r
+
+-- Runs `io` with the state `prev` that `prim'maskWith` gave.
+prim'restoreMask :: Int -> IO a -> IO a
+prim'restoreMask prev io = do
+  cur <- prim'threadGetMask
+  _ <- prim'threadSetMask prev
+  if prev == 0 then prim'threadRaisePending 0 >> return () else return ()
+  r <- prim'catch io (\se -> prim'threadSetMask cur >> prim'throwIO se)
+  _ <- prim'threadSetMask cur
   return r
 
 throw :: Exception e => e -> a

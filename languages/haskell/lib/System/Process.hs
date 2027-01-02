@@ -1,3 +1,4 @@
+{-# LANGUAGE BangPatterns #-}
 -- System.Process (ADR 0216). The names and their meaning are those of process 1.6.26.1. A child
 -- is started by `posix_spawnp`, and is not a job of its own: the fields for that are exceptions.
 module System.Process
@@ -313,14 +314,15 @@ waitForProcess ph@(Prim'ProcessHandle n status) = readIORef status >>= \known ->
       Nothing -> throwIO (ioErrFromCode "waitForProcess" Nothing rc)
 
 getProcessExitCode :: ProcessHandle -> IO (Maybe ExitCode)
-getProcessExitCode (Prim'ProcessHandle n status) = readIORef status >>= \known -> case known of
+getProcessExitCode (Prim'ProcessHandle !n !status) = prim'holdTurn (readIORef status >>= \known -> case known of
   Just _ -> return known
   Nothing -> do
+    -- The system gives the exit code once, so no other thread may ask before it is written.
     rc <- prim'procWait n 0
     if rc < 0 then return Nothing else do
       let code = if rc == 0 then ExitSuccess else ExitFailure (if rc < 256 then rc else 256 - rc)
       writeIORef status $! Just $! code
-      return (Just code)
+      return (Just code))
 
 -- A process that has ended is no failure.
 terminateProcess :: ProcessHandle -> IO ()

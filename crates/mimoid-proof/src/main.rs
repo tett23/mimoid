@@ -1,7 +1,8 @@
-//! Checks Lean proofs about an mCore program without compiling it (root ADR 0471).
+//! Checks Lean proofs about an mCore program without compiling it, and records of runs against TLA+
+//! specifications (root ADR 0471).
 
 use mimoid_ir::frontend_ir::{FrontendCoreModule, parse_frontend_core_binary};
-use mimoid_proof::{ProofList, ProofMode, check_proofs, lean_files};
+use mimoid_proof::{ProofList, ProofMode, check_proofs, check_trace, lean_files};
 use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
@@ -14,6 +15,8 @@ commands:
   export <in.mcor> --proofs <file> --out <dir>   write the Lean files of the program
   check <in.mcor> --proofs <file> [--proof-check <changed|full>]
                                                  check the proofs without building
+  trace <spec.tla> --config <file> <log>         check that a recorded run follows the
+                                                 specification
 ";
 
 fn main() -> ExitCode {
@@ -41,6 +44,17 @@ fn run(args: &[&str]) -> Result<(), String> {
                 .map(|f| format!("{}\n", f.name))
                 .collect();
             let _ = std::io::stdout().write_all(names.as_bytes());
+            return Ok(());
+        }
+        ["trace", args @ ..] => {
+            let [spec, "--config", config, log] = args else {
+                return Err(format!("wrong arguments\n{USAGE}"));
+            };
+            let [spec, config, log] = [spec, config, log].map(Path::new);
+            eprintln!(
+                "{}",
+                check_trace(spec, config, log).map_err(|e| e.to_string())?
+            );
             return Ok(());
         }
         ["export" | "check", _, flags @ ..] => {

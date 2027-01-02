@@ -111,8 +111,7 @@ if [ "$run_tla" -eq 1 ]; then
   fi
   (
     cd "$formal_dir"
-    for model in MultithreadedRcAndThunk HaskellThreads; do
-      java -jar "$jar" -cleanup -workers 1 -config "$model.cfg" "$model.tla"
-    done
+    # check-threads-model.sh checks HaskellThreads (ADR 0475).
+    java -jar "$jar" -cleanup -workers 1 -config MultithreadedRcAndThunk.cfg MultithreadedRcAndThunk.tla
   )
 fi

@@ -66,8 +66,13 @@ run_lane() {
 status=0
 printf '%s\n' "$tests" | sh "$shard" alone > "$tmp/alone"
 printf '%s\n' "$tests" | sh "$shard" paired > "$tmp/paired"
-sh "$shard" 0 2 < "$tmp/paired" > "$tmp/lane0"
-sh "$shard" 1 2 < "$tmp/paired" > "$tmp/lane1"
+if [ -s "$tmp/paired" ]; then
+  sh "$shard" 0 2 < "$tmp/paired" > "$tmp/lane0"
+  sh "$shard" 1 2 < "$tmp/paired" > "$tmp/lane1"
+else
+  : > "$tmp/lane0"
+  : > "$tmp/lane1"
+fi
 
 run_lane alone < "$tmp/alone" || status=1
 run_lane 0 < "$tmp/lane0" &

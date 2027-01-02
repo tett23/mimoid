@@ -72,6 +72,12 @@ pub fn program() -> FrontendCoreModule {
     ])
 }
 
+/// A specification of a lock, and its configuration for two threads.
+#[allow(dead_code, reason = "not every test file uses them")]
+pub const LOCK: &str = include_str!("../../../../formal/mcore/examples/lock/Lock.tla");
+#[allow(dead_code, reason = "not every test file uses them")]
+pub const LOCK_CFG: &str = include_str!("../../../../formal/mcore/examples/lock/Lock.cfg");
+
 /// A directory with a list of proofs, which goes away with the value.
 pub struct Dir(pub PathBuf);
 

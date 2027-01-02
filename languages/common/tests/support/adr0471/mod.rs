@@ -111,7 +111,14 @@ impl Drop for Dir {
 
 /// Checks that the output has no name of a statement, a proof, or a Lean module.
 pub fn assert_no_names(out: &str, bytes: &[u8]) {
-    for name in ["SecretSpec", "SecretProof", "Mimoid", "Computes"] {
+    for name in [
+        "SecretSpec",
+        "SecretProof",
+        "SecretLock",
+        "SecretT",
+        "Mimoid",
+        "Computes",
+    ] {
         let found = bytes.windows(name.len()).any(|w| w == name.as_bytes());
         assert!(!found, "{out} has {name}");
     }
@@ -125,3 +132,15 @@ pub const OUTPUTS: [(&str, &[&str]); 5] = [
     ("main.wasm", &["--target", "wasm32-unknown-unknown"]),
     ("main.mcor", &["--emit", "mcor"]),
 ];
+
+/// Replaces the list of `d` by one with a specification, which this writes as well.
+#[allow(dead_code, reason = "not every test file uses it")]
+pub fn write_spec(d: &Dir) {
+    let spec = "---- MODULE SecretLock ----\nEXTENDS Naturals\nCONSTANT SecretT\nVARIABLE x\n\
+                Init == x = 0\nNext == x' \\in SecretT\nFew == x < 3\n====\n";
+    fs::write(d.0.join("SecretLock.tla"), spec).unwrap();
+    let config = "CONSTANT SecretT = {1, 2}\nINIT Init\nNEXT Next\nINVARIANT Few\n";
+    fs::write(d.0.join("SecretLock.cfg"), config).unwrap();
+    let list = "tla\t-\tSecretLock.tla\tSecretLock.cfg\n";
+    fs::write(d.0.join("proofs.tsv"), list).unwrap();
+}

@@ -1,15 +1,16 @@
-//! `proofs.tsv`: which Lean proof belongs to which functions.
+//! `proofs.tsv`: which Lean proof belongs to which functions, and the TLA+ specifications.
 
 use crate::ProofError;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// A list of proofs, read from a file. The Lean files of the proofs are next to it.
+/// A list of proofs, read from a file. The Lean and TLA+ files are next to it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProofList {
     pub(crate) path: PathBuf,
     pub(crate) proofs: Vec<Row>,
+    pub(crate) specs: Vec<SpecRow>,
     /// The functions of the `require` lines, with their lines.
     pub(crate) required: Vec<(usize, String)>,
 }
@@ -22,6 +23,14 @@ pub(crate) struct Row {
     pub(crate) funcs: Vec<String>,
     pub(crate) statement: String,
     pub(crate) proof: String,
+}
+
+/// A `tla` line, with the files as the list names them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SpecRow {
+    pub(crate) line: usize,
+    pub(crate) spec: String,
+    pub(crate) config: String,
 }
 
 impl ProofList {
@@ -38,6 +47,7 @@ impl ProofList {
         let mut out = Self {
             path: path.to_owned(),
             proofs: Vec::new(),
+            specs: Vec::new(),
             required: Vec::new(),
         };
         let mut errors = Vec::new();
@@ -53,6 +63,7 @@ impl ProofList {
             });
             match result {
                 Ok(Entry::Lean(row)) => out.proofs.push(row),
+                Ok(Entry::Tla(row)) => out.specs.push(row),
                 Ok(Entry::Require(func)) => out.required.push((n, func)),
                 Err(e) => errors.push(out.at(n, &e)),
             }
@@ -70,15 +81,15 @@ impl ProofList {
         Ok(out)
     }
 
-    /// The number of theorems in the list.
+    /// The number of theorems and specifications in the list.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.proofs.len()
+        self.proofs.len() + self.specs.len()
     }
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.proofs.is_empty()
+        self.len() == 0
     }
 
     /// The directory of the list.
@@ -97,6 +108,7 @@ impl ProofList {
 
 enum Entry {
     Lean(Row),
+    Tla(SpecRow),
     Require(String),
 }
 
@@ -141,7 +153,19 @@ fn parse_line(n: usize, line: &str) -> Result<((&str, &str, &str), Entry), Strin
             Err("expected '-' in the last two columns of a require line".to_owned())
         }
         "require" => Ok((key, Entry::Require(target.to_owned()))),
-        "tla" => Err("TLA+ specifications are not supported yet".to_owned()),
+        "tla" if target != "-" => Err("expected '-' in the second column of a tla line".to_owned()),
+        "tla" if crate::spec::module_of(Path::new(statement)).is_none() => Err(format!(
+            "expected a specification <module>.tla, got '{statement}'"
+        )),
+        "tla" => {
+            let row = SpecRow {
+                line: n,
+                spec: statement.to_owned(),
+                config: proof.to_owned(),
+            };
+            // One specification can have a line for each configuration.
+            Ok(((kind, statement, proof), Entry::Tla(row)))
+        }
         other => Err(format!(
             "unknown kind '{other}' (expected lean, require, or tla)"
         )),
@@ -165,9 +189,15 @@ mod tests {
 
     #[test]
     fn adr0471_i11_lines_become_rows() {
-        let list =
-            parse("# x\nlean\tA__f,A__g\tSpec.Two\tProof.two\r\nrequire\tA__g\t-\t-\n").unwrap();
-        assert_eq!(list.len(), 1);
+        let list = parse(
+            "# x\nlean\tA__f,A__g\tSpec.Two\tProof.two\r\nrequire\tA__g\t-\t-\n\
+                   tla\t-\ta/L.tla\tL2.cfg\n",
+        )
+        .unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list.specs[0].line, 4);
+        assert_eq!(list.specs[0].spec, "a/L.tla");
+        assert_eq!(list.specs[0].config, "L2.cfg");
         assert_eq!(list.proofs[0].line, 2);
         assert_eq!(list.proofs[0].funcs, ["A__f", "A__g"]);
         assert_eq!(list.proofs[0].proof, "Proof.two");
@@ -212,8 +242,16 @@ mod tests {
             ),
             ("require\tf\tS.a\t-", "p/proofs.tsv:1: expected '-'"),
             (
-                "tla\t-\tLock.tla\tLock.cfg",
-                "p/proofs.tsv:1: TLA+ specifications are not supported yet",
+                "tla\tf\tLock.tla\tLock.cfg",
+                "p/proofs.tsv:1: expected '-' in the second column",
+            ),
+            (
+                "tla\t-\tLock\tLock.cfg",
+                "p/proofs.tsv:1: expected a specification <module>.tla, got 'Lock'",
+            ),
+            (
+                "tla\t-\tA.tla\tA.cfg\ntla\t-\tA.tla\tB.cfg\ntla\t-\tA.tla\tA.cfg",
+                "p/proofs.tsv:3: the same as line 1",
             ),
             (
                 "lean\tf\tS.a\tP.a\nlean\tf\tS.a\tP.b",

@@ -1,0 +1,70 @@
+#!/bin/sh
+set -eu
+
+usage() {
+  cat <<'EOF'
+Usage: MIMOID_CI_JOBS_JSON=<jobs.json> bin/ci-run-compute-seconds [<jobs.json>]
+Print total compute seconds across non-skipped jobs in a GitHub Actions jobs JSON file.
+Exit 0 with a non-negative integer on stdout, or exit 1 on missing/invalid input.
+EOF
+}
+
+case ${1:-} in
+  --help|-h)
+    usage
+    exit 0
+    ;;
+  -*)
+    printf 'ci-run-compute-seconds: unknown option: %s\n' "$1" >&2
+    exit 1
+    ;;
+esac
+
+if [ $# -gt 1 ]; then
+  printf 'ci-run-compute-seconds: expected at most one argument\n' >&2
+  exit 1
+fi
+
+if [ $# -eq 1 ]; then
+  jobs_json=$1
+else
+  jobs_json=${MIMOID_CI_JOBS_JSON:-}
+fi
+
+if [ -z "$jobs_json" ] || [ ! -f "$jobs_json" ] || [ ! -r "$jobs_json" ]; then
+  printf 'ci-run-compute-seconds: missing or unreadable jobs JSON file\n' >&2
+  exit 1
+fi
+
+command -v jq >/dev/null 2>&1 || {
+  printf 'ci-run-compute-seconds: jq is required\n' >&2
+  exit 1
+}
+
+jq -er '
+  def parse_ts:
+    if type != "string" then error("timestamp must be a string") else . end
+    | (capture("^(?<base>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\\.[0-9]+)?(?<tz>Z|[+-][0-9]{2}:?[0-9]{2})$")
+        // error("invalid ISO 8601 timestamp"))
+    | ((.base + "Z") | fromdateiso8601) as $utc
+    | (if .tz == "Z" then 0 else
+        (.tz | capture("^(?<sign>[+-])(?<h>[0-9]{2}):?(?<m>[0-9]{2})$")) as $o
+        | (if $o.sign == "+" then 1 else -1 end) * (($o.h | tonumber) * 3600 + ($o.m | tonumber) * 60)
+      end) as $off
+    | ($utc - $off);
+
+  if (type != "object") or ((.jobs | type) != "array") then
+    error("jobs array missing")
+  elif (.jobs | length) == 0 then
+    error("jobs array is empty")
+  else
+    [
+      .jobs[]
+      | select(.conclusion != "skipped" and .started_at != null and .completed_at != null)
+      | ((.completed_at | parse_ts) - (.started_at | parse_ts)) as $d
+      | if $d < 0 then error("completed_at precedes started_at") else $d end
+    ]
+    | (add // 0)
+    | floor
+  end
+' "$jobs_json"

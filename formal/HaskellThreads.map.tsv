@@ -1,0 +1,55 @@
+function	t_enter_system	CallSystem	The only thread keeps the turn in the system. The model lets go of it.
+function	t_leave_system	SystemReturns	As its name says.
+function	t_wait_for_handle	-	The model has no handles (ADR 0475).
+function	t_handle_is_free	UNCHANGED	It wakes only threads at T_HANDLE, and the model has none (ADR 0475).
+function	t_wait_for_thunk	Force, Look	`again` is a Look that finds the thunk busy.
+function	t_run	Init, Ends	The model starts with all threads, so a new one gets its first turn as after any wait.
+function	t_fork	Init	The model starts with all threads.
+function	t_park	Await, Park	As its name says.
+function	t_unpark	Take, Put, Again, Wake	One call for each operation that is served.
+function	t_yield	Yield	The only thread gets no answer.
+function	t_delay	CallSystem, SystemReturns	With the turn of another thread, it is a wait at T_DELAY.
+function	rt_safepoint	SwitchBetween, SwitchSeen, SwitchParks	The answer in threads.c becomes 0, but the thread has read it before.
+function	t_hold_delta	UNCHANGED	What holds the turn is one step: Take, Put, Read and Again.
+function	t_set_mask	UNCHANGED	The model has no exceptions from other threads (ADR 0250 A6).
+function	t_raise_pending	UNCHANGED	The model has no exceptions from other threads (ADR 0250 A6).
+function	t_throw_to	-	The model has no exceptions from other threads (ADR 0250 A6).
+place	T_RUNS	place	"run"
+place	T_QUEUED	place	"queue"
+place	T_SYSTEM	place	"system"
+place	T_PARKED	place	"park"
+place	T_THUNK	place	"thunk"
+place	T_HANDLE	-	The model has no handles (ADR 0475).
+place	T_DELAY	place	"system"
+place	T_THROW_WAIT	-	The model has no exceptions from other threads (ADR 0250 A6).
+field	number	Threads	As its name says.
+field	place	place	As its name says.
+field	token	token	As its name says.
+field	answer	answer	For a thunk, 1 is "go" and 0 is "cycle". For the others, 0 is "go" and -1 is "blocked".
+field	handle	-	The model has no handles (ADR 0475).
+field	action	-	The model does not say what a thread runs (ADR 0475).
+field	state	-	The model has no heap and no state of the runtime (ADR 0475).
+field	turn	now	The thread waits here until `t_now` is its own.
+field	next	Threads	The list of the threads that have not ended.
+field	next_queued	queue	As its name says.
+field	os	-	The model has no exceptions from other threads (ADR 0250 A6).
+field	interrupted	-	The model has no exceptions from other threads (ADR 0250 A6).
+field	pend_head	-	The model has no exceptions from other threads (ADR 0250 A6).
+field	pend_tail	-	The model has no exceptions from other threads (ADR 0250 A6).
+field	waiting_send	-	The model has no exceptions from other threads (ADR 0250 A6).
+field	waiting_target	-	The model has no exceptions from other threads (ADR 0250 A6).
+variable	t_lock	Next	A step is what happens between two times that the lock is free.
+variable	t_now	now	NULL is 0.
+variable	t_all	Threads	A thread that is not in the list is "done".
+variable	t_newest	Threads	The end of the list of the threads.
+variable	t_first	queue	As its name says.
+variable	t_last	queue	The end of the queue.
+variable	t_last_number	Threads	As its name says.
+variable	t_count	place	The number of the threads that are not "done".
+variable	t_in_system	place	With t_delays, the number of the threads that are "system".
+variable	t_delays	place	With t_in_system, the number of the threads that are "system".
+variable	t_main	Main	As its name says.
+variable	t_self	Runs	The thread that does the step. Each has its own, without the lock.
+variable	t_safepoint_base	switches	The request is the choice to do a Switch. Only the thread with the turn sets the hold.
+variable	t_sigurg_installed	-	The model has no exceptions from other threads (ADR 0250 A6).
+variable	t_prev_sigurg	-	The model has no exceptions from other threads (ADR 0250 A6).

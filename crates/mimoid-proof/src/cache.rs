@@ -1,5 +1,5 @@
-//! `.mimoid-proofs/`, next to the list of proofs: the theorems that passed, and the compiled
-//! Lean files of mimoid. Nobody commits it.
+//! `.mimoid-proofs/`, next to the list of proofs: the theorems and specifications that passed, and
+//! the compiled Lean files of mimoid. Nobody commits it.
 
 use crate::export::Form;
 use crate::sha256::hex;
@@ -9,6 +9,9 @@ use std::time::Duration;
 use std::{fs, io, process};
 
 pub(crate) const DIR: &str = ".mimoid-proofs";
+
+/// The text of a file about a specification that passed.
+const SPEC: &str = "specification\n";
 
 /// Numbers the temporary files of one process.
 static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -36,12 +39,29 @@ impl Cache {
         }
     }
 
-    /// Writes that a statement passed. Only a whole file ever has the name of a key.
+    /// Writes that a statement passed.
     pub(crate) fn add(&self, key: &[u8; 32], form: Form) -> Result<(), String> {
-        let text = match form {
-            Form::Total => "total\n",
-            Form::Partial => "partial\n",
-        };
+        self.write(
+            key,
+            match form {
+                Form::Total => "total\n",
+                Form::Partial => "partial\n",
+            },
+        )
+    }
+
+    /// Whether a specification passed with `key`.
+    pub(crate) fn spec_passed(&self, key: &[u8; 32]) -> bool {
+        fs::read_to_string(self.file(key)).is_ok_and(|text| text == SPEC)
+    }
+
+    /// Writes that a specification passed.
+    pub(crate) fn add_spec(&self, key: &[u8; 32]) -> Result<(), String> {
+        self.write(key, SPEC)
+    }
+
+    /// Only a whole file ever has the name of a key.
+    fn write(&self, key: &[u8; 32], text: &str) -> Result<(), String> {
         let to = self.file(key);
         let from = to.with_extension(unique());
         let write = || {
@@ -119,6 +139,14 @@ fn unique() -> String {
 pub(crate) struct WorkDir(PathBuf);
 
 impl WorkDir {
+    /// A new directory that does not belong to a cache.
+    pub(crate) fn temporary() -> Result<Self, String> {
+        let dir = std::env::temp_dir().join(format!("mimoid-proof-{}", unique()));
+        (fs::create_dir(&dir).and_then(|()| fs::canonicalize(&dir)))
+            .map(Self)
+            .map_err(|e| format!("cannot make {}: {e}", dir.display()))
+    }
+
     pub(crate) fn path(&self) -> &Path {
         &self.0
     }

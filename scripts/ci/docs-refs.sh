@@ -18,7 +18,7 @@ trap 'rm -rf "$WORK"' EXIT
 } | LC_ALL=C sort | while IFS= read -r f; do
   case "$f" in
     */scripts/ci/test.sh | */scripts/ci/docs-refs.sh | */scripts/ci/needs-build.sh | */scripts/ci/check-adr-tests.sh) continue ;;
-    */scripts/ci-docs-only.sh | */scripts/test-ci-docs-only.sh | */scripts/test-ci-budget.sh | */scripts/test-adr0151.sh) continue ;;
+    */scripts/ci-docs-only.sh | */scripts/test-ci-docs-only.sh | */scripts/test-ci-budget.sh | */scripts/test-ci-run-metrics.sh | */scripts/test-adr0151.sh) continue ;;
     */tests/zero_skipped_tests_budget_adr0113.rs) continue ;;
   esac
   printf '%s\n' "$f"

@@ -243,6 +243,7 @@ pub struct HaskellCompileOptions {
 /// The base library: module name and source.
 pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ("Prelude", include_str!("../lib/Prelude.hs")),
+    ("GHC.Clock", include_str!("../lib/GHC/Clock.hs")),
     (
         "Control.Applicative",
         include_str!("../lib/Control/Applicative.hs"),
