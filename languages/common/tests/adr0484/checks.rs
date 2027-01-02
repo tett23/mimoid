@@ -4,6 +4,8 @@ use mimoid_lang_common::library_tree::{LibraryTrees, parsed_texts};
 use mimoid_lang_common::peghs::CstNode;
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
 
 pub type Parse = fn(&str) -> Result<CstNode, String>;
 
@@ -14,18 +16,37 @@ pub struct Text {
     pub tree: CstNode,
 }
 
-/// Parses each text once, for all tests of an executable.
+/// Parses each text once, for all tests of an executable, on all cores: the library of OCaml takes
+/// more than ten seconds on one.
 pub fn parse_all<N: Into<String>, T: Into<String>>(
     texts: impl Iterator<Item = (N, T)>,
     parse: Parse,
 ) -> Vec<Text> {
-    let texts = texts.map(|(name, text)| (name.into(), text.into()));
-    texts
-        .map(|(name, text): (String, String)| {
-            let tree = parse(&text).unwrap_or_else(|e| panic!("{name}: {e}"));
-            Text { name, text, tree }
-        })
-        .collect()
+    let texts: Vec<(String, String)> = texts.map(|(n, t)| (n.into(), t.into())).collect();
+    let (next, workers) = (AtomicUsize::new(0), thread::available_parallelism());
+    let work = || {
+        let taken = std::iter::from_fn(|| {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            texts.get(i).map(|(name, text)| (i, name, text))
+        });
+        let parsed = taken.map(|(i, name, text)| {
+            let tree = parse(text).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let (name, text) = (name.clone(), text.clone());
+            (i, Text { name, text, tree })
+        });
+        parsed.collect::<Vec<_>>()
+    };
+    let mut parsed: Vec<(usize, Text)> = thread::scope(|s| {
+        let workers: Vec<_> = (0..workers.map_or(1, usize::from))
+            .map(|_| s.spawn(work))
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|w| w.join().expect("the texts should parse"))
+            .collect()
+    });
+    parsed.sort_by_key(|(i, _)| *i);
+    parsed.into_iter().map(|(_, text)| text).collect()
 }
 
 fn files(trees: &LibraryTrees, texts: &[Text]) -> Vec<(String, Vec<u8>)> {
