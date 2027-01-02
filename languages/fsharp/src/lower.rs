@@ -50,6 +50,7 @@ mod exceptions;
 mod format;
 mod hash_set;
 mod integer;
+mod interfaces;
 mod iterate;
 mod lazy;
 mod library;
@@ -2130,20 +2131,8 @@ impl LowerCtx {
         }
 
         let member_defns = collect_type_member_defns(td);
-        let has_abstract = member_defns.iter().any(|md| {
-            md.child_rule("MemberCore")
-                .is_some_and(|mc| mc.child_rule("AbstractSig").is_some())
-        });
         let has_primary_ctor = td.child_rule("PrimaryCtor").is_some();
-        let has_concrete_body = member_defns.iter().any(|md| {
-            let Some(mc) = md.child_rule("MemberCore") else {
-                return false;
-            };
-            mc.child_rule("MemberBinding").is_some()
-                || mc.child_rule("AutoProperty").is_some()
-                || mc.child_rule("LetAt").is_some()
-                || mc.has_token("do")
-        });
+        let has_concrete_body = member_defns.iter().any(|md| has_body(md));
 
         let mut info = if is_extension {
             self.type_infos
@@ -2164,20 +2153,12 @@ impl LowerCtx {
                 })
         };
 
-        let interface_parents = member_defns
+        let interface_parents: Vec<String> = member_defns
             .iter()
-            .filter_map(|md| {
-                let inherit = md.child_rule("MemberCore")?.child_rule("InheritClause")?;
-                if inherit.child_rule("Atomic").is_some() {
-                    return None;
-                }
-                Some(inherit.child_rule("Type")?.collect_text())
-            })
-            .collect::<Vec<_>>();
-        if (has_abstract || !interface_parents.is_empty())
-            && !has_primary_ctor
-            && !has_concrete_body
-        {
+            .filter_map(|md| plain_base(md))
+            .map(|base| self.unabbreviated(&base.collect_text()))
+            .collect();
+        if declares_interface(td) {
             info.is_interface = true;
             info.interface_parents = interface_parents;
             let vsym = self.top_sym(&format!("__VTable_{tname}"));
@@ -2203,10 +2184,10 @@ impl LowerCtx {
             info.vtable_sym = Some(vsym);
             info.vtable_tag = Some(vtag);
             info.vtable_slots = slots;
-        } else if !is_extension
-            && !is_enum_or_union_or_record
-            && (has_primary_ctor || has_concrete_body)
-        {
+        } else if !has_primary_ctor && !has_concrete_body && !is_extension {
+            // No expression makes a value of a class without constructors.
+            info.base = interface_parents.into_iter().next();
+        } else if !is_extension && !is_enum_or_union_or_record {
             let ctor_params = td
                 .child_rule("PrimaryCtor")
                 .map(extract_primary_ctor_param_names)
@@ -2250,7 +2231,8 @@ impl LowerCtx {
             info.base = member_defns
                 .iter()
                 .find_map(|md| md.child_rule("MemberCore")?.child_rule("InheritClause"))
-                .and_then(|clause| Some(clause.child_rule("Type")?.collect_text()));
+                .and_then(|clause| Some(clause.child_rule("Type")?.collect_text()))
+                .map(|base| self.unabbreviated(&base));
             self.module_fns.insert(tname.clone());
             self.fn_arities.insert(ctor_sym.clone(), ctor_arity);
             if let Some(specs) = td
@@ -2443,141 +2425,6 @@ impl LowerCtx {
                 .insert(name, (String::new(), 0, property, false));
         }
         Ok(info)
-    }
-
-    fn interface_inherits(&self, info: &TypeMemberInfo, target: &str) -> bool {
-        let mut work = vec![info.clone()];
-        let mut seen = BTreeSet::new();
-        while let Some(current) = work.pop() {
-            if current.vtable_sym.as_deref() == Some(target) {
-                return true;
-            }
-            if !seen.insert(current.vtable_sym.or(current.ctor_sym)) {
-                continue;
-            }
-            work.extend(
-                current
-                    .interface_parents
-                    .iter()
-                    .filter_map(|name| self.lookup_type_info(&written_key(name))),
-            );
-        }
-        false
-    }
-
-    fn interface_cast(
-        &mut self,
-        value: TypedExpr,
-        target: &CstNode,
-        scope: &BTreeSet<String>,
-    ) -> Result<Option<TypedExpr>, String> {
-        let target_name = written_key(&target.collect_text());
-        let Some(target_info) = self
-            .lookup_type_info(&target_name)
-            .filter(|i| i.is_interface)
-        else {
-            return Ok(None);
-        };
-        let Some(source) = value
-            .type_name
-            .as_deref()
-            .and_then(|name| self.lookup_type_info(name))
-        else {
-            return Ok(None);
-        };
-        let target_info = self
-            .interface_layout(target_info)
-            .map_err(|why| error_at(target, &why))?;
-        let target_symbol = target_info
-            .vtable_sym
-            .as_deref()
-            .ok_or_else(|| unsupported_expression(target))?;
-        if source.vtable_sym.as_deref() == Some(target_symbol) {
-            return Ok(None);
-        }
-        if !self.interface_inherits(&source, target_symbol) {
-            return Err(error_at(target, "unsupported interface cast"));
-        }
-        let tag = target_info
-            .vtable_tag
-            .ok_or_else(|| unsupported_expression(target))?;
-        let slots = &target_info.vtable_slots;
-        self.ctors
-            .borrow_mut()
-            .register_fixed(target_symbol, tag, slots.len());
-        let body = if source.is_interface {
-            let source = self
-                .interface_layout(source)
-                .map_err(|why| error_at(target, &why))?;
-            let symbol = source
-                .vtable_sym
-                .as_deref()
-                .ok_or_else(|| unsupported_expression(target))?;
-            let source_tag = source
-                .vtable_tag
-                .ok_or_else(|| unsupported_expression(target))?;
-            self.ctors
-                .borrow_mut()
-                .register_fixed(symbol, source_tag, source.vtable_slots.len());
-            let fields: BTreeMap<&str, String> = source
-                .vtable_slots
-                .iter()
-                .map(|name| (name.as_str(), self.fresh.fresh("_slot")))
-                .collect();
-            let picked = slots
-                .iter()
-                .map(|slot| fields.get(slot.as_str()).map(var))
-                .collect::<Option<Vec<_>>>()
-                .ok_or_else(|| unsupported_expression(target))?;
-            let bindings = source
-                .vtable_slots
-                .iter()
-                .map(|name| fields[name.as_str()].clone())
-                .collect();
-            case_expr(
-                value.expr,
-                vec![FrontendAlt {
-                    tag: source_tag,
-                    ctor_name: symbol.to_owned(),
-                    bindings,
-                    body: make_con(tag, target_symbol, picked),
-                }],
-                None,
-            )
-        } else {
-            let owner = source
-                .interface_parents
-                .iter()
-                .find(|name| {
-                    self.lookup_type_info(&written_key(name))
-                        .is_some_and(|info| self.interface_inherits(&info, target_symbol))
-                })
-                .ok_or_else(|| unsupported_expression(target))?;
-            let receiver = self.fresh.fresh("_interface_receiver");
-            let mut captures = scope.clone();
-            captures.insert(receiver.clone());
-            let mut methods = Vec::new();
-            for name in slots {
-                let key = format!("{owner}.{name}");
-                let (symbol, arity, getter, _) = source.methods.get(&key).ok_or_else(|| {
-                    error_at(target, &format!("missing interface member `{name}`"))
-                })?;
-                let params: Vec<String> = (0..*arity).map(|_| self.fresh.fresh("_arg")).collect();
-                let args = std::iter::once(var(&receiver))
-                    .chain(params.iter().map(var))
-                    .collect();
-                let params = if *getter {
-                    vec![self.fresh.fresh("_unit")]
-                } else {
-                    params
-                };
-                methods.push(self.lift_closure(params, app(symbol, args), &captures));
-            }
-            let_in(receiver, value.expr, make_con(tag, target_symbol, methods))
-        };
-        Ok(Some(
-            TypedExpr::scalar(body).with_type_name(Some(target_name)),
-        ))
     }
 
     /// Like [`LowerCtx::lookup_type_info`], for the key of a type.
@@ -3556,7 +3403,7 @@ impl LowerCtx {
                 continue;
             }
             if let Some(clause) = mc.child_rule("InheritClause")
-                && info.is_class()
+                && (info.is_class() || info.base.is_some())
             {
                 let is_override = |mc: &&&CstNode| {
                     let keyword = mc.child_rule("MemberKw").map(CstNode::collect_text);
@@ -4648,12 +4495,10 @@ impl LowerCtx {
                     let ty = x.ty.clone().unwrap_or_else(|| self.type_before(node, part));
                     Some(self.as_object(&ty, x.expr))
                 }
-                ("AppType", Some(x), _) => {
-                    Some(match self.interface_cast(x.clone(), part, scope)? {
-                        Some(cast) => cast,
-                        None => self.sequence_cast(x, node, part),
-                    })
-                }
+                ("AppType", Some(x), _) => Some(match self.interface_cast(x.clone(), part)? {
+                    Some(cast) => cast,
+                    None => self.sequence_cast(x, node, part),
+                }),
                 (_, x, _) => x,
             };
         }
@@ -9263,6 +9108,41 @@ pub(crate) fn collect_type_member_defns(td: &CstNode) -> Vec<&CstNode> {
     out
 }
 
+/// Whether the member `md` of a type has a body or a storage.
+fn has_body(md: &CstNode) -> bool {
+    md.child_rule("MemberCore").is_some_and(|mc| {
+        let rules = ["MemberBinding", "AutoProperty", "LetAt"];
+        rules.iter().any(|rule| mc.child_rule(rule).is_some()) || mc.has_token("do")
+    })
+}
+
+/// The type of the clause `inherit` without arguments that the member `md` of a type is.
+fn plain_base(md: &CstNode) -> Option<&CstNode> {
+    let clause = md.child_rule("MemberCore")?.child_rule("InheritClause")?;
+    let base = clause.child_rule("Type")?;
+    clause.child_rule("Atomic").is_none().then_some(base)
+}
+
+/// Whether the definition `td` is that of an interface (F# specification, 8.2): it says so, or it
+/// has only abstract members and clauses `inherit` without arguments.
+pub(crate) fn declares_interface(td: &CstNode) -> bool {
+    let members = collect_type_member_defns(td);
+    let is_abstract = |md: &&CstNode| {
+        let core = md.child_rule("MemberCore");
+        core.is_some_and(|mc| mc.child_rule("AbstractSig").is_some())
+    };
+    let inherits = members.iter().any(|md| plain_base(md).is_some());
+    let repr = td
+        .child_rule("TypeDefnRhs")
+        .and_then(|r| r.child_rule("TypeBodyAt"))
+        .and_then(|b| b.child_rule("TypeRepr"));
+    let is_written = |kind: &str| repr.is_some_and(|r| r.has_token(kind));
+    let is_class = td.child_rule("PrimaryCtor").is_some()
+        || members.iter().any(|md| has_body(md))
+        || (inherits && is_written("class"));
+    !is_class && (inherits || is_written("interface") || members.iter().any(is_abstract))
+}
+
 /// `scope` with the variable `name`.
 fn with_name(scope: &BTreeSet<String>, name: Option<&String>) -> BTreeSet<String> {
     scope.iter().chain(name).cloned().collect()
@@ -9288,9 +9168,10 @@ fn interface_implementation(mc: &CstNode) -> Option<(String, Vec<&CstNode>)> {
     let interface = mc
         .child_rule("Type")
         .filter(|_| mc.has_token("interface"))?;
-    let members = mc.child_rule("MembersAt")?;
+    let members = mc.child_rule("MembersAt");
     let bindings = members
-        .child_rules("MemberDefn")
+        .map(|m| m.child_rules("MemberDefn"))
+        .unwrap_or_default()
         .into_iter()
         .filter_map(|m| m.child_rule("MemberCore")?.child_rule("MemberBinding"))
         .collect();

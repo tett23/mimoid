@@ -620,7 +620,10 @@ impl Infer<'_> {
         let (param, from) = (self.parameter(&f), self.s.shallow(a));
         let param = self.s.shallow(&param);
         let is_object = param == object && from != object && !matches!(from, Ty::Meta(_));
-        if is_object || changes_to_sequence(&from, &param) {
+        if is_object
+            || changes_to_sequence(&from, &param)
+            || self.changes_to_interface(&from, &param)
+        {
             let start = &n.span.start;
             let change = Change {
                 line: start.line,
@@ -1063,7 +1066,7 @@ impl Infer<'_> {
             })
     }
 
-    /// Take `obj` and `seq` from the arguments of the type that the context needs: the items of an
+    /// Take `obj`, `seq` and the interfaces of the inputs from the arguments of the type that the context needs: the items of an
     /// `obj list` become an `obj`, and so does the `1` of `Some 1` for an `obj option`.
     fn want_arguments(&mut self, result: &Ty, expected: Expected) {
         let Expected::Want(wanted) = expected else {
@@ -1080,7 +1083,7 @@ impl Infer<'_> {
                 let (o, w) = (self.s.shallow(o), self.s.shallow(w));
                 if !matches!(o, Ty::Meta(_)) {
                     open.push((o, w));
-                } else if matches!(w.head_con(), Some(OBJ | SEQ)) {
+                } else if matches!(w.head_con(), Some(OBJ | SEQ)) || self.is_interface(&w) {
                     let _ = unify(&mut self.s, &o, &w);
                 }
             }

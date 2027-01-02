@@ -634,6 +634,7 @@ struct TypeDef {
     /// The types of the type parameters that the heads of the members write, in order (ADR 0326).
     written: BTreeMap<String, Vec<Ty>>,
     bases: Vec<Ty>,
+    is_interface: bool,
     /// The type has the attribute `AllowNullLiteral`.
     allows_null: bool,
 }
@@ -943,11 +944,27 @@ impl<'a> Infer<'a> {
         }
     }
 
+    /// Whether `ty` is an interface of the inputs.
+    fn is_interface(&self, ty: &Ty) -> bool {
+        let def = ty.head_con().and_then(|c| self.type_def(c));
+        def.is_some_and(|d| d.is_interface)
+    }
+
+    /// Whether a value of the type `from` becomes another value where the interface `to` is
+    /// needed (ADR 0366).
+    fn changes_to_interface(&self, from: &Ty, to: &Ty) -> bool {
+        let def = from.head_con().and_then(|c| self.type_def(c));
+        from.head_con() != to.head_con()
+            && self.is_interface(to)
+            && def.is_some_and(|d| matches!(d.kind, Kind::Class))
+    }
+
     /// The type of the expression `node` of the type `actual` where `wanted` is needed.
     fn convert(&mut self, node: &CstNode, wanted: &Ty, actual: &Ty) -> Ty {
         self.drop_defaults(wanted, actual);
         let (w, a) = (self.s.shallow(wanted), self.s.shallow(actual));
-        if w == Ty::con(OBJ) && a != w && !matches!(a, Ty::Meta(_)) {
+        let is_object = w == Ty::con(OBJ) && a != w && !matches!(a, Ty::Meta(_));
+        if is_object || self.changes_to_interface(&a, &w) {
             self.table.record_change(place_of(node), node, a, w.clone());
             return w;
         }
