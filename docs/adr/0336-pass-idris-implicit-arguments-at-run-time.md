@@ -1,6 +1,6 @@
 # ADR 0336: Idris 2 の暗黙の引数の値を、実行時に渡す
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
