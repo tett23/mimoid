@@ -1,6 +1,6 @@
 # ADR 0328: Koka のハンドラーの値と節を下ろし、再開しないときにも後始末を走らせる
 
-Status: accepted-pending {"depends":["docs/adr/0307-reject-unsupported-expressions-and-patterns.md"]}
+Status: superseded-pending {"depends":["docs/adr/0307-reject-unsupported-expressions-and-patterns.md"],"changes":[{"part":"通常 ctl 節での二度以上の再開を誤りにすること（2 節、4 節、実装しないこと）","by":["docs/adr/0408-allow-sequential-koka-resumption-in-ordinary-clauses.md"],"kind":"replace"}]}
 
 ## 文脈
 
