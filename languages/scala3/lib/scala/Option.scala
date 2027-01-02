@@ -26,6 +26,10 @@ package scala {
       case Some(x) => x
       case None => default
     }
+    def orElse[B >: A](alternative: => Option[B]): Option[B] = opt match {
+      case Some(x) => Some(x)
+      case None => alternative
+    }
     def map[B](f: A => B): Option[B] = opt match {
       case Some(x) => Some(f(x))
       case None => None

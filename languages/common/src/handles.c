@@ -23,6 +23,27 @@ static int64_t h_monotonic_now(const int64_t *argv) {
 #endif
 }
 
+static int64_t h_realtime_now(const int64_t *argv) {
+    (void)argv;
+    const int64_t nanos_per_second = 1000000000;
+#ifdef _WIN32
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    uint64_t ticks = ((uint64_t)ft.dwHighDateTime << 32) | (uint64_t)ft.dwLowDateTime;
+    const uint64_t epoch_diff = 116444736000000000ULL;
+    if (ticks < epoch_diff) return INT64_MIN;
+    uint64_t unix_100ns = ticks - epoch_diff;
+    if (unix_100ns > (uint64_t)INT64_MAX / 100ULL) return INT64_MIN;
+    return (int64_t)(unix_100ns * 100ULL);
+#else
+    struct timespec ts;
+    if (clock_gettime(CLOCK_REALTIME, &ts) != 0 ||
+        ts.tv_sec < 0 || ts.tv_nsec < 0 || ts.tv_nsec >= nanos_per_second ||
+        (int64_t)ts.tv_sec > (INT64_MAX - (int64_t)ts.tv_nsec) / nanos_per_second) return INT64_MIN;
+    return (int64_t)ts.tv_sec * nanos_per_second + (int64_t)ts.tv_nsec;
+#endif
+}
+
 static int h_argc;
 static char **h_argv;
 

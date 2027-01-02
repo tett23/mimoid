@@ -68,6 +68,7 @@ enum WasiHostFn {
     HCheck,
     HWait,
     MonotonicNow,
+    RealtimeNow,
     HandleEncoding,
     HandleSetEncoding,
     ArgInto,
@@ -89,6 +90,7 @@ fn wasi_host_fn(name: &str) -> Option<(WasiHostFn, usize)> {
         "rt_hcheck" => (WasiHostFn::HCheck, 2),
         "rt_hwait" => (WasiHostFn::HWait, 2),
         "rt_monotonic_now" => (WasiHostFn::MonotonicNow, 0),
+        "rt_realtime_now" => (WasiHostFn::RealtimeNow, 0),
         "rt_handle_encoding" => (WasiHostFn::HandleEncoding, 1),
         "rt_handle_set_encoding" => (WasiHostFn::HandleSetEncoding, 2),
         "rt_arg_into" => (WasiHostFn::ArgInto, 3),
@@ -115,7 +117,7 @@ const WASI_IMPORTS: &[(&str, &[u8], &[WasiHostFn])] = &[
     (
         "clock_time_get",
         &[I32, I64, I32],
-        &[WasiHostFn::MonotonicNow],
+        &[WasiHostFn::MonotonicNow, WasiHostFn::RealtimeNow],
     ),
     (
         "fd_read",
@@ -273,7 +275,8 @@ impl WasiHostFns {
                 WasiHostFn::HGetSomeInto => {
                     build_hget_some_into(import("fd_read"), scratch, state, has_files)
                 }
-                WasiHostFn::MonotonicNow => build_monotonic_now(import("clock_time_get"), scratch),
+                WasiHostFn::MonotonicNow => build_clock_now(import("clock_time_get"), scratch, 1),
+                WasiHostFn::RealtimeNow => build_clock_now(import("clock_time_get"), scratch, 0),
                 WasiHostFn::HOpen => build_hopen(
                     import("fd_prestat_get"),
                     import("fd_prestat_dir_name"),
@@ -307,9 +310,9 @@ impl WasiHostFns {
     }
 }
 
-fn build_monotonic_now(clock_time_get: u32, scratch: i32) -> Vec<u8> {
+fn build_clock_now(clock_time_get: u32, scratch: i32, clock_id: i32) -> Vec<u8> {
     let mut b = vec![0]; // No locals.
-    i32_const(&mut b, 1); // CLOCK_MONOTONIC
+    i32_const(&mut b, clock_id);
     i64_const(&mut b, 1); // Nanosecond precision.
     i32_const(&mut b, scratch);
     b.push(0x10); // call

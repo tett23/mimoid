@@ -360,6 +360,7 @@ function readStr(ptrBig) {{
 const imports = {{
   golem_host: {{
     rt_monotonic_now() {{ return process.hrtime.bigint(); }},
+    rt_realtime_now() {{ return BigInt(Date.now()) * 1000000n; }},
     rt_putstr(sPtr) {{
       process.stdout.write(readStr(sPtr));
       return 0n;
@@ -767,6 +768,7 @@ if (isMainThread && STACK_MB > 0) {
   const imports = {
     golem_host: {
       rt_monotonic_now() { return process.hrtime.bigint(); },
+      rt_realtime_now() { return BigInt(Date.now()) * 1000000n; },
       rt_putstr(sPtr) { process.stdout.write(readStr(sPtr)); return 0n; },
       rt_does_file_exist(pPtr) { return lookup(pPtr) === null ? 0n : 1n; },
       rt_path_is_symlink(_pPtr) { return 0n; },

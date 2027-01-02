@@ -1,10 +1,12 @@
 //! Class, trait, enum, and top-level `val`/`var`/`lazy val` metadata & runtime wiring (ADR 0070).
 
 use mimoid::builtins::UNSUPPORTED_BUILTIN;
-use mimoid::frontend_ir::{FrontendCoreModule, FrontendExpr, FrontendHandler, HandlerKind, PrimOp};
+use mimoid::frontend_ir::{
+    FrontendCoreModule, FrontendExpr, FrontendHandler, FrontendValType, HandlerKind, PrimOp,
+};
 use mimoid_lang_common::ir::{
     app, case_expr, clean_sym, ctor_hash, handle_expr, let_in, make_con, perform, prim,
-    resume_expr, unit, var,
+    resume_expr, rt_host_effect, rt_putstr_host_effect, unit, var,
 };
 use mimoid_lang_common::names::{
     ExportedName, ModulePath, NameEnv, NameKind, qualified_symbol, symbol_name,
@@ -525,6 +527,7 @@ pub fn library_exception(
 pub fn jvm_package(name: &str) -> &'static str {
     match name {
         "NoSuchElementException" => "java.util",
+        "IOException" | "FileNotFoundException" => "java.io",
         "ClosedByInterruptException" => "java.nio.channels",
         "MatchError" | "NotImplementedError" => "scala",
         _ => "java.lang",
@@ -740,6 +743,9 @@ pub fn finish_program(
         } else {
             mods.push(rt);
         }
+    }
+    for m in &mut mods {
+        register_used_host_effects(m);
     }
     let full_env = crate::stdlib::merge_env(env);
     let val_metas = env_val_metas(&full_env);
@@ -1036,7 +1042,10 @@ fn collect_expr_refs(e: &FrontendExpr, out: &mut BTreeSet<String>) {
             out.insert(func.clone());
             captures.iter().for_each(|a| collect_expr_refs(a, out));
         }
-        FrontendExpr::HostCall { args, .. } => {
+        FrontendExpr::HostCall { eff, op, args } => {
+            if eff.is_none() {
+                out.insert(format!("%host:{op}"));
+            }
             args.iter().for_each(|a| collect_expr_refs(a, out));
         }
         FrontendExpr::Perform { op, args, .. } => {
@@ -1133,5 +1142,39 @@ fn collect_expr_refs(e: &FrontendExpr, out: &mut BTreeSet<String>) {
         | FrontendExpr::Erased
         | FrontendExpr::MakeEffectWitness { .. }
         | FrontendExpr::UnitLit => {}
+    }
+}
+
+/// Adds `rt_*` host effect declarations for every `HostCall` referenced by `module`.
+pub fn register_used_host_effects(module: &mut FrontendCoreModule) {
+    let mut refs = BTreeSet::new();
+    for f in &module.funcs {
+        collect_expr_refs(&f.body, &mut refs);
+    }
+    let has = |effects: &[mimoid::frontend_ir::FrontendHostEffect], op: &str| {
+        effects.iter().any(|h| h.op == op)
+    };
+    const P: FrontendValType = FrontendValType::HeapPtr;
+    const I: FrontendValType = FrontendValType::Scalar;
+    for r in refs {
+        let Some(op) = r.strip_prefix("%host:") else {
+            continue;
+        };
+        if has(&module.host_effects, op) {
+            continue;
+        }
+        let effect = match op {
+            "rt_putstr" => rt_putstr_host_effect(),
+            "rt_hput_bytes" => rt_host_effect(op, &[I, P, I]),
+            "rt_monotonic_now" | "rt_realtime_now" => rt_host_effect(op, &[]),
+            "rt_thread_delay" => rt_host_effect(op, &[I]),
+            "rt_does_file_exist" | "rt_file_size" => rt_host_effect(op, &[P]),
+            "rt_read_file_into" | "rt_env_into" | "rt_realpath_into" => {
+                rt_host_effect(op, &[P, P, I])
+            }
+            "rt_cwd_into" | "rt_home_into" => rt_host_effect(op, &[P, I]),
+            _ => continue,
+        };
+        module.host_effects.push(effect);
     }
 }
