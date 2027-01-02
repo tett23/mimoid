@@ -523,7 +523,14 @@ impl LowerCtx {
             }
             Resolved::Builtin(b) => vec![matches!(
                 b.as_str(),
-                "cong" | "the" | "void" | "absurdity" | "irrelevantEq" | "assert_smaller"
+                "cong"
+                    | "the"
+                    | "void"
+                    | "absurdity"
+                    | "irrelevantEq"
+                    | "assert_smaller"
+                    | "coerceEq"
+                    | "weakenNNeutral"
             )],
             _ => Vec::new(),
         }

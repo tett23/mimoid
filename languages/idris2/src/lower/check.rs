@@ -195,6 +195,8 @@ pub(super) struct Decisions {
     consumed_elab: BTreeSet<usize>,
     /// Local functions whose declared or inferred result type is `IO` or `HasIO` (ADR 0334).
     io_local_fns: BTreeSet<usize>,
+    /// Pattern wildcard variable names (`%wild_<offset>`) referenced by decided holes (ADR 0336).
+    pub(super) used_wilds: BTreeSet<String>,
 }
 
 impl Decisions {
@@ -458,6 +460,8 @@ struct Tc {
     local_fns: Vec<(usize, FnType)>,
     /// Type variable names constrained by `HasIO` in the current function (ADR 0334).
     has_io_vars: BTreeSet<String>,
+    /// Whether the current function/binding has multiplicity `0` (ADR 0336).
+    zero_fn: bool,
 }
 
 impl Tc {
@@ -496,6 +500,7 @@ impl Tc {
             consumed_elab: BTreeSet::new(),
             local_fns: Vec::new(),
             has_io_vars: BTreeSet::new(),
+            zero_fn: false,
         }
     }
 
@@ -533,6 +538,7 @@ impl Tc {
             consumed_elab: BTreeSet::new(),
             local_fns: Vec::new(),
             has_io_vars: self.has_io_vars.clone(),
+            zero_fn: self.zero_fn,
         }
     }
 
@@ -775,7 +781,7 @@ impl Tc {
             search: atom.child_rule("Underscore").is_none(),
             ty,
             value,
-            erased,
+            erased: erased || self.zero_fn,
             env: env.clone(),
             givens: self.extra_givens(),
         });
@@ -1264,6 +1270,7 @@ impl LowerCtx {
                     if let Some(ref f) = fty {
                         tc.has_io_vars = collect_has_io_vars(&t, f);
                     }
+                    tc.zero_fn = t.zero_fns.contains(&sym);
                     // The block parameters are in scope in the clauses (ADR 0062).
                     self.enter_blocks(&sym);
                     let dependent = t.dependent_types.get(&sym);
@@ -2609,6 +2616,7 @@ impl LowerCtx {
         }
         let mut forced = Vec::new();
         let mut links = Vec::new();
+        let mut lhs_params: Vec<(Option<String>, Ty)> = Vec::new();
         let mut cur = ty.unwrap_or(Ty::Undetermined);
         // Rigid: leading implicit binders of the declared type stay variables.
         while let Ty::Pi {
@@ -2646,7 +2654,10 @@ impl LowerCtx {
                 let (dom, cod) = match cur.clone() {
                     Ty::Pi { name, dom, cod, .. } => {
                         let cod = match (&name, arg) {
-                            (Some(n), ClauseArg::Node(p)) if mentions(&cod, n) => {
+                            (Some(n), ClauseArg::Node(p))
+                                if mentions(&cod, n)
+                                    && !(hole::is_kind(&dom) && p.collect_text().trim() == "_") =>
+                            {
                                 if clause_variable(p).is_none() {
                                     tc.gadt_refined = true;
                                 }
@@ -2661,6 +2672,11 @@ impl LowerCtx {
                     }
                     _ => (Ty::Undetermined, Ty::Undetermined),
                 };
+                let param_name = match arg {
+                    ClauseArg::Node(n) => clause_variable(n),
+                    _ => None,
+                };
+                lhs_params.push((param_name, dom.clone()));
                 match arg {
                     ClauseArg::Node(n) if !pats.is_empty() && self.is_forced(n) => {
                         forced.push((*n, dom));
@@ -2704,7 +2720,14 @@ impl LowerCtx {
                 .insert(ca.span.start.offset, tc.given_vars[prev_gv..].to_vec());
         }
         if rhs.child_rule("WithStart").is_some() {
-            let res = self.tc_with(tc, clause, pats, (declared, dependent), (outer_env, &env));
+            let res = self.tc_with(
+                tc,
+                clause,
+                &lhs_params,
+                pats,
+                (declared, dependent),
+                (outer_env, &env),
+            );
             tc.truncate_pat_dicts(prev_g, prev_gv);
             tc.gadt_refined = prev_gadt;
             tc.local_ids = prev_ids;
@@ -2743,6 +2766,7 @@ impl LowerCtx {
         &mut self,
         tc: &mut Tc,
         clause: WithClause<'_>,
+        lhs_params: &[(Option<String>, Ty)],
         pats: &[(&CstNode, Ty)],
         (ty, dependent): (Option<Ty>, Option<&Ty>),
         (outer_env, env): (&Env, &Env),
@@ -2751,9 +2775,17 @@ impl LowerCtx {
             return Ok(());
         };
         let problems = with::problems(rhs);
+        let mut prob_env = env.clone();
+        for (name, _) in lhs_params {
+            if let Some(v) = name
+                && let Some(Local::Mono(t)) = prob_env.get(v).cloned()
+            {
+                prob_env.insert(v.clone(), Local::Dependent(t, Some(v.clone())));
+            }
+        }
         let mut tys: Vec<Ty> = pats.iter().map(|(_, ty)| ty.clone()).collect();
         for p in &problems {
-            tys.push(self.tc_simpler(tc, p, env)?);
+            tys.push(self.tc_simpler(tc, p, &prob_env)?);
         }
         let mut inner_env = outer_env.clone();
         for proof in problems.iter().filter_map(|p| with::proof_name(p)) {
@@ -2761,7 +2793,17 @@ impl LowerCtx {
         }
         let lhs = extract_clause_lhs_from_ca(clause.lhs, &self.fixities);
         if let Some(lhs) = &lhs {
-            let values = FnType::plain(Ty::arrows(tys.clone(), Ty::con("Unit")));
+            let mut with_ty = Ty::arrows(tys.clone(), Ty::con("Unit"));
+            for (name, dom) in lhs_params.iter().rev() {
+                with_ty = Ty::Pi {
+                    name: name.clone(),
+                    implicit: false,
+                    quantity: Quantity::Many,
+                    dom: Box::new(dom.clone()),
+                    cod: Box::new(with_ty),
+                };
+            }
+            let values = FnType::plain(with_ty);
             inner_env.insert(with::with_key(&lhs.head, tys.len()), Local::Poly(values));
         }
         let names = match (dependent, &lhs) {
@@ -2818,13 +2860,19 @@ impl LowerCtx {
         };
         let t = tc.t.clone();
         let mut claims: BTreeMap<String, FnType> = BTreeMap::new();
+        let mut zero_claims: BTreeSet<String> = BTreeSet::new();
         for td in &tds {
             if let Some(lc) = td.child_rule("LocalClaim")
                 && let Some(tyd) = lc.child_rule("TyDecls")
             {
                 let f = self.read_fn_type(tyd.child_rule("TypeExpr"), &t);
+                let is_zero = super::erased::is_zero(lc);
                 for nm in tyd.child_rules("Name") {
-                    claims.insert(clean_idr_name(nm), f.clone());
+                    let name = clean_idr_name(nm);
+                    if is_zero {
+                        zero_claims.insert(name.clone());
+                    }
+                    claims.insert(name, f.clone());
                 }
             }
         }
@@ -2870,11 +2918,14 @@ impl LowerCtx {
                 .unwrap_or_else(|| FnType::plain(inferred[head].clone()));
             tc.local_fns.push((key(group[0]), fn_ty.clone()));
             let prev_has_io = tc.has_io_vars.clone();
+            let prev_zero = tc.zero_fn;
+            tc.zero_fn = prev_zero || zero_claims.contains(head);
             tc.has_io_vars.extend(collect_has_io_vars(&t, &fn_ty));
             let ty = Some(fn_ty.ty);
             for c in group {
                 self.tc_clause(tc, c, ty.clone(), None, &env)?;
             }
+            tc.zero_fn = prev_zero;
             tc.has_io_vars = prev_has_io;
         }
         Ok(env)
@@ -3382,6 +3433,14 @@ impl LowerCtx {
                         }
                         return;
                     }
+                    if let Some(u) = a.child_rule("Underscore")
+                        && !hole::is_kind(expected)
+                    {
+                        let wild = format!("%wild_{}", u.span.start.offset);
+                        tc.local_ids.insert(wild.clone(), u.span.start.offset);
+                        tc.erased_locals.remove(&wild);
+                        env.insert(wild, Local::Mono(expected.clone()));
+                    }
                     return;
                 }
                 if let Some(be) = node.child_rule("BracketedExpr") {
@@ -3533,6 +3592,12 @@ impl LowerCtx {
                 visible_value(tc, &ty, &h.env)
             };
             if let Some(value) = value {
+                match &value {
+                    HoleValue::Variable(x) | HoleValue::Plus(x, _) if x.starts_with("%wild_") => {
+                        decisions.used_wilds.insert(x.clone());
+                    }
+                    _ => {}
+                }
                 decisions.holes.insert(h.key, value);
             }
         }
@@ -4026,14 +4091,20 @@ impl LowerCtx {
         let mut env = env.clone();
         let t = tc.t.clone();
         let mut claims: BTreeMap<String, FnType> = BTreeMap::new();
+        let mut zero_claims: BTreeSet<String> = BTreeSet::new();
         for lb in lbs {
             if let Some(td) = lb.child_rule("TopDecl")
                 && let Some(lc) = td.child_rule("LocalClaim")
                 && let Some(tyd) = lc.child_rule("TyDecls")
             {
                 let f = self.read_fn_type(tyd.child_rule("TypeExpr"), &t);
+                let is_zero = super::erased::is_zero(lc);
                 for nm in tyd.child_rules("Name") {
-                    claims.insert(clean_idr_name(nm), f.clone());
+                    let name = clean_idr_name(nm);
+                    if is_zero {
+                        zero_claims.insert(name.clone());
+                    }
+                    claims.insert(name, f.clone());
                 }
             }
         }
@@ -4066,6 +4137,9 @@ impl LowerCtx {
                         (Local::Mono(ty.clone()), ty.clone(), FnType::plain(ty))
                     };
                     let prev_has_io = tc.has_io_vars.clone();
+                    let prev_zero = tc.zero_fn;
+                    tc.zero_fn =
+                        prev_zero || super::erased::is_zero(binder) || zero_claims.contains(&head);
                     tc.has_io_vars.extend(collect_has_io_vars(&t, &fn_ty));
                     tc.local_fns.push((key(binder), fn_ty));
                     let mut inner = env.clone();
@@ -4089,6 +4163,7 @@ impl LowerCtx {
                         }
                     }
                     self.tc_check(tc, rhs, &cur, &inner)?;
+                    tc.zero_fn = prev_zero;
                     tc.has_io_vars = prev_has_io;
                     env.insert(head, local);
                     continue;
@@ -4100,6 +4175,9 @@ impl LowerCtx {
                             .and_then(|n| claims.get(&n))
                             .map(|f| f.ty.clone())
                     });
+                let was_erased = super::erased::is_zero(binder);
+                let prev_zero = tc.zero_fn;
+                tc.zero_fn = prev_zero || was_erased;
                 let rty = match &ann {
                     Some(ann) if self.tc_type_tuple(tc, rhs, ann, &env)? => ann.clone(),
                     _ => {
@@ -4115,7 +4193,7 @@ impl LowerCtx {
                     }
                 };
                 self.tc_case_alts(tc, &super::alternatives(binder), (&rty, None), result, &env)?;
-                let was_erased = super::erased::is_zero(binder);
+                tc.zero_fn = prev_zero;
                 let prev_ids = tc.local_ids.clone();
                 self.tc_pat(tc, lhs, &rty, &mut env);
                 if was_erased {
@@ -4386,17 +4464,14 @@ impl LowerCtx {
             .filter(|a| a.child_rule("SimpleExpr").is_some())
             .collect();
         let after_bars = with::bars(ae);
+        let mut with_fn: Option<FnType> = None;
         if !after_bars.is_empty() {
             let head = simple_name(se).map(clean_idr_name).unwrap_or_default();
-            let Some(Local::Poly(f)) = env.get(&with::with_key(&head, after_bars.len())) else {
+            let Some(Local::Poly(f)) = env.get(&with::with_key(&head, after_bars.len())).cloned()
+            else {
                 return Err(with::no_enclosing_with(ae, &head));
             };
-            let mut values = tc.instantiate(&f.clone()).0;
-            for v in after_bars {
-                let (dom, cod) = tc.split_arrow(&values);
-                self.tc_check(tc, v, &dom, env)?;
-                values = cod;
-            }
+            with_fn = Some(f);
         }
         if let Some(parts) = self.dpair_parts(ae)
             && parts[0].kind == "ArgExpr"
@@ -4590,7 +4665,7 @@ impl LowerCtx {
                     return self.tc_apply_rest(tc, fty, rest, env);
                 }
             }
-            let mut hty = self.tc_name(tc, nm, &raw, env, named)?;
+            let mut hty = self.tc_name_with_args(tc, nm, &raw, env, named, &vals)?;
             if let Some(Pending::Method {
                 key: pending_key,
                 iface,
@@ -4624,23 +4699,57 @@ impl LowerCtx {
                     }
                 }
             }
-            // The arguments can decide the type functions that the declared type applies.
-            if !env.contains_key(&raw)
-                && let Ok(Resolved::Fn { sym, .. }) = self.resolve(nm, &raw, &BTreeMap::new())
-                && let Some(sig) = tc.t.dependent_types.get(&sym).cloned()
-                && tc
-                    .t
-                    .fn_types
-                    .get(&sym)
-                    .is_some_and(|f| f.constraints.is_empty())
-            {
-                let t = tc.t.clone();
-                let sig = self.applied_type(&t, &sig, &vals);
-                hty = tc.instantiate(&FnType::plain(sig)).0;
-            }
             hty = tc.forced(se, hty);
             tc.meet_wanted(ae, &hty, vals.len());
-            return self.tc_apply_rest(tc, hty, &vals, env);
+            let out = self.tc_apply_rest(tc, hty, &vals, env)?;
+            if let Some(f) = with_fn {
+                let mut values = tc.instantiate(&f).0;
+                let total_pis = std::iter::successors(Some(&values), |ty| match ty {
+                    Ty::Pi { cod, .. } => Some(cod),
+                    _ => None,
+                })
+                .count()
+                .saturating_sub(1);
+                let explicit_count = total_pis.saturating_sub(after_bars.len());
+                for val in vals.iter().take(explicit_count) {
+                    if let Ty::Pi {
+                        name: Some(n),
+                        dom,
+                        cod,
+                        ..
+                    } = tc.skip_implicits(values.clone())
+                    {
+                        let arg_val = if let Some(atom) = hole::hole_atom(val)
+                            && let Some(h) = tc.holes.iter().rfind(|h| h.key == key(atom))
+                        {
+                            h.value.clone()
+                        } else if let Some(v) = clause_variable(val)
+                            && let Some(Local::Dependent(_, Some(shown))) = env.get(&v)
+                        {
+                            let _ = dom;
+                            Ty::var(shown)
+                        } else {
+                            Ty::Undetermined
+                        };
+                        values = if matches!(arg_val, Ty::Undetermined) {
+                            forget_applied(
+                                &cod.subst_vars(&BTreeMap::from([(n, Ty::Undetermined)])),
+                            )
+                        } else {
+                            cod.subst_vars(&BTreeMap::from([(n, arg_val)]))
+                        };
+                    } else {
+                        let (_, cod) = tc.split_arrow(&values);
+                        values = cod;
+                    }
+                }
+                for v in after_bars {
+                    let (dom, cod) = tc.split_arrow(&values);
+                    self.tc_check(tc, v, &dom, env)?;
+                    values = cod;
+                }
+            }
+            return Ok(out);
         }
         let hty = self.tc_simple_expr(tc, se, env)?;
         let hty = tc.forced(se, hty);
@@ -4733,19 +4842,28 @@ impl LowerCtx {
                 tc.push_hole(atom, *dom, value, quantity == Quantity::Zero, env);
                 continue;
             }
-            // An explicit type argument decides the later types.
+            // An explicit type argument or tracked dependent variable decides later types.
             if let Ty::Pi {
                 name: Some(n),
                 dom,
                 cod,
                 ..
             } = tc.skip_implicits(fty.clone())
-                && tc.s.apply(&dom) == Ty::con("Type")
             {
-                let t = tc.t.clone();
-                let arg = self.read_ty(a, &t);
-                fty = cod.subst_vars(&BTreeMap::from([(n, arg)]));
-                continue;
+                if tc.s.apply(&dom) == Ty::con("Type") {
+                    let t = tc.t.clone();
+                    let arg = self.read_ty(a, &t);
+                    fty = cod.subst_vars(&BTreeMap::from([(n, arg)]));
+                    continue;
+                }
+                if mentions(&cod, &n)
+                    && let Some(v) = clause_variable(a)
+                    && let Some(Local::Dependent(_, Some(shown))) = env.get(&v).cloned()
+                {
+                    self.tc_check(tc, a, &dom, env)?;
+                    fty = cod.subst_vars(&BTreeMap::from([(n, Ty::var(&shown))]));
+                    continue;
+                }
             }
             let (d, c) = tc.split_arrow(&fty);
             self.tc_check(tc, a, &d, env)?;
@@ -5148,6 +5266,18 @@ impl LowerCtx {
         env: &Env,
         named: Vec<Option<String>>,
     ) -> Result<Ty, String> {
+        self.tc_name_with_args(tc, nm, raw, env, named, &[])
+    }
+
+    fn tc_name_with_args(
+        &mut self,
+        tc: &mut Tc,
+        nm: &CstNode,
+        raw: &str,
+        env: &Env,
+        named: Vec<Option<String>>,
+        vals: &[&CstNode],
+    ) -> Result<Ty, String> {
         if let Some(l) = env.get(raw) {
             return Ok(match l.clone() {
                 Local::Mono(t) => t,
@@ -5221,12 +5351,20 @@ impl LowerCtx {
         };
         Ok(match r {
             Resolved::Fn { sym, .. } => match tc.t.fn_types.get(&sym).cloned() {
-                Some(f) => {
+                Some(mut f) => {
+                    let dep_sig = tc.t.dependent_types.get(&sym).cloned();
+                    if let Some(sig) = dep_sig.filter(|_| !vals.is_empty()) {
+                        f.ty = sig;
+                    }
                     // Inside a `parameters` block, the block parameters are already passed
                     // and stay the caller's (ADR 0062).
                     let k = self.shared_params(&sym).len();
                     let (f, keep) = drop_explicit(&f, k);
-                    let (ty, cs) = tc.instantiate_keeping(&f, &keep);
+                    let (mut ty, cs) = tc.instantiate_keeping(&f, &keep);
+                    if !vals.is_empty() && tc.t.dependent_types.contains_key(&sym) {
+                        let t = tc.t.clone();
+                        ty = self.applied_type(&t, &ty, vals, env);
+                    }
                     if !cs.is_empty() {
                         tc.pending.push(Pending::Call {
                             key: key(nm),
@@ -5771,16 +5909,20 @@ fn forget_applied(ty: &Ty) -> Ty {
     }
 }
 
-/// The type of a function that takes a type first, which it does not read, and then is of the type
-/// `cod`.
-fn erased_type(cod: Ty) -> Ty {
+fn erased_arg(dom: Ty, cod: Ty) -> Ty {
     Ty::Pi {
         name: None,
         implicit: false,
         quantity: Quantity::Zero,
-        dom: Box::new(Ty::con("Type")),
+        dom: Box::new(dom),
         cod: Box::new(cod),
     }
+}
+
+/// The type of a function that takes a type first, which it does not read, and then is of the type
+/// `cod`.
+fn erased_type(cod: Ty) -> Ty {
+    erased_arg(Ty::con("Type"), cod)
 }
 
 fn builtin_ty(tc: &mut Tc, b: &str) -> Ty {
@@ -5828,6 +5970,11 @@ fn builtin_ty(tc: &mut Tc, b: &str) -> Ty {
             let value = Ty::arrow(a, tc.fresh());
             erased_type(erased_type(value))
         }
+        "coerceEq" => erased_arg(tc.fresh(), tc.fresh()),
+        "weakenNNeutral" => erased_arg(
+            Ty::con("Nat"),
+            Ty::arrow(Ty::app(Ty::con("Fin"), tc.fresh()), tc.fresh()),
+        ),
         "prim__crash" => erased_type(Ty::arrow(string(), a)),
         // A `String` or a `List`, which the lowering tells apart by the operand.
         "length" => Ty::arrow(a, Ty::con("Nat")),

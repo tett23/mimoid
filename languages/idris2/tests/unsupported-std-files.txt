@@ -9,7 +9,6 @@ base/Data/Fin/Arith.idr
 base/Data/Fin/Properties.idr
 base/Data/Fin/Split.idr
 base/Data/Fun.idr
-base/Data/List.idr
 base/Data/List/Lazy/Quantifiers.idr
 base/Data/List/Quantifiers.idr
 base/Data/List/Views.idr
@@ -20,7 +19,6 @@ base/Data/Nat/Views.idr
 base/Data/SnocList/Operations.idr
 base/Data/SnocList/Quantifiers.idr
 base/Data/So.idr
-base/Data/SortedMap/Dependent.idr
 base/Data/String.idr
 base/Data/Vect.idr
 base/Data/Vect/Quantifiers.idr

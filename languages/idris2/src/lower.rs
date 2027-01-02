@@ -5417,8 +5417,15 @@ impl LowerCtx {
                     None => Pat::Var(raw),
                 });
             }
-            if matches!(a.collect_text().trim(), "_" | "%MkWorld") {
-                return Ok(Pat::Wild); // ADR 0307: `_`, and the token of the world has one value
+            if let Some(u) = a.child_rule("Underscore") {
+                let wild = format!("%wild_{}", u.span.start.offset);
+                if self.decisions.used_wilds.contains(&wild) {
+                    return Ok(Pat::Var(wild));
+                }
+                return Ok(Pat::Wild); // ADR 0307: `_` not referenced by any decided value
+            }
+            if a.collect_text().trim() == "%MkWorld" {
+                return Ok(Pat::Wild); // ADR 0307: the token of the world has one value
             }
             return Err(unsupported_pattern(a));
         }

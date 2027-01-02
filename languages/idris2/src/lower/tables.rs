@@ -397,6 +397,8 @@ pub(super) struct Tables {
     pub impl_value_contexts: BTreeMap<String, Vec<ValueContextParam>>,
     /// Visible non-erased `%hint` function symbols (ADR 0449).
     pub hints: BTreeSet<String>,
+    /// Functions declared with multiplicity `0` (ADR 0336).
+    pub zero_fns: BTreeSet<String>,
 }
 
 impl Tables {
@@ -1261,10 +1263,14 @@ impl LowerCtx {
             {
                 let fty = self.read_fn_type(tyd.child_rule("TypeExpr"), &t);
                 let fty = self.block_fn_type(td, fty, &t);
+                let is_zero_claim = super::erased::is_zero(lc);
                 for nm in tyd.child_rules("Name") {
                     let sym = qualified_symbol(ns, &clean_idr_name(nm));
-                    if has_hint_opt(lc) && !super::erased::is_zero(lc) {
+                    if has_hint_opt(lc) && !is_zero_claim {
                         t.hints.insert(sym.clone());
+                    }
+                    if is_zero_claim {
+                        t.zero_fns.insert(sym.clone());
                     }
                     t.fn_types.insert(sym, fty.clone());
                 }

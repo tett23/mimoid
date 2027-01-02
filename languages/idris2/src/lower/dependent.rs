@@ -315,7 +315,7 @@ impl LowerCtx {
             let ClauseArg::Node(n) = a else {
                 return None;
             };
-            patterns.push(self.pattern_type(n, t));
+            patterns.push(self.pattern_type(n, t, false));
         }
         let mut bound = Vec::new();
         for p in &patterns {
@@ -342,10 +342,18 @@ impl LowerCtx {
     }
 
     /// A pattern as a type: a constructor applied to patterns, a variable (`_` too) or a literal.
-    /// Any other pattern is undetermined.
-    fn pattern_type(&mut self, n: &CstNode, t: &Tables) -> Ty {
+    /// Any other pattern is undetermined. With `name_wild`, `_` gets `%wild_<offset>` so solved
+    /// dependent values can refer to it (ADR 0336).
+    fn pattern_type(&mut self, n: &CstNode, t: &Tables, name_wild: bool) -> Ty {
         if n.collect_text().trim() == "_" {
-            return Ty::var("_");
+            let offset = n
+                .find_first("Underscore")
+                .map_or(n.span.start.offset, |u| u.span.start.offset);
+            return if name_wild {
+                Ty::var(&format!("%wild_{offset}"))
+            } else {
+                Ty::var("_")
+            };
         }
         let next = match n.kind.as_str() {
             "ArgExpr" => n.child_rule("SimpleExpr"),
@@ -365,8 +373,11 @@ impl LowerCtx {
                 if args.iter().any(|a| a.child_rule("SimpleExpr").is_none()) {
                     return Ty::Undetermined;
                 }
-                let head = self.pattern_type(head, t);
-                let args = args.into_iter().map(|a| self.pattern_type(a, t)).collect();
+                let head = self.pattern_type(head, t, name_wild);
+                let args = args
+                    .into_iter()
+                    .map(|a| self.pattern_type(a, t, name_wild))
+                    .collect();
                 return Ty::apps(head, args);
             }
             "SimpleExpr" if n.child_rule("PostfixProj").is_none() => n.child_rule("SimplerExpr"),
@@ -398,21 +409,20 @@ impl LowerCtx {
             _ => None,
         };
         match next {
-            Some(next) => self.pattern_type(next, t),
+            Some(next) => self.pattern_type(next, t, name_wild),
             None => Ty::Undetermined,
         }
     }
 
     /// What a pattern shows of the value it matches, in the types that mention the value. The
-    /// variables of the pattern stand for themselves.
+    /// variables of the pattern stand for themselves, and `_` gets `%wild_<offset>`.
     pub(super) fn pattern_index(&mut self, n: &CstNode, t: &Tables) -> Ty {
-        self.pattern_type(n, t)
-            .subst_vars(&BTreeMap::from([("_".to_owned(), Ty::Undetermined)]))
+        self.pattern_type(n, t, true)
     }
 
     /// The value a pattern gives to what it matches. What its variables hold is undetermined.
     pub(super) fn pattern_value(&mut self, n: &CstNode, t: &Tables) -> Ty {
-        let value = self.pattern_type(n, t);
+        let value = self.pattern_type(n, t, false);
         let mut vars = Vec::new();
         value.free_vars(&mut vars);
         let vars = vars.into_iter().map(|v| (v, Ty::Undetermined)).collect();
@@ -420,8 +430,14 @@ impl LowerCtx {
     }
 
     /// The type `sig` of a function that applies type functions, where the arguments `args` that
-    /// are values without variables decide the applications.
-    pub(super) fn applied_type(&mut self, t: &Tables, sig: &Ty, args: &[&CstNode]) -> Ty {
+    /// are values without variables (or with dependent locals in `env`) decide the applications.
+    pub(super) fn applied_type(
+        &mut self,
+        t: &Tables,
+        sig: &Ty,
+        args: &[&CstNode],
+        env: &Env,
+    ) -> Ty {
         fn go(
             t: &Tables,
             ty: &Ty,
@@ -446,8 +462,9 @@ impl LowerCtx {
                     inner.insert(n.clone(), value);
                 }
             }
+            let applied_name = name.as_ref().filter(|n| !inner.contains_key(*n)).cloned();
             Ty::Pi {
-                name: name.clone(),
+                name: applied_name,
                 implicit: *implicit,
                 quantity: *quantity,
                 dom: Box::new(reduce(t, dom, binds, false)),
@@ -455,7 +472,25 @@ impl LowerCtx {
             }
         }
         let sig = &self.dpair_args(t, sig, args);
-        let values: Vec<Ty> = args.iter().map(|a| self.pattern_value(a, t)).collect();
+        let values: Vec<Ty> = args
+            .iter()
+            .map(|a| {
+                let value = self.pattern_type(a, t, false);
+                let mut vars = Vec::new();
+                value.free_vars(&mut vars);
+                let vars = vars
+                    .into_iter()
+                    .map(|v| {
+                        let repl = match env.get(&v) {
+                            Some(Local::Dependent(_, Some(shown))) => Ty::var(shown),
+                            _ => Ty::Undetermined,
+                        };
+                        (v, repl)
+                    })
+                    .collect();
+                value.subst_vars(&vars)
+            })
+            .collect();
         go(t, sig, values.into_iter(), &BTreeMap::new())
     }
 
