@@ -5811,7 +5811,16 @@ fn builtin_ty(tc: &mut Tc, b: &str) -> Ty {
             io(Ty::con("Unit")),
         ),
         "getBits8" => Ty::arrows(vec![Ty::Undetermined, int()], io(Ty::con("Bits8"))),
-        "sqrt" => Ty::arrow(Ty::con("Double"), Ty::con("Double")),
+        "sqrt"
+        | "prim__doubleSqrt"
+        | "floor"
+        | "prim__doubleFloor"
+        | "ceiling"
+        | "prim__doubleCeiling" => Ty::arrow(Ty::con("Double"), Ty::con("Double")),
+        "pow" | "prim__doublePow" => Ty::arrows(
+            vec![Ty::con("Double"), Ty::con("Double")],
+            Ty::con("Double"),
+        ),
         "pi" => Ty::con("Double"),
         "++" => Ty::arrows(vec![a.clone(), a.clone()], a),
         "padLeft" => Ty::arrows(vec![Ty::con("Nat"), Ty::con("Char"), string()], string()),
