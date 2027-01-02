@@ -29,6 +29,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Check out pinned dotfiles
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -69,3 +73,63 @@ jobs:
             echo "No budget result files inside artifact directory; nothing to report."
           fi
           exit "$status"
+      - name: Fetch CI run jobs JSON
+        id: fetch_ci_jobs
+        if: ${{ (github.event_name == 'workflow_run' && github.event.workflow_run.name == 'CI' && github.event.workflow_run.conclusion != 'cancelled' && github.event.workflow_run.head_branch == github.event.repository.default_branch) || (github.event_name == 'workflow_dispatch' && inputs.run_id != '') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          RUN_ID: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.id || inputs.run_id }}
+          WORKFLOW_HEAD_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || '' }}
+        run: |
+          gh_api_retry() {
+            endpoint=$1
+            out_file=$2
+            shift 2
+            attempt=1
+            max_attempts=3
+            while [ "$attempt" -le "$max_attempts" ]; do
+              if gh api "$@" "$endpoint" > "$out_file" 2>"$RUNNER_TEMP/ci-run-api.err"; then
+                return 0
+              fi
+              cat "$RUNNER_TEMP/ci-run-api.err" >&2
+              if [ "$attempt" -lt "$max_attempts" ] && grep -qE 'HTTP 502|502 Bad Gateway' "$RUNNER_TEMP/ci-run-api.err"; then
+                sleep $((attempt * 5))
+                attempt=$((attempt + 1))
+                continue
+              fi
+              return 1
+            done
+          }
+
+          head_sha=$WORKFLOW_HEAD_SHA
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            gh_api_retry "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}" "$RUNNER_TEMP/ci-run-meta.json"
+            run_name=$(jq -r '.name // ""' "$RUNNER_TEMP/ci-run-meta.json")
+            run_path=$(jq -r '.path // ""' "$RUNNER_TEMP/ci-run-meta.json")
+            head_sha=$(jq -r '.head_sha // ""' "$RUNNER_TEMP/ci-run-meta.json")
+            if [ "$run_name" != "CI" ] && [ "$run_path" != ".github/workflows/ci.yml" ]; then
+              echo "Run $RUN_ID is '$run_name' ($run_path), not CI; skipping CI run compute/queue metrics."
+              echo "ready=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+
+          gh_api_retry "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/jobs?per_page=100" "$RUNNER_TEMP/ci-run-jobs-pages.json" --paginate
+          jq -s '{jobs: [.[].jobs[]]}' "$RUNNER_TEMP/ci-run-jobs-pages.json" > "$RUNNER_TEMP/ci-run-jobs.json"
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+          echo "head_sha=$head_sha" >> "$GITHUB_OUTPUT"
+      - name: Measure CI run compute and macOS queue metrics
+        if: ${{ steps.fetch_ci_jobs.outputs.ready == 'true' }}
+        env:
+          MIMOID_CI_JOBS_JSON: ${{ runner.temp }}/ci-run-jobs.json
+          GITHUB_SHA: ${{ steps.fetch_ci_jobs.outputs.head_sha }}
+        run: sh .dotfiles/bin/budget-check --measure-to "$RUNNER_TEMP/ci-run-budget-results" docs/budgets-ci-run.md
+      - name: Report CI run budget violations to GitHub Issues
+        if: ${{ steps.fetch_ci_jobs.outputs.ready == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          GITHUB_RUN_ID: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.id || (inputs.run_id != '' && inputs.run_id || github.run_id) }}
+        run: sh .dotfiles/bin/budget-check --report-from "$RUNNER_TEMP/ci-run-budget-results"

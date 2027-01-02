@@ -1,6 +1,6 @@
 # ADR 0482: CI の合計計算時間と `macos-15` キュー待ち時間の別枠計測
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

@@ -86,6 +86,7 @@ pre-commit フックは [adr-guard](https://github.com/tett23/adr-guard) を使�
 CI はドキュメント検査（`.github/workflows/docs.yml`）とコード検査（`.github/workflows/ci.yml` の `changes`、`rust`、`languages` 各ジョブと `ci` ゲート）を分離し、ビルド入力外の文書ファイル（`docs/` 配下、ルート直下の文書ファイル、および `languages/*/` 直下の `README*` や `*.md` や `docs/` 配下）または独立ファジングパッケージ `fuzz/` 配下だけを変更した場合は `rust` と `languages` のビルドとテストを省略する。
 また `languages/<lang>/` 配下の非文書ファイルだけを変更した場合は変更された言語クレートのみをテストし、触れていない言語およびルート `rust` ジョブは実行しない。
 通常 CI の実行時間予算は 300 秒であり、[docs/budgets.md](docs/budgets.md) に定義している。
+加えて、`CI` の既定ブランチ実行完了後は `.github/workflows/budget-report.yml` が全ジョブの合計計算時間（3600 秒以下）と `macos-15` 最大キュー待ち時間（900 秒以下）を [docs/budgets-ci-run.md](docs/budgets-ci-run.md) に基づいて事後監視し、超過を `budget-violation` issue に記録する（[ADR 0482](docs/adr/0482-track-ci-total-compute-and-queue-metrics.md)）。
 
 ビルドとテストは Cargo で実行する。
 また、`scripts/build-compiler.sh` でスタンドアロンコンパイラ（`target/compiler/emetc`）を、`scripts/build-languages.sh` で `languages/` 配下の 6 言語独立コンパイラバイナリ群を生成し、`--target` と `--emit` で外部リンカなしのクロスコンパイルを実行できる。
