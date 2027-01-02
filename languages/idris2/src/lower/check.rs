@@ -307,6 +307,39 @@ fn method_type(tc: &mut Tc, info: &IfaceInfo, index: usize) -> (Ty, Vec<Ty>) {
     (tc.instantiate(&FnType::plain(mty)).0, args)
 }
 
+impl LowerCtx {
+    fn instantiate_method_type(
+        &mut self,
+        tc: &mut Tc,
+        nm: &CstNode,
+        info: &IfaceInfo,
+        index: usize,
+        all_args: &[&CstNode],
+        env: &Env,
+    ) -> Result<(Ty, Vec<Ty>), String> {
+        let imps = info
+            .method_implicits
+            .get(index)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        if imps.is_empty() {
+            return Ok(method_type(tc, info, index));
+        }
+        let map: BTreeMap<String, Ty> = info
+            .iface
+            .params
+            .iter()
+            .map(|p| (p.clone(), tc.fresh()))
+            .collect();
+        let args = info.iface.params.iter().map(|p| map[p].clone()).collect();
+        let mty = info.iface.methods[index].1.subst_vars(&map);
+        let need = vec![true; imps.len()];
+        let (ty, _) =
+            self.instantiate_fn_call(tc, nm, imps, &need, &FnType::plain(mty), &[], all_args, env)?;
+        Ok((ty, args))
+    }
+}
+
 fn extent(n: &CstNode) -> (usize, usize) {
     (n.span.start.offset, n.span.end.offset)
 }
@@ -822,6 +855,8 @@ impl Tc {
             return Ok(());
         }
         if is_eq_compatible(&e, &a) {
+            unify_matching_args(&mut self.s, &e, &a);
+            self.link_conses();
             return Ok(());
         }
         if has_unevaluated_type(&e)
@@ -3579,19 +3614,28 @@ impl LowerCtx {
                         env,
                     );
                 }
-                let args: Vec<&CstNode> = all_args
-                    .into_iter()
-                    .filter_map(|a| {
-                        if let Some(ba) = a.child_rule("BraceArgs") {
-                            bind_all(ba, env);
-                            tc.gadt_refined = true;
-                            None
-                        } else {
-                            a.child_rule("SimpleExpr")
+                let mut brace_nodes: Vec<&CstNode> = Vec::new();
+                let mut args: Vec<&CstNode> = Vec::new();
+                for a in all_args {
+                    if let Some(ba) = a.child_rule("BraceArgs") {
+                        brace_nodes.push(ba);
+                        tc.gadt_refined = true;
+                    } else if let Some(se_arg) = a.child_rule("SimpleExpr") {
+                        args.push(se_arg);
+                    }
+                }
+                let mut brace_map: BTreeMap<String, (usize, Option<&CstNode>)> = BTreeMap::new();
+                for ba in &brace_nodes {
+                    for na in ba.child_rules("NamedArg") {
+                        if let Some(sna) = na.child_rule("SimpleNamedArg") {
+                            brace_map.insert(
+                                sna.collect_text().trim().to_owned(),
+                                (sna.span.start.offset, na.child_rule("TypeExpr")),
+                            );
                         }
-                    })
-                    .collect();
-                if args.is_empty() {
+                    }
+                }
+                if args.is_empty() && brace_nodes.is_empty() {
                     return self.tc_pat(tc, se, expected, env);
                 }
                 let Some(cty) = self.pat_ctor_type(tc, se) else {
@@ -3601,15 +3645,77 @@ impl LowerCtx {
                 // be another constructor than the one that this file sees.
                 let unseen = tc.is_unseen(expected);
                 let mut cur = if unseen { Ty::Undetermined } else { cty };
+                let mut matched_braces = BTreeSet::new();
                 let mut doms = Vec::new();
                 let mut links = Vec::new();
+                let mut bind_ctor_implicits =
+                    |this: &mut Self,
+                     tc: &mut Tc,
+                     env: &mut Env,
+                     links: &mut Vec<(String, String)>,
+                     cur: &mut Ty| {
+                        while let Ty::Pi {
+                            implicit: true,
+                            name,
+                            quantity,
+                            dom,
+                            cod,
+                        } = cur.clone()
+                        {
+                            let Some(n) = name else {
+                                *cur = *cod;
+                                continue;
+                            };
+                            let eligible =
+                                implicits::is_eligible_implicit(Some(&n), quantity, &dom);
+                            let refined = match brace_map.get(&n) {
+                                Some(&(_off, Some(pat_te))) => {
+                                    matched_braces.insert(n.clone());
+                                    let out = if mentions(&cod, &n) {
+                                        tc.gadt_refined = true;
+                                        match this.shown_value(tc, pat_te, env, links) {
+                                            Ty::Undetermined => *cod,
+                                            value => cod
+                                                .subst_vars(&BTreeMap::from([(n.clone(), value)])),
+                                        }
+                                    } else {
+                                        *cod
+                                    };
+                                    this.tc_pat(tc, pat_te, &dom, env);
+                                    if !eligible {
+                                        for v in super::erased::variables(pat_te) {
+                                            tc.erased_locals.insert(v);
+                                        }
+                                    }
+                                    out
+                                }
+                                Some(&(off, None)) => {
+                                    matched_braces.insert(n.clone());
+                                    if eligible {
+                                        tc.erased_locals.remove(&n);
+                                        tc.local_ids.insert(n.clone(), off);
+                                        tc.shown_ids.insert(n.clone(), off);
+                                        env.insert(n.clone(), Local::Dependent(*dom, Some(n)));
+                                    } else {
+                                        env.insert(n.clone(), Local::Mono(*dom));
+                                        tc.erased_locals.insert(n);
+                                    }
+                                    *cod
+                                }
+                                None => *cod,
+                            };
+                            *cur = refined;
+                        }
+                    };
+                bind_ctor_implicits(self, tc, env, &mut links, &mut cur);
                 for a in &args {
+                    bind_ctor_implicits(self, tc, env, &mut links, &mut cur);
                     if let Ty::Pi {
                         name: Some(n),
                         dom,
                         cod,
                         ..
-                    } = tc.skip_implicits(cur.clone())
+                    } = cur.clone()
                         && mentions(&cod, &n)
                     {
                         let value = self.shown_value(tc, a, env, &mut links);
@@ -3621,6 +3727,16 @@ impl LowerCtx {
                     let (d, c) = tc.split_arrow(&cur);
                     doms.push(d);
                     cur = c;
+                }
+                bind_ctor_implicits(self, tc, env, &mut links, &mut cur);
+                for ba in brace_nodes {
+                    let has_unmatched = ba.child_rules("NamedArg").into_iter().any(|na| {
+                        na.child_rule("SimpleNamedArg")
+                            .is_some_and(|s| !matched_braces.contains(s.collect_text().trim()))
+                    });
+                    if has_unmatched {
+                        bind_all(ba, env);
+                    }
                 }
                 let norm_expected = normalize_ty(&tc.t, &tc.s.apply(expected));
                 if let Some(ref_ctx) = refine_gadt_branch(&mut tc.s, &norm_expected, &cur) {
@@ -4685,6 +4801,7 @@ impl LowerCtx {
                     op,
                     [(&lt, Some(at[0])), (&rt, Some(at[1]))],
                     expected,
+                    env,
                 )?;
                 tc.operands.push((key(op_node), lt, res.clone()));
                 Ok(res)
@@ -5418,6 +5535,7 @@ impl LowerCtx {
                     sym,
                     [(&l, None), (&operand, Some(extent(core(e))))],
                     None,
+                    env,
                 )?;
                 tc.operands.push((key(op), l.clone(), res.clone()));
                 return Ok(Ty::arrow(l, res));
@@ -5446,6 +5564,7 @@ impl LowerCtx {
                     &sym,
                     [(&l, Some(extent(core(item)))), (&r, None)],
                     None,
+                    env,
                 )?;
                 tc.operands.push((key(op), l, res.clone()));
                 return Ok(Ty::arrow(r, res));
@@ -5695,7 +5814,8 @@ impl LowerCtx {
                                 .iter()
                                 .any(|later| matches!(later.kind, ImplicitKind::Default(_)));
                             let needed_here = needed.get(idx).copied().unwrap_or(false);
-                            if !explicit_given && (needed_here || has_later_default) {
+                            if !explicit_given && !tc.zero_fn && (needed_here || has_later_default)
+                            {
                                 tc.call_implicits.push(CallImplicitCheck {
                                     call_key,
                                     imp_idx: idx,
@@ -5873,7 +5993,7 @@ impl LowerCtx {
             let Some(info) = tc.t.ifaces.get(&iface).cloned() else {
                 return Ok(Ty::Undetermined);
             };
-            let (ty, args) = method_type(tc, &info, index);
+            let (ty, args) = self.instantiate_method_type(tc, nm, &info, index, all_args, env)?;
             if ARITHMETIC.contains(&raw) || COMPARISONS.contains(&raw) {
                 tc.operands
                     .push((key(nm), args[0].clone(), args[0].clone()));
@@ -5939,7 +6059,16 @@ impl LowerCtx {
                     .cloned()
                     .or_else(|| builtin_ctor_type(&sym))
                 {
-                    Some(f) => self.inst_listy(tc, &sym, &f),
+                    Some(f) => {
+                        let imps = tc.t.ctor_implicits.get(&sym).cloned().unwrap_or_default();
+                        if imps.is_empty() {
+                            self.inst_listy(tc, &sym, &f)
+                        } else {
+                            let need = vec![true; imps.len()];
+                            self.instantiate_fn_call(tc, nm, &imps, &need, &f, &[], all_args, env)?
+                                .0
+                        }
+                    }
                     None => Ty::Undetermined,
                 }
             }
@@ -6092,6 +6221,7 @@ impl LowerCtx {
         op: &str,
         sides: [(&Ty, Option<Place>); 2],
         expected: Option<&Ty>,
+        env: &Env,
     ) -> Result<Ty, String> {
         let [(l, l_at), (r, r_at)] = sides;
         let at = [l_at, r_at];
@@ -6117,7 +6247,23 @@ impl LowerCtx {
                             tc.link_conses();
                             return Ok(whole);
                         }
-                        let ty = self.inst_listy(tc, &sym, &f);
+                        let ctor_imps = tc.t.ctor_implicits.get(&sym).cloned().unwrap_or_default();
+                        let ty = if ctor_imps.is_empty() {
+                            self.inst_listy(tc, &sym, &f)
+                        } else {
+                            let need = vec![true; ctor_imps.len()];
+                            self.instantiate_fn_call(
+                                tc,
+                                op_node,
+                                &ctor_imps,
+                                &need,
+                                &f,
+                                &[],
+                                &[],
+                                env,
+                            )?
+                            .0
+                        };
                         let (d1, c1) = tc.split_arrow(&ty);
                         let (d2, res) = tc.split_arrow(&c1);
                         let res = if op == "::" {
@@ -6183,7 +6329,7 @@ impl LowerCtx {
                 });
                 return Ok(if arithmetic { l.clone() } else { bool_ty() });
             }
-            let (ty, args) = method_type(tc, &info, index);
+            let (ty, args) = self.instantiate_method_type(tc, op_node, &info, index, &[], env)?;
             tc.pending.push(Pending::Method {
                 key: key(op_node),
                 pos: pos(op_node),

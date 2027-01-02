@@ -190,6 +190,7 @@ pub(super) struct IfaceInfo {
     pub tag: u32,
     pub defaults: Vec<Option<String>>,
     pub determining: Vec<usize>,
+    pub method_implicits: Vec<Vec<super::implicits::ImplicitParam>>,
 }
 
 impl IfaceInfo {
@@ -401,6 +402,8 @@ pub(super) struct Tables {
     pub zero_fns: BTreeSet<String>,
     /// Eligible runtime implicit parameters of functions, by symbol (ADR 0336).
     pub fn_implicits: BTreeMap<String, Vec<super::implicits::ImplicitParam>>,
+    /// Eligible runtime implicit parameters of data constructors, by symbol (ADR 0336).
+    pub ctor_implicits: BTreeMap<String, Vec<super::implicits::ImplicitParam>>,
     /// Needed mask aligned with `fn_implicits`, by symbol (ADR 0336).
     pub fn_needed_implicits: BTreeMap<String, Vec<bool>>,
     /// Call/read summaries used to compute `fn_needed_implicits` across modules (ADR 0336).
@@ -427,11 +430,20 @@ impl Tables {
         let imp_tys = self
             .fn_implicits
             .values_mut()
+            .chain(self.ctor_implicits.values_mut())
             .flat_map(|ps| ps.iter_mut().map(|p| &mut p.ty));
+        let iface_tys = self.ifaces.values_mut().flat_map(|i| {
+            i.iface
+                .methods
+                .iter_mut()
+                .map(|(_, ty)| ty)
+                .chain(i.method_implicits.iter_mut().flatten().map(|p| &mut p.ty))
+        });
         for ty in signatures
             .map(|f| &mut f.ty)
             .chain(fields.map(|(_, ty)| ty))
             .chain(imp_tys)
+            .chain(iface_tys)
         {
             qualify(ty, &names);
         }
@@ -506,6 +518,7 @@ pub(super) const FN_IMP_PREFIX: &str = "%fimp:";
 pub(super) const FN_IMP_ANA_PREFIX: &str = "%fana:";
 pub(super) const FN_ZERO_PREFIX: &str = "%fzero:";
 pub(super) const CTOR_PREFIX: &str = "%ctor:";
+pub(super) const CTOR_IMP_PREFIX: &str = "%cimp:";
 pub(super) const REC_PREFIX: &str = "%rec:";
 pub(super) const IMPL_PREFIX: &str = "%impl:";
 pub(super) const IMPL_VC_PREFIX: &str = "%ivc:";
@@ -973,13 +986,28 @@ fn enc_iface(i: &IfaceInfo) -> String {
         i.ctor_sym.clone(),
         i.tag.to_string(),
         enc_list(i.determining.iter().map(ToString::to_string)),
+        enc_list(
+            i.method_implicits
+                .iter()
+                .map(|ms| enc_hex(&enc_fn_implicits(ms))),
+        ),
     ]
     .join(&US.to_string())
 }
 
 fn dec_iface(s: &str) -> Option<IfaceInfo> {
     let p: Vec<&str> = s.split(US).collect();
-    let [name, params, supers, methods, ctor_sym, tag, determining] = p.as_slice() else {
+    let [
+        name,
+        params,
+        supers,
+        methods,
+        ctor_sym,
+        tag,
+        determining,
+        method_imps,
+    ] = p.as_slice()
+    else {
         return None;
     };
     let mut ms = Vec::new();
@@ -992,6 +1020,10 @@ fn dec_iface(s: &str) -> Option<IfaceInfo> {
         ms.push(((*n).to_owned(), Ty::decode(t)?));
         ds.push((!d.is_empty()).then(|| (*d).to_owned()));
     }
+    let method_implicits = dec_list(method_imps)
+        .into_iter()
+        .map(|h| dec_hex(h).and_then(|raw| dec_fn_implicits(&raw)))
+        .collect::<Option<Vec<_>>>()?;
     Some(IfaceInfo {
         iface: Interface {
             name: (*name).to_owned(),
@@ -1012,6 +1044,7 @@ fn dec_iface(s: &str) -> Option<IfaceInfo> {
             .into_iter()
             .map(|d| d.parse().ok())
             .collect::<Option<Vec<_>>>()?,
+        method_implicits,
     })
 }
 
@@ -1675,6 +1708,14 @@ impl LowerCtx {
         let analyses = t.fn_implicit_analyses.clone();
         let env_opt = (!self.names.modules.is_empty()).then_some(&*self.names);
         super::implicits::solve_needed_implicits(&mut t, &analyses, env_opt);
+        for (sym, _, arity) in self.known_ctors.values() {
+            if !t.record_ctors.contains_key(sym)
+                && let Some(imps) = t.ctor_implicits.get(sym)
+                && !imps.is_empty()
+            {
+                self.ctors.get_or_register(sym, *arity + imps.len());
+            }
+        }
         self.tables = std::rc::Rc::new(t);
         Ok(())
     }
@@ -1802,6 +1843,14 @@ impl LowerCtx {
                     if let (Some(csym), Some(f)) = (csym, dec_fn_type(sym)) {
                         t.ctor_types.insert(csym, f);
                     }
+                } else if let Some(cname) = n.name.strip_prefix(CTOR_IMP_PREFIX) {
+                    let csym = names
+                        .iter()
+                        .find(|o| o.name == cname && matches!(o.kind, NameKind::Constructor { .. }))
+                        .map(|o| o.symbol.clone());
+                    if let (Some(csym), Some(imps)) = (csym, dec_fn_implicits(sym)) {
+                        t.ctor_implicits.insert(csym, imps);
+                    }
                 } else if n.name.starts_with(REC_PREFIX) {
                     if let Some(r) = dec_record(sym) {
                         for (f, _) in &r.fields {
@@ -1873,6 +1922,20 @@ impl LowerCtx {
                         out.push((
                             ns.clone(),
                             hidden(format!("{CTOR_PREFIX}{cname}"), enc_fn_type(f), pub_ctors),
+                        ));
+                    }
+                    if m == ns
+                        && !t.record_ctors.contains_key(sym)
+                        && let Some(imps) = t.ctor_implicits.get(sym)
+                        && !imps.is_empty()
+                    {
+                        out.push((
+                            ns.clone(),
+                            hidden(
+                                format!("{CTOR_IMP_PREFIX}{cname}"),
+                                enc_fn_implicits(imps),
+                                pub_ctors,
+                            ),
                         ));
                     }
                 }
@@ -2105,10 +2168,13 @@ impl LowerCtx {
             }
             let prev_ctor = self.in_gadt_ctor.replace(qname.clone());
             for cd in gd.find_all("ConDecl") {
-                let mut fty = self.read_fn_type(cd.child_rule("TypeExpr"), t);
+                let ctor_te = cd.child_rule("TypeExpr");
+                let mut fty = self.read_fn_type(ctor_te, t);
                 if !hidden.is_empty() {
                     fty.ty = mark_hidden(&fty.ty);
                 }
+                let kinds = super::implicits::read_implicit_kinds(ctor_te);
+                let ctor_imps = super::implicits::extract_fn_implicits(&fty.ty, &kinds);
                 let (arg_tys, res_ty) = explicit_doms_and_result(&fty.ty);
                 if params.is_empty()
                     && let (_, spine_args) = res_ty.spine()
@@ -2128,6 +2194,9 @@ impl LowerCtx {
                         let sym = sym.clone();
                         let tag = *tag;
                         t.ctor_types.insert(sym.clone(), fty.clone());
+                        if !ctor_imps.is_empty() {
+                            t.ctor_implicits.insert(sym.clone(), ctor_imps.clone());
+                        }
                         ctors.push(DataCtorInfo {
                             name: cname,
                             sym,
@@ -2277,10 +2346,16 @@ impl LowerCtx {
             cur = c.child_rule("Constraints");
         }
         let (claims, defs) = iface_items(id);
-        let methods: Vec<(String, Ty)> = claims
+        let methods_and_imps: Vec<((String, Ty), Vec<super::implicits::ImplicitParam>)> = claims
             .iter()
-            .map(|(n, te)| (n.clone(), self.read_fn_type(Some(te), t).ty))
+            .map(|(n, te)| {
+                let ty = self.read_fn_type(Some(te), t).ty;
+                let kinds = super::implicits::read_implicit_kinds(Some(te));
+                let imps = super::implicits::extract_fn_implicits(&ty, &kinds);
+                ((n.clone(), ty), imps)
+            })
             .collect();
+        let (methods, method_implicits): (Vec<_>, Vec<_>) = methods_and_imps.into_iter().unzip();
         let defaults = methods
             .iter()
             .map(|(m, _)| {
@@ -2313,6 +2388,7 @@ impl LowerCtx {
                 tag,
                 defaults,
                 determining,
+                method_implicits,
             },
         );
     }
@@ -3033,6 +3109,7 @@ impl LowerCtx {
                 m_list.push((mname.to_owned(), mty));
                 d_list.push(def.map(ToOwned::to_owned));
             }
+            let method_implicits = vec![Vec::new(); d_list.len()];
             t.ifaces.insert(
                 name.to_owned(),
                 IfaceInfo {
@@ -3046,6 +3123,7 @@ impl LowerCtx {
                     tag,
                     defaults: d_list,
                     determining: det,
+                    method_implicits,
                 },
             );
         }
@@ -3556,9 +3634,11 @@ impl LowerCtx {
                 let Some(tail) = node.child_rule("OpTail") else {
                     return lhs;
                 };
-                if tail.has_token("=") {
-                    // Nothing compares the sides.
-                    return Ty::apps(Ty::con("Equal"), vec![Ty::Undetermined; 2]);
+                if tail.has_token("=")
+                    && let Some(rhs_node) = tail.child_rule("OpExprBase")
+                {
+                    let rhs = self.read_node_bound(rhs_node, t, depth, bound);
+                    return Ty::apps(Ty::con("Equal"), vec![lhs, rhs]);
                 }
                 if tail.has_token("$")
                     && let Some(te) = tail.child_rule("TypeExpr")

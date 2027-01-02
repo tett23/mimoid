@@ -205,11 +205,6 @@ fn adr0307_i1_a_name_without_a_value_is_an_error() {
             "7:15: cannot determine the value of `n`",
         ),
         (
-            &format!("{vect}\nf : V k -> Nat\nf N = 0\nf (C {{n}} _ _) = n\n"),
-            "printLn (f (C 1 N))",
-            "9:17: cannot determine the value of `n`",
-        ),
-        (
             &format!("{vect}\nf : V k -> Nat\nf _ = k\n"),
             "printLn (f N)",
             "8:7: cannot determine the value of `k`",
@@ -218,11 +213,6 @@ fn adr0307_i1_a_name_without_a_value_is_an_error() {
             "size : Nat\nsize = 9\n\nf : List size -> Nat\nf _ = size\n",
             "printLn (f [])",
             "7:7: cannot determine the value of `size`",
-        ),
-        (
-            "interface I (f : Nat -> Type) where\n  sz : {n : Nat} -> f n -> Nat\n\ndata P : Nat -> Type where\n  MkP : P n\n\nI P where\n  sz {n} _ = n\n",
-            "printLn (sz {n = 3} MkP)",
-            "10:14: cannot determine the value of `n`",
         ),
         (
             "record R where\n  constructor MkR\n  {auto k : Integer}\n  x : Integer\n\nf : (k : Integer) -> R\nf k = MkR 5\n",

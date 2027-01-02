@@ -324,36 +324,6 @@ impl LowerCtx {
     /// The names that the implicit argument `ba` of a pattern binds, and its first pattern that
     /// only some values match. `outer` gives what the implicit arguments of the function or the
     /// constructor are.
-    pub(super) fn implicit_names(
-        ba: &CstNode,
-        outer: &BTreeMap<String, Binding>,
-    ) -> (Vec<(String, Erased)>, Option<Tested>) {
-        let mut out = Vec::new();
-        let mut tested = None;
-        let args = ba.child_rules("NamedArg");
-        for arg in &args {
-            let Some(name) = arg.child_rule("SimpleNamedArg") else {
-                continue;
-            };
-            let name = name.collect_text().trim().to_owned();
-            let of = match outer.get(&name) {
-                Some(Binding::Erased(e)) => *e,
-                _ => Erased::VALUE,
-            };
-            match arg.child_rule("TypeExpr") {
-                Some(p) => Self::implicit_pattern(p, &name, of, &mut out, &mut tested),
-                None => out.push((name, of)),
-            }
-        }
-        if args.is_empty()
-            && let Some(p) = ba.child_rule("TypeExpr")
-        {
-            let name = p.collect_text().trim().to_owned();
-            Self::implicit_pattern(p, &name, Erased::VALUE, &mut out, &mut tested);
-        }
-        (out, tested)
-    }
-
     fn implicit_pattern(
         p: &CstNode,
         name: &str,
@@ -414,14 +384,6 @@ impl LowerCtx {
 
     /// `outer` with the names that the implicit arguments of the left side `lhs` bind, and the
     /// first pattern of an implicit argument that only some values match.
-    pub(super) fn with_implicit_names(
-        &self,
-        lhs: &CstNode,
-        outer: &BTreeMap<String, Binding>,
-    ) -> (BTreeMap<String, Binding>, Option<Tested>) {
-        self.with_implicit_names_excluding(lhs, outer, &[])
-    }
-
     pub(super) fn with_implicit_names_excluding(
         &self,
         lhs: &CstNode,

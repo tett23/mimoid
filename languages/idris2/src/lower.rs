@@ -3115,6 +3115,7 @@ impl LowerCtx {
                 } else {
                     Vec::new()
                 };
+            let mut brace_nodes = Vec::new();
             let mut args = Vec::new();
             for an in &arg_nodes {
                 if let Some(ase) = an.child_rule("SimpleExpr") {
@@ -3123,10 +3124,14 @@ impl LowerCtx {
                     } else {
                         args.push(self.lower_simple_expr(ase, env, scope)?);
                     }
+                } else if an.child_rule("BraceArgs").is_some() {
+                    brace_nodes.push(*an);
                 }
             }
             args.extend(extra.iter().cloned());
-            if let Some(r) = self.lower_decided_name(nm, args, mode) {
+            if let Some(r) =
+                self.lower_decided_name_with_braces(nm, args, &brace_nodes, env, scope, mode)
+            {
                 return r;
             }
         }
@@ -4189,11 +4194,45 @@ impl LowerCtx {
                 Ok(TypedExpr::scalar(successor(n.expr)))
             }
             Resolved::Ctor { sym, tag, arity } => {
+                let ctor_imps = if self.tables.record_ctors.contains_key(&sym) {
+                    Vec::new()
+                } else {
+                    self.tables
+                        .ctor_implicits
+                        .get(&sym)
+                        .cloned()
+                        .unwrap_or_default()
+                };
+                let passed_imps: Vec<(usize, implicits::ImplicitParam)> =
+                    ctor_imps.iter().cloned().enumerate().collect();
+                let ctor_ty = self.tables.ctor_types.get(&sym).map(|f| f.ty.clone());
+                let (imp_exprs, lets) = self.lower_passed_implicits(
+                    nm,
+                    &passed_imps,
+                    &ctor_imps,
+                    ctor_ty.as_ref(),
+                    braces,
+                    &mut args,
+                    env,
+                    scope,
+                )?;
+                let nimps = imp_exprs.len();
+                if nimps > 0 {
+                    self.ctors.get_or_register(&sym, nimps + arity);
+                }
                 let a_exprs: Vec<FrontendExpr> = args.into_iter().map(|a| a.expr).collect();
+                let wrap = |e: FrontendExpr| {
+                    lets.into_iter()
+                        .rev()
+                        .fold(e, |acc, (name, val)| let_in(name, val, acc))
+                };
                 if a_exprs.len() < arity {
-                    let given: Vec<String> =
-                        (0..a_exprs.len()).map(|_| self.fresh.fresh("_g")).collect();
-                    let rem = arity - a_exprs.len();
+                    let mut all_given = imp_exprs;
+                    all_given.extend(a_exprs);
+                    let given: Vec<String> = (0..all_given.len())
+                        .map(|_| self.fresh.fresh("_g"))
+                        .collect();
+                    let rem = arity - (all_given.len() - nimps);
                     let ps: Vec<String> = (0..rem)
                         .map(|i| self.fresh.fresh(&format!("_ca{i}")))
                         .collect();
@@ -4201,15 +4240,17 @@ impl LowerCtx {
                     fields.extend(ps.iter().map(var));
                     let body = make_con(tag, sym, fields);
                     let f = self.lift_closure(ps, body, &given.iter().cloned().collect());
-                    return Ok(TypedExpr::scalar(
+                    return Ok(TypedExpr::scalar(wrap(
                         given
                             .into_iter()
-                            .zip(a_exprs)
+                            .zip(all_given)
                             .rev()
                             .fold(f, |f, (g, a)| let_in(g, a, f)),
-                    ));
+                    )));
                 }
-                Ok(TypedExpr::scalar(make_con(tag, sym, a_exprs)))
+                let mut fields = imp_exprs;
+                fields.extend(a_exprs);
+                Ok(TypedExpr::scalar(wrap(make_con(tag, sym, fields))))
             }
             Resolved::Fn {
                 sym,
@@ -5186,7 +5227,9 @@ impl LowerCtx {
                 return self.lower_constant(c, false);
             }
             if let Some(nm) = a.child_rule("Name") {
-                if let Some(r) = self.lower_decided_name(nm, Vec::new(), mode) {
+                if let Some(r) =
+                    self.lower_decided_name_with_braces(nm, Vec::new(), &[], env, scope, mode)
+                {
                     return r;
                 }
                 let raw = clean_idr_name(nm);
@@ -5215,19 +5258,62 @@ impl LowerCtx {
                             &BTreeSet::new(),
                         )));
                     }
+                    let ctor_imps = if self.tables.record_ctors.contains_key(&cname) {
+                        Vec::new()
+                    } else {
+                        self.tables
+                            .ctor_implicits
+                            .get(&cname)
+                            .cloned()
+                            .unwrap_or_default()
+                    };
+                    let passed_imps: Vec<(usize, implicits::ImplicitParam)> =
+                        ctor_imps.iter().cloned().enumerate().collect();
+                    let ctor_ty = self.tables.ctor_types.get(&cname).map(|f| f.ty.clone());
+                    let (imp_exprs, lets) = self.lower_passed_implicits(
+                        nm,
+                        &passed_imps,
+                        &ctor_imps,
+                        ctor_ty.as_ref(),
+                        &[],
+                        &mut [],
+                        env,
+                        scope,
+                    )?;
+                    let nimps = imp_exprs.len();
+                    if nimps > 0 {
+                        self.ctors.get_or_register(&cname, nimps + arity);
+                    }
+                    let wrap = |e: FrontendExpr| {
+                        lets.into_iter()
+                            .rev()
+                            .fold(e, |acc, (name, val)| let_in(name, val, acc))
+                    };
                     if arity == 0 {
-                        return Ok(TypedExpr::scalar(make_con(tag, cname, Vec::new())));
+                        return Ok(TypedExpr::scalar(wrap(make_con(tag, cname, imp_exprs))));
+                    }
+                    let mut imp_vars = Vec::with_capacity(nimps);
+                    let mut imp_binds = Vec::with_capacity(nimps);
+                    let mut cscope = BTreeSet::new();
+                    for ie in imp_exprs {
+                        let iv = self.fresh.fresh("_ci");
+                        cscope.insert(iv.clone());
+                        imp_vars.push(var(&iv));
+                        imp_binds.push((iv, ie));
                     }
                     let ps: Vec<String> = (0..arity)
                         .map(|i| self.fresh.fresh(&format!("_ca{i}")))
                         .collect();
-                    let body = make_con(tag, cname.clone(), ps.iter().map(var).collect());
+                    let mut fields = imp_vars;
+                    fields.extend(ps.iter().map(var));
+                    let body = make_con(tag, cname.clone(), fields);
                     let ps = self.with_erased_params(&cname, ps);
-                    return Ok(TypedExpr::scalar(self.lift_closure(
-                        ps,
-                        body,
-                        &BTreeSet::new(),
-                    )));
+                    let lam = self.lift_closure(ps, body, &cscope);
+                    let bound = imp_binds
+                        .into_iter()
+                        .rev()
+                        .fold(lam, |acc, (iv, ie)| let_in(iv, ie, acc));
+                    return Ok(TypedExpr::scalar(wrap(bound)));
                 }
                 if let Resolved::Fn { sym, .. } = &resolved {
                     let sym = sym.clone();
@@ -5629,11 +5715,17 @@ impl LowerCtx {
         if let Some((ctor, tag)) = self.resolve_pat_ctor(op_node, op)? {
             let ty = self.tables.ctor_types.get(&ctor);
             let kinds = ty.map(|f| erased::explicit(&f.ty)).unwrap_or_default();
-            let mut args = vec![lpat, rpat];
-            for (p, kind) in args.iter_mut().zip(kinds) {
+            let nimps = self.tables.ctor_implicits.get(&ctor).map_or(0, Vec::len);
+            let mut explicit = vec![lpat, rpat];
+            for (p, kind) in explicit.iter_mut().zip(kinds) {
                 if let Some(kind) = kind {
                     *p = erased::without_value(p, kind);
                 }
+            }
+            let mut args = vec![Pat::Wild; nimps];
+            args.extend(explicit);
+            if nimps > 0 {
+                self.ctors.get_or_register(&ctor, args.len());
             }
             return Ok(Pat::Con { ctor, tag, args });
         }
@@ -5762,7 +5854,27 @@ impl LowerCtx {
         let ty = self.tables.ctor_types.get(&ctor).map(|f| f.ty.clone());
         let kinds = ty.as_ref().map(erased::explicit).unwrap_or_default();
         let implicits = erased_implicit_env_opt(ty.as_ref());
+        let ctor_imps = self
+            .tables
+            .ctor_implicits
+            .get(&ctor)
+            .cloned()
+            .unwrap_or_default();
+        let brace_arg_nodes: Vec<&CstNode> = arg_nodes
+            .iter()
+            .copied()
+            .filter(|an| an.child_rule("BraceArgs").is_some())
+            .collect();
+        let (named_braces, _) = implicits::extract_brace_args(&brace_arg_nodes);
         let mut names = Vec::new();
+        let mut imp_pats = Vec::with_capacity(ctor_imps.len());
+        for imp in &ctor_imps {
+            match named_braces.iter().find(|(n, _)| n == &imp.name) {
+                Some((_, Some(pat_te))) => imp_pats.push(self.lower_pat(pat_te)?),
+                Some((_, None)) => imp_pats.push(Pat::Var(imp.name.clone())),
+                None => imp_pats.push(Pat::Wild), // ADR 0307: omitted implicit pattern field binds nothing
+            }
+        }
         let mut args = Vec::with_capacity(arg_nodes.len());
         for an in arg_nodes {
             if let Some(ase) = an.child_rule("SimpleExpr") {
@@ -5772,7 +5884,7 @@ impl LowerCtx {
                     None => p,
                 });
             } else if let Some(ba) = an.child_rule("BraceArgs") {
-                let (bound, tested) = Self::implicit_names(ba, &implicits);
+                let (bound, tested) = Self::implicit_names_excluding(ba, &implicits, &ctor_imps);
                 names.extend(bound);
                 if let Some((at, name)) = tested {
                     self.no_value(&at, &name)?;
@@ -5785,7 +5897,19 @@ impl LowerCtx {
             };
             return Ok(Pat::Succ(Box::new(inner)));
         }
-        Ok(erased::with_names(names, Pat::Con { ctor, tag, args }))
+        let mut all_args = imp_pats;
+        all_args.extend(args);
+        if !ctor_imps.is_empty() {
+            self.ctors.get_or_register(&ctor, all_args.len());
+        }
+        Ok(erased::with_names(
+            names,
+            Pat::Con {
+                ctor,
+                tag,
+                args: all_args,
+            },
+        ))
     }
 
     /// Whether `sym` is `Z` or `S` of the `Nat` of the prelude, whose values are integers
@@ -5925,10 +6049,14 @@ impl LowerCtx {
                                 words: vec![0],
                             });
                         }
+                        let nimps = self.tables.ctor_implicits.get(&ctor).map_or(0, Vec::len);
+                        if nimps > 0 {
+                            self.ctors.get_or_register(&ctor, nimps);
+                        }
                         Pat::Con {
                             ctor,
                             tag,
-                            args: Vec::new(),
+                            args: vec![Pat::Wild; nimps],
                         }
                     }
                     None if is_stdlib_module(&self.module_path)

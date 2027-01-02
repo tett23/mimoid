@@ -7,7 +7,10 @@ use super::tables::{
     DataCtorInfo, DataInfo, IfaceInfo, Tables, has_record_body, iface_items, impl_defs,
     impl_header, impl_symbol, record_ctor_name, record_fields,
 };
-use super::{Binding, IoMode, LowerCtx, TAG_TUPLE2, TypedExpr, clean_idr_name, extract_clause_lhs};
+use super::{
+    Binding, IoMode, LowerCtx, TAG_TUPLE2, TypedExpr, clean_idr_name, extract_clause_lhs,
+    extract_clause_lhs_from_ca,
+};
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, PrimOp};
 use mimoid_lang_common::ast_kit::Pat;
 use mimoid_lang_common::ir::{
@@ -963,6 +966,18 @@ impl LowerCtx {
         args: Vec<TypedExpr>,
         mode: IoMode,
     ) -> Option<Result<TypedExpr, String>> {
+        self.lower_decided_name_with_braces(nm, args, &[], &BTreeMap::new(), &BTreeSet::new(), mode)
+    }
+
+    pub(super) fn lower_decided_name_with_braces(
+        &mut self,
+        nm: &CstNode,
+        mut args: Vec<TypedExpr>,
+        braces: &[&CstNode],
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+        mode: IoMode,
+    ) -> Option<Result<TypedExpr, String>> {
         match self.decision(nm)? {
             Decision::Field { record } => Some(self.lower_projection(nm, &record, args, mode)),
             Decision::PostfixFn { sym, dicts } => {
@@ -970,6 +985,33 @@ impl LowerCtx {
             }
             Decision::Method { iface, index, dict } => {
                 let (v, mty) = self.method_value(&iface, index, &dict)?;
+                let m_imps = self
+                    .tables
+                    .ifaces
+                    .get(&iface)
+                    .and_then(|i| i.method_implicits.get(index))
+                    .cloned()
+                    .unwrap_or_default();
+                let passed_imps: Vec<(usize, super::implicits::ImplicitParam)> =
+                    m_imps.iter().cloned().enumerate().collect();
+                let (imp_exprs, lets) = match self.lower_passed_implicits(
+                    nm,
+                    &passed_imps,
+                    &m_imps,
+                    Some(&mty),
+                    braces,
+                    &mut args,
+                    env,
+                    scope,
+                ) {
+                    Ok(pair) => pair,
+                    Err(e) => return Some(Err(e)),
+                };
+                let wrap = |e: FrontendExpr| {
+                    lets.into_iter()
+                        .rev()
+                        .fold(e, |acc, (name, val)| let_in(name, val, acc))
+                };
                 let raw = clean_idr_name(nm);
                 if iface.rsplit('.').next() == Some("Functor")
                     && matches!(raw.as_str(), "$>" | "<$")
@@ -1041,21 +1083,48 @@ impl LowerCtx {
                     return Some(Ok(TypedExpr::scalar(e)));
                 }
                 let res = result_ty(&mty).clone();
-                if args.is_empty() {
-                    let expr = if mode == IoMode::Run && explicit_arity(&mty) == 0 {
+                let exp_arity = explicit_arity(&mty);
+                if args.is_empty() && imp_exprs.is_empty() {
+                    let expr = if mode == IoMode::Run && exp_arity == 0 {
                         self.run_action(v)
                     } else {
                         v
                     };
                     Some(Ok(typed(expr, &mty)))
+                } else if args.is_empty() && exp_arity > 0 {
+                    let mut all_bind: Vec<(String, FrontendExpr)> =
+                        Vec::with_capacity(imp_exprs.len());
+                    let mut imp_vars = Vec::with_capacity(imp_exprs.len());
+                    let mut cscope = BTreeSet::new();
+                    for ie in imp_exprs {
+                        let tmp = self.fresh.fresh("_mi");
+                        cscope.insert(tmp.clone());
+                        imp_vars.push(var(&tmp));
+                        all_bind.push((tmp, ie));
+                    }
+                    let fv = self.fresh.fresh("_mv");
+                    cscope.insert(fv.clone());
+                    let ps: Vec<String> = (0..exp_arity)
+                        .map(|i| self.fresh.fresh(&format!("_mp{i}")))
+                        .collect();
+                    imp_vars.extend(ps.iter().map(var));
+                    let body = call_closure(var(&fv), imp_vars);
+                    let lam = self.lift_closure(ps, body, &cscope);
+                    let mut wrapped = let_in(fv, v, lam);
+                    for (name, val) in all_bind.into_iter().rev() {
+                        wrapped = let_in(name, val, wrapped);
+                    }
+                    Some(Ok(typed(wrap(wrapped), &mty)))
                 } else {
-                    let call = call_closure(v, args.into_iter().map(|a| a.expr).collect());
+                    let mut call_args = imp_exprs;
+                    call_args.extend(args.into_iter().map(|a| a.expr));
+                    let call = call_closure(v, call_args);
                     let expr = if mode == IoMode::Run {
                         self.run_action(call)
                     } else {
                         call
                     };
-                    Some(Ok(typed(expr, &res)))
+                    Some(Ok(typed(wrap(expr), &res)))
                 }
             }
             _ => None,
@@ -1327,6 +1396,11 @@ impl LowerCtx {
             };
             let k = explicit_arity(&info.iface.methods[i].1);
             let mty = info.iface.methods[i].1.clone();
+            let mimps = info
+                .method_implicits
+                .get(i)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
             self.lower_method_fn(
                 &sym,
                 &clauses,
@@ -1335,6 +1409,7 @@ impl LowerCtx {
                 &[],
                 &BTreeMap::new(),
                 &mty,
+                mimps,
             )?;
         }
         Ok(())
@@ -1352,29 +1427,53 @@ impl LowerCtx {
         vc_params: &[String],
         vc_env: &BTreeMap<String, Binding>,
         mty: &Ty,
+        imps: &[super::implicits::ImplicitParam],
     ) -> Result<(), String> {
         let mut method_env = super::erased_implicit_env(mty);
         method_env.extend(vc_env.clone());
+        let passed_imps: Vec<(usize, super::implicits::ImplicitParam)> =
+            imps.iter().cloned().enumerate().collect();
+        let mut imp_vars = Vec::with_capacity(passed_imps.len());
+        let mut scope: BTreeSet<String> = dicts.iter().cloned().collect();
+        scope.extend(vc_params.iter().cloned());
+        for (i, imp) in &passed_imps {
+            let iv = self.fresh.fresh(&format!("_{}_imp{i}", clean_sym(sym)));
+            method_env.insert(
+                imp.name.clone(),
+                Binding::Val {
+                    var: iv.clone(),
+                    is_float: matches!(imp.ty, Ty::Con(ref c) if c == "Double"),
+                },
+            );
+            scope.insert(iv.clone());
+            imp_vars.push(iv);
+        }
         let n = clauses
             .first()
             .and_then(|c| extract_clause_lhs(c, &self.fixities))
             .map_or(0, |l| l.explicit_arity());
         let prev = std::mem::replace(&mut self.dict_params, dicts.clone());
-        let mut scope: BTreeSet<String> = dicts.iter().cloned().collect();
-        scope.extend(vc_params.iter().cloned());
         let pvars: Vec<String> = (0..n)
             .map(|i| self.fresh.fresh(&format!("_{}_m{i}", clean_sym(sym))))
             .collect();
         scope.extend(pvars.iter().cloned());
         self.erase_params(&pvars, mty);
+        let imp_is_float: Vec<bool> = passed_imps
+            .iter()
+            .map(|(_, imp)| matches!(imp.ty, Ty::Con(ref c) if c == "Double"))
+            .collect();
+        let imps_only: Vec<super::implicits::ImplicitParam> =
+            passed_imps.iter().map(|(_, imp)| imp.clone()).collect();
         let (params, body) = if n < k && clauses.len() == 1 {
             let extra: Vec<String> = (n..k)
                 .map(|i| self.fresh.fresh(&format!("_me{i}")))
                 .collect();
             scope.extend(extra.iter().cloned());
-            let body = self.lower_clause_applied(
+            let body = self.lower_clause_applied_with_implicits(
                 clauses[0],
                 &pvars,
+                &imp_vars,
+                &passed_imps,
                 &extra,
                 &method_env,
                 &scope,
@@ -1384,13 +1483,23 @@ impl LowerCtx {
             ps.extend(extra);
             (ps, body)
         } else {
-            let body =
-                self.lower_clause_list_in(clauses, &pvars, &[], &method_env, &scope, IoMode::Make)?;
+            let body = self.lower_clause_list_with_implicits(
+                clauses,
+                &imps_only,
+                &imp_vars,
+                &imp_is_float,
+                &pvars,
+                &[],
+                &method_env,
+                &scope,
+                IoMode::Make,
+            )?;
             (pvars, body)
         };
         self.dict_params = prev;
         let mut full = dicts;
         full.extend(vc_params.iter().cloned());
+        full.extend(imp_vars);
         full.extend(params);
         self.funcs.push(simple_fn(sym.to_owned(), true, full, body));
         Ok(())
@@ -1407,12 +1516,60 @@ impl LowerCtx {
         scope: &BTreeSet<String>,
         mode: IoMode,
     ) -> Result<FrontendExpr, String> {
+        self.lower_clause_applied_with_implicits(
+            clause,
+            pvars,
+            &[],
+            &[],
+            extra,
+            outer_env,
+            scope,
+            mode,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lower_clause_applied_with_implicits(
+        &mut self,
+        clause: &CstNode,
+        pvars: &[String],
+        imp_vars: &[String],
+        passed_imps: &[(usize, super::implicits::ImplicitParam)],
+        extra: &[String],
+        outer_env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+        mode: IoMode,
+    ) -> Result<FrontendExpr, String> {
         let ca = clause.child_rule("ClauseAt").ok_or("clause")?;
         let rhs = ca.child_rule("ParseRHS").ok_or("clause")?;
         let mut pats = self.extract_clause_arg_pats(ca)?;
         self.drop_erased(&mut pats, pvars);
-        if !pats.iter().all(|p| matches!(p, Pat::Var(_) | Pat::Wild)) {
-            let f = self.lower_clause_list(&[clause], pvars, &[], outer_env, scope)?;
+        let has_imp_pat = !passed_imps.is_empty()
+            && extract_clause_lhs_from_ca(ca.child_rule("Clause").unwrap_or(ca), &self.fixities)
+                .is_some_and(|lhs| {
+                    let bmap = super::implicits::lhs_brace_map(&lhs);
+                    passed_imps
+                        .iter()
+                        .any(|(_, imp)| matches!(bmap.get(&imp.name), Some(Some(_))))
+                });
+        let imps_only: Vec<super::implicits::ImplicitParam> =
+            passed_imps.iter().map(|(_, imp)| imp.clone()).collect();
+        let imp_is_float: Vec<bool> = imps_only
+            .iter()
+            .map(|imp| matches!(imp.ty, Ty::Con(ref c) if c == "Double"))
+            .collect();
+        if !pats.iter().all(|p| matches!(p, Pat::Var(_) | Pat::Wild)) || has_imp_pat {
+            let f = self.lower_clause_list_with_implicits(
+                &[clause],
+                &imps_only,
+                imp_vars,
+                &imp_is_float,
+                pvars,
+                &[],
+                outer_env,
+                scope,
+                IoMode::Make,
+            )?;
             let call = call_closure(f, extra.iter().map(var).collect());
             return Ok(if mode == IoMode::Run {
                 self.run_action(call)
@@ -1420,8 +1577,25 @@ impl LowerCtx {
                 call
             });
         }
-        let (mut env, tested) = self.with_implicit_names(ca, outer_env);
+        let (mut env, tested) = self.with_implicit_names_excluding(ca, outer_env, &imps_only);
         self.check_tested(&[(tested, &pats)])?;
+        if let Some(lhs) =
+            extract_clause_lhs_from_ca(ca.child_rule("Clause").unwrap_or(ca), &self.fixities)
+        {
+            let bmap = super::implicits::lhs_brace_map(&lhs);
+            for (iv, (_, imp)) in imp_vars.iter().zip(passed_imps) {
+                if let Some(Some(_)) = bmap.get(&imp.name) {
+                    continue;
+                }
+                env.insert(
+                    imp.name.clone(),
+                    Binding::Val {
+                        var: iv.clone(),
+                        is_float: matches!(imp.ty, Ty::Con(ref c) if c == "Double"),
+                    },
+                );
+            }
+        }
         for (p, v) in pats.iter().zip(pvars) {
             if let Pat::Var(raw) = p {
                 super::erased::bind(&mut env, raw, v, false);
@@ -1532,11 +1706,16 @@ impl LowerCtx {
         for (i, (m, mty)) in info.iface.methods.iter().enumerate() {
             let k = explicit_arity(mty);
             let msym = format!("{sym}__{}", symbol_part(m));
+            let mimps = info
+                .method_implicits
+                .get(i)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
             match defs.iter().find(|(n, _)| n == m) {
                 Some((_, clauses)) => {
                     let n = extract_clause_lhs(clauses[0], &self.fixities)
                         .map_or(0, |l| l.explicit_arity());
-                    if n == 0 && (k == 0 || clauses.len() > 1) {
+                    if mimps.is_empty() && n == 0 && (k == 0 || clauses.len() > 1) {
                         let scope: BTreeSet<String> = full_params.iter().cloned().collect();
                         let mut method_env = super::erased_implicit_env(mty);
                         method_env.extend(vc_env.clone());
@@ -1551,20 +1730,26 @@ impl LowerCtx {
                             &vc_params,
                             &vc_env,
                             mty,
+                            mimps,
                         )?;
                         self.dict_params = dicts.clone();
                         fields.push(closure(msym, full_params.iter().map(var).collect()));
                     }
                 }
                 None => match info.defaults.get(i).cloned().flatten() {
-                    Some(dsym) if k > 0 => {
+                    Some(dsym) if k > 0 || !mimps.is_empty() => {
                         self.ensure_builtin_default(&dsym);
+                        let imp_args: Vec<String> = (0..mimps.len())
+                            .map(|j| self.fresh.fresh(&format!("_di{j}")))
+                            .collect();
                         let args: Vec<String> = (0..k)
                             .map(|j| self.fresh.fresh(&format!("_da{j}")))
                             .collect();
                         let mut call = vec![self_dict.clone()];
+                        call.extend(imp_args.iter().map(var));
                         call.extend(args.iter().map(var));
                         let mut params = full_params.clone();
+                        params.extend(imp_args);
                         params.extend(args);
                         self.funcs
                             .push(simple_fn(msym.clone(), true, params, app(dsym, call)));

@@ -1,6 +1,5 @@
 base/Control/App.idr
 base/Control/Monad/Partial.idr
-base/Control/Relation.idr
 base/Data/Bits.idr
 base/Data/Fin.idr
 base/Data/Fin/Arith.idr
