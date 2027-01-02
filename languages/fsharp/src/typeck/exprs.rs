@@ -5,18 +5,22 @@ use super::syntax::{
     constant, conversions, core_of, is_lambda, is_plain, is_value, string_literal, wrapped, yields,
 };
 use super::{
-    ARRAY, BIGINT, BOOL, CHAR, CULTURE_INFO, EXN, Expected, FLOAT, FLOAT32, HASH_SET, INT, Infer,
-    Kind, LAZY, LIST, NUMBER_STYLES, OBJ, OPTION, REF, REF_TYPE, REGEX, REGEX_MATCH, SEQ, STRING,
-    STRING_BUILDER, STRING_COMPARISON, Scheme, UNIT, VALUE_OPTION, argument_of,
-    changes_to_sequence, char_change_case, char_predicate, double_predicate, is_hash_set,
-    is_integer, is_invariant_culture, is_lazy_create, is_object_reference_equals,
-    is_string_builder, is_string_concat, is_string_equals, is_string_format, is_string_join,
-    is_system_string_ctor, is_unchecked_defaultof, numeric_bound_value, of, try_parse_target,
-    tuple, tuple_items,
+    ARRAY, BIGINT, BOOL, CHAR, CULTURE_INFO, DICTIONARY, ENUMERATOR, EXN, Expected, FLOAT, FLOAT32,
+    HASH_SET, INT, Infer, Kind, LAZY, LIST, NUMBER_STYLES, OBJ, OPTION, ParamSpec, REF, REF_TYPE,
+    REGEX, REGEX_MATCH, REGEX_OPTIONS, RESIZE_ARRAY, SEQ, STRING, STRING_BUILDER,
+    STRING_COMPARISON, STRING_SPLIT_OPTIONS, Scheme, TEXT_READER, UNICODE_CATEGORY, UNIT,
+    VALUE_OPTION, argument_of, changes_to_sequence, char_change_case, char_predicate,
+    double_predicate, is_char_get_unicode_category, is_dictionary, is_hash_set, is_integer,
+    is_invariant_culture, is_lazy_create, is_object_reference_equals, is_resize_array,
+    is_string_builder, is_string_concat, is_string_equals, is_string_format,
+    is_string_is_null_or_empty, is_string_join, is_string_reader, is_system_string_ctor,
+    is_unchecked_defaultof, numeric_bound_value, of, try_parse_target, tuple, tuple_items,
+    two_arguments_of,
 };
 use crate::lower::{
     atomic_base_ident, atomic_simple_path, class_path, dot_target_name, exception_type,
-    has_only_elements, is_array_form, is_fn_binding, is_list_form, is_unit_form, prefix_name,
+    has_only_elements, is_array_form, is_fn_binding, is_list_form, is_rec_lambda_binding,
+    is_unit_form, paren_arg_nodes, parse_named_arg, prefix_name,
 };
 use mimoid_lang_common::infer::{Change, place_of};
 use mimoid_lang_common::names::{ModulePath, qualified_symbol};
@@ -901,7 +905,7 @@ impl Infer<'_> {
     /// The type of the items of a collection.
     fn item_of(&mut self, node: &CstNode, ty: &Ty) -> Ty {
         let t = self.s.shallow(ty);
-        for con in [LIST, ARRAY, SEQ, "Set"] {
+        for con in [LIST, ARRAY, SEQ, "Set", RESIZE_ARRAY] {
             if let Some(item) = argument_of(&t, con) {
                 return item.clone();
             }
@@ -919,15 +923,24 @@ impl Infer<'_> {
         let bindings = la.child_rules("Binding");
         let recursive = la.has_token("rec") || bindings.len() > 1;
         let mark = self.locals.len();
+        let is_fn = |b: &CstNode| is_fn_binding(b) || (recursive && is_rec_lambda_binding(b));
         let functions: Vec<(&CstNode, String, Ty)> = bindings
             .iter()
-            .filter(|b| is_fn_binding(b))
+            .filter(|b| is_fn(b))
             .map(|&b| {
-                (
-                    b,
-                    Self::function_name(b).unwrap_or_default(),
-                    self.s.fresh(),
-                )
+                let name = Self::function_name(b).unwrap_or_default();
+                let ty = if let Some((_, partial)) = crate::lower::binding_active_pattern(b)
+                    && partial
+                {
+                    let arity = crate::lower::parse_binding_head(b)
+                        .map_or(1, |(_, p, ..)| p.len())
+                        .max(1);
+                    let params = (0..arity).map(|_| self.s.fresh()).collect();
+                    Ty::arrows(params, of(OPTION, self.s.fresh()))
+                } else {
+                    self.s.fresh()
+                };
+                (b, name, ty)
             })
             .collect();
         if recursive {
@@ -945,7 +958,7 @@ impl Infer<'_> {
             .map(|(b, name, t)| (name, self.generalize(&t, b.has_token("inline"))))
             .collect();
         self.locals.extend(schemes);
-        for b in bindings.into_iter().filter(|b| !is_fn_binding(b)) {
+        for b in bindings.into_iter().filter(|b| !is_fn(b)) {
             let bound = self.value_binding(b);
             self.locals.extend(bound);
         }
@@ -1146,8 +1159,208 @@ impl Infer<'_> {
                 .record(place_of(head), Ty::arrow(arg_ty, ret.clone()));
             return ret;
         }
+        if let Some(path) = head.child_rule("Atomic").and_then(atomic_simple_path)
+            && self.local(&path[0]).is_none()
+            && let Some(r) = self.names.resolve_name(&path)
+            && let Some(specs) = self.param_specs(r.symbol()).map(<[ParamSpec]>::to_vec)
+            && (specs.iter().any(|s| s.optional) || args_have_named_arg(&args, &specs))
+        {
+            let f = self.expr(head, Expected::Nothing);
+            return self.apply_with_specs(n, &f, &specs, &args, expected);
+        }
         let f = self.expr(head, Expected::Nothing);
+        if self.s.shallow(&f) == Ty::Undetermined
+            && args.len() == 1
+            && let Some(at) = head.child_rule("Atomic")
+            && let Some(core) = at.child_rule("AtomCore")
+            && let pfs = at.child_rules("PostFix")
+            && let Some((last_pf, before_pfs)) = pfs.split_last()
+            && let Some(dt) = last_pf.child_rule("DotTarget")
+        {
+            let recv_place = match before_pfs.last() {
+                Some(prev) => (place_of(at).0, place_of(prev).1),
+                None => place_of(core),
+            };
+            if let Some(recv_ty) = self.table.get(recv_place).cloned()
+                && let Some(cands) = self.member_overloads(&recv_ty, &dot_target_name(dt))
+            {
+                let arg_ty = self.expr(args[0], Expected::Nothing);
+                let (chosen_fn, ret) = self.choose_overload(n, &cands, &arg_ty);
+                self.table.record(place_of(head), chosen_fn);
+                return ret;
+            }
+        }
         self.apply(n, &f, &args, expected)
+    }
+
+    fn member_overloads(&mut self, receiver: &Ty, name: &str) -> Option<Vec<Ty>> {
+        let t = self.s.shallow(receiver);
+        let mut visited = BTreeSet::new();
+        let mut cur = t;
+        loop {
+            let (head, args) = cur.spine();
+            let Ty::Con(con) = head else {
+                return None;
+            };
+            if !visited.insert(con.clone()) {
+                return None;
+            }
+            let def = self.type_def(con)?;
+            let params: BTreeMap<String, Ty> = def
+                .params
+                .iter()
+                .cloned()
+                .zip(args.into_iter().cloned())
+                .collect();
+            if let Some(schemes) = def.overloads.get(name).cloned() {
+                let writtens = def.overload_written.get(name).cloned().unwrap_or_default();
+                let tys = schemes
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, s)| {
+                        let w = writtens.get(i).cloned().unwrap_or_default();
+                        let s = Scheme {
+                            vars: s
+                                .vars
+                                .into_iter()
+                                .filter(|v| !params.contains_key(v))
+                                .collect(),
+                            ty: s.ty.subst_vars(&params),
+                        };
+                        let w: Vec<Ty> = w.iter().map(|t| t.subst_vars(&params)).collect();
+                        self.instantiate(name, &s, &w, None)
+                    })
+                    .collect();
+                return Some(tys);
+            }
+            let base = def.bases.first()?.subst_vars(&params);
+            cur = base;
+        }
+    }
+
+    fn choose_overload(&mut self, node: &CstNode, cands: &[Ty], arg_ty: &Ty) -> (Ty, Ty) {
+        let arg_ty = self.s.shallow(arg_ty);
+        if arg_ty == Ty::Undetermined {
+            return (Ty::Undetermined, Ty::Undetermined);
+        }
+        let mut matching = Vec::new();
+        for cand in cands {
+            if let Ty::Pi { dom, cod, .. } = self.s.shallow(cand) {
+                let mut trial = self.s.clone();
+                if unify(&mut trial, &dom, &arg_ty).is_ok() {
+                    matching.push((*dom, *cod));
+                }
+            }
+        }
+        if matching.len() == 1 {
+            let (dom, cod) = matching.into_iter().next().unwrap();
+            self.same(node, &dom, &arg_ty);
+            let cod = self.s.shallow(&cod);
+            let fn_ty = Ty::arrow(self.s.shallow(&dom), cod.clone());
+            return (fn_ty, cod);
+        }
+        (Ty::Undetermined, Ty::Undetermined)
+    }
+
+    fn member_specs(&mut self, receiver: &Ty, name: &str) -> Option<Vec<ParamSpec>> {
+        let t = self.s.shallow(receiver);
+        let mut visited = BTreeSet::new();
+        let mut cur = t;
+        loop {
+            let (head, args) = cur.spine();
+            let Ty::Con(con) = head else {
+                return None;
+            };
+            if !visited.insert(con.clone()) {
+                return None;
+            }
+            let def = self.type_def(con)?;
+            if let Some(specs) = def.member_param_specs.get(name) {
+                return Some(specs.clone());
+            }
+            let params: BTreeMap<String, Ty> = def
+                .params
+                .iter()
+                .cloned()
+                .zip(args.into_iter().cloned())
+                .collect();
+            let base = def.bases.first()?.subst_vars(&params);
+            cur = base;
+        }
+    }
+
+    fn apply_with_specs(
+        &mut self,
+        node: &CstNode,
+        f: &Ty,
+        specs: &[ParamSpec],
+        raw_args: &[&CstNode],
+        expected: Expected,
+    ) -> Ty {
+        let (dom, result) = match self.s.shallow(f) {
+            Ty::Pi { dom, cod, .. } => (*dom, self.s.shallow(&cod)),
+            Ty::Meta(m) => {
+                let (d, r) = (self.s.fresh(), self.s.fresh());
+                self.same(node, &Ty::Meta(m), &Ty::arrow(d.clone(), r.clone()));
+                (d, r)
+            }
+            Ty::Undetermined => {
+                for a in raw_args {
+                    self.expr(a, Expected::Nothing);
+                }
+                return Ty::Undetermined;
+            }
+            t => {
+                for a in raw_args {
+                    self.expr(a, Expected::Nothing);
+                }
+                return self.undetermined(node, format!("the call of a value of the type `{t}`"));
+            }
+        };
+        let slot_tys: Vec<Ty> = if specs.len() == 1 {
+            vec![dom]
+        } else {
+            let shallow_dom = self.s.shallow(&dom);
+            if let Some(items) = tuple_items(&shallow_dom)
+                && items.len() == specs.len()
+            {
+                items.into_iter().cloned().collect()
+            } else {
+                let fresh: Vec<Ty> = (0..specs.len()).map(|_| self.s.fresh()).collect();
+                self.same(node, &dom, &tuple(fresh.clone()));
+                fresh
+            }
+        };
+        self.hint_result(&result, expected);
+        self.want_arguments(&result, expected);
+        let mut pos_idx = 0usize;
+        let mut failed = false;
+        for arg in raw_args {
+            if let Some((name, is_opt_q, val_node)) = parse_named_arg(arg)
+                && (is_opt_q || specs.iter().any(|s| s.name == name))
+            {
+                if let Some(slot) = specs.iter().position(|s| s.name == name) {
+                    let wanted = if is_opt_q {
+                        of(OPTION, slot_tys[slot].clone())
+                    } else {
+                        slot_tys[slot].clone()
+                    };
+                    let failures = self.failures;
+                    self.want(val_node, &wanted);
+                    failed |= self.failures > failures && !is_lambda(val_node);
+                } else {
+                    self.expr(val_node, Expected::Nothing);
+                }
+            } else if let Some(slot_ty) = slot_tys.get(pos_idx) {
+                let failures = self.failures;
+                self.want(arg, slot_ty);
+                failed |= self.failures > failures && !is_lambda(arg);
+                pos_idx += 1;
+            } else {
+                self.expr(arg, Expected::Nothing);
+            }
+        }
+        if failed { Ty::Undetermined } else { result }
     }
 
     /// The type of a call of a function that the lowering knows, whose operation depends on
@@ -1300,6 +1513,12 @@ impl Infer<'_> {
                     return Ty::con(STRING_BUILDER);
                 }
                 if let Some(path) = class_path(new)
+                    && is_string_reader(&path)
+                {
+                    self.want(arg, &Ty::con(STRING));
+                    return Ty::con(TEXT_READER);
+                }
+                if let Some(path) = class_path(new)
                     && self.is_regex_path(&path)
                 {
                     self.expr(arg, Expected::Nothing);
@@ -1316,6 +1535,27 @@ impl Infer<'_> {
                         .collection_elem_ty(&arg_ty)
                         .unwrap_or_else(|| self.s.fresh());
                     return of(HASH_SET, elem_ty);
+                }
+                if let Some(path) = class_path(new)
+                    && is_resize_array(&path)
+                {
+                    let arg_ty = self.expr(arg, Expected::Nothing);
+                    if argument_of(&ty, RESIZE_ARRAY).is_some() {
+                        return ty;
+                    }
+                    let elem_ty = self
+                        .collection_elem_ty(&arg_ty)
+                        .unwrap_or_else(|| self.s.fresh());
+                    return of(RESIZE_ARRAY, elem_ty);
+                }
+                if let Some(path) = class_path(new)
+                    && is_dictionary(&path)
+                {
+                    self.expr(arg, Expected::Nothing);
+                    if two_arguments_of(&ty, DICTIONARY).is_some() {
+                        return ty;
+                    }
+                    return Ty::apps(Ty::con(DICTIONARY), vec![self.s.fresh(), self.s.fresh()]);
                 }
                 self.expr(arg, Expected::Nothing);
                 return ty;
@@ -1436,18 +1676,55 @@ impl Infer<'_> {
         };
         let postfixes = n.child_rules("PostFix");
         let base = atomic_base_ident(core).filter(|b| self.local(b).is_none());
-        let (mut ty, mut rest) = match base {
+        let (mut ty, mut rest, mut pending_specs) = match base {
             Some(base) => self.static_path(core, base, &postfixes, n, expected),
-            None => (self.expr(core, Expected::Nothing), postfixes.as_slice()),
+            None => (
+                self.expr(core, Expected::Nothing),
+                postfixes.as_slice(),
+                None,
+            ),
         };
         let start = place_of(n).0;
+        let mut last_member: Option<(Ty, String)> = None;
         while let Some((p, tail)) = rest.split_first() {
             let last = if tail.is_empty() {
                 expected
             } else {
                 Expected::Nothing
             };
-            ty = self.postfix(p, &ty, last);
+            if p.has_token("(")
+                && let Some(specs) = pending_specs.take()
+                && (specs.iter().any(|s| s.optional)
+                    || args_have_named_arg(&paren_arg_nodes(p), &specs))
+            {
+                last_member = None;
+                let args = paren_arg_nodes(p);
+                ty = self.apply_with_specs(p, &ty, &specs, &args, last);
+            } else if p.has_token("(")
+                && self.s.shallow(&ty) == Ty::Undetermined
+                && let Some((recv_ty, mname)) = last_member.take()
+                && let Some(cands) = self.member_overloads(&recv_ty, &mname)
+            {
+                let arg_ty = match p
+                    .child_rule("ParenBody")
+                    .and_then(|b| b.child_rule("BlockAt"))
+                {
+                    Some(ba) => self.expr(ba, Expected::Nothing),
+                    None => Ty::con(UNIT),
+                };
+                let (_, ret) = self.choose_overload(p, &cands, &arg_ty);
+                ty = ret;
+            } else {
+                if let Some(target) = p.child_rule("DotTarget") {
+                    let mname = dot_target_name(target);
+                    pending_specs = self.member_specs(&ty, &mname);
+                    last_member = Some((ty.clone(), mname));
+                } else if p.child_rule("TypeArgsAdj").is_none() {
+                    pending_specs = None;
+                    last_member = None;
+                }
+                ty = self.postfix(p, &ty, last);
+            }
             self.table.record((start, place_of(p).1), ty.clone());
             rest = tail;
         }
@@ -1463,7 +1740,7 @@ impl Infer<'_> {
         postfixes: &'n [&'n CstNode],
         n: &CstNode,
         expected: Expected,
-    ) -> (Ty, &'n [&'n CstNode]) {
+    ) -> (Ty, &'n [&'n CstNode], Option<Vec<ParamSpec>>) {
         let is_name = |p: &&&CstNode| {
             p.child_rule("DotTarget").is_some() || p.child_rule("TypeArgsAdj").is_some()
         };
@@ -1489,7 +1766,7 @@ impl Infer<'_> {
             let make = Ty::arrow(Ty::con(UNIT), item.clone());
             let t = Ty::arrow(make, of(LAZY, item));
             self.table.record(span_to(after), t.clone());
-            return (t, &postfixes[after..]);
+            return (t, &postfixes[after..], None);
         }
         if let Some(end) = (1..=path.len()).find(|&end| is_unchecked_defaultof(&path[..end]))
             && self.path_type(&path[..end]).is_none()
@@ -1506,7 +1783,7 @@ impl Infer<'_> {
                 None => self.s.fresh(),
             };
             self.table.record(span_to(after), item.clone());
-            return (item, &postfixes[after..]);
+            return (item, &postfixes[after..], None);
         }
         if let Some(end) = (1..=path.len()).find(|&end| is_string_join(&path[..end]))
             && self.path_type(&path[..end]).is_none()
@@ -1514,7 +1791,7 @@ impl Infer<'_> {
             let after = taken[end - 1];
             let t = Ty::arrow(self.s.fresh(), Ty::con(STRING));
             self.table.record(span_to(after), t.clone());
-            return (t, &postfixes[after..]);
+            return (t, &postfixes[after..], None);
         }
         if let Some(end) = (1..=path.len()).find(|&end| is_string_concat(&path[..end]))
             && self.path_type(&path[..end]).is_none()
@@ -1522,7 +1799,7 @@ impl Infer<'_> {
             let after = taken[end - 1];
             let t = Ty::arrow(self.s.fresh(), Ty::con(STRING));
             self.table.record(span_to(after), t.clone());
-            return (t, &postfixes[after..]);
+            return (t, &postfixes[after..], None);
         }
         if let Some(end) = (1..=path.len()).find(|&end| is_string_format(&path[..end]))
             && self.path_type(&path[..end]).is_none()
@@ -1530,7 +1807,7 @@ impl Infer<'_> {
             let after = taken[end - 1];
             let t = Ty::arrow(self.s.fresh(), Ty::con(STRING));
             self.table.record(span_to(after), t.clone());
-            return (t, &postfixes[after..]);
+            return (t, &postfixes[after..], None);
         }
         if let Some(end) = (1..=path.len()).find(|&end| self.is_regex_path(&path[..end]))
             && self.path_type(&path[..end]).is_none()
@@ -1539,7 +1816,7 @@ impl Infer<'_> {
             let after = taken[end - 1];
             let t = Ty::arrow(self.s.fresh(), Ty::con(REGEX));
             self.table.record(span_to(after), t.clone());
-            return (t, &postfixes[after..]);
+            return (t, &postfixes[after..], None);
         }
         if is_system_string_ctor(&path)
             && self.path_type(&path).is_none()
@@ -1550,7 +1827,7 @@ impl Infer<'_> {
             let after = taken[path.len() - 1];
             let t = Ty::arrow(self.s.fresh(), Ty::con(STRING));
             self.table.record(span_to(after), t.clone());
-            return (t, &postfixes[after..]);
+            return (t, &postfixes[after..], None);
         }
         if let Some(end) = (1..=path.len()).find(|&end| is_string_builder(&path[..end]))
             && self.path_type(&path[..end]).is_none()
@@ -1558,7 +1835,31 @@ impl Infer<'_> {
             let after = taken[end - 1];
             let t = Ty::arrow(self.s.fresh(), Ty::con(STRING_BUILDER));
             self.table.record(span_to(after), t.clone());
-            return (t, &postfixes[after..]);
+            return (t, &postfixes[after..], None);
+        }
+        if let Some(end) = (1..=path.len()).find(|&end| is_string_reader(&path[..end]))
+            && self.path_type(&path[..end]).is_none()
+        {
+            let after = taken[end - 1];
+            let t = Ty::arrow(Ty::con(STRING), Ty::con(TEXT_READER));
+            self.table.record(span_to(after), t.clone());
+            return (t, &postfixes[after..], None);
+        }
+        if let Some(end) = (1..=path.len()).find(|&end| is_char_get_unicode_category(&path[..end]))
+            && self.path_type(&path[..end]).is_none()
+        {
+            let after = taken[end - 1];
+            let t = Ty::arrow(Ty::con(CHAR), Ty::con(UNICODE_CATEGORY));
+            self.table.record(span_to(after), t.clone());
+            return (t, &postfixes[after..], None);
+        }
+        if let Some(end) = (1..=path.len()).find(|&end| is_string_is_null_or_empty(&path[..end]))
+            && self.path_type(&path[..end]).is_none()
+        {
+            let after = taken[end - 1];
+            let t = Ty::arrow(Ty::con(STRING), Ty::con(BOOL));
+            self.table.record(span_to(after), t.clone());
+            return (t, &postfixes[after..], None);
         }
         if let Some(end) = (1..=path.len()).find(|&end| is_hash_set(&path[..end]))
             && self.path_type(&path[..end]).is_none()
@@ -1577,11 +1878,57 @@ impl Infer<'_> {
                     .unwrap_or_else(|| self.s.fresh());
                 let t = of(HASH_SET, elem_ty);
                 self.table.record(place, t.clone());
-                return (t, &postfixes[after + 1..]);
+                return (t, &postfixes[after + 1..], None);
             }
             let t = Ty::arrow(self.s.fresh(), of(HASH_SET, self.s.fresh()));
             self.table.record(place, t.clone());
-            return (t, &postfixes[after..]);
+            return (t, &postfixes[after..], None);
+        }
+        if let Some(end) = (1..=path.len()).find(|&end| is_resize_array(&path[..end]))
+            && self.path_type(&path[..end]).is_none()
+            && !self.locals.iter().rev().any(|(n, _)| n == &path[0])
+        {
+            let after = taken[end - 1];
+            let place = span_to(after);
+            if let Some(call) = postfixes.get(after)
+                && call.has_token("(")
+            {
+                let elem_ty = call
+                    .child_rule("ParenBody")
+                    .and_then(|pb| pb.child_rule("BlockAt"))
+                    .map(|ba| self.expr(ba, Expected::Nothing))
+                    .and_then(|arg_ty| self.collection_elem_ty(&arg_ty))
+                    .unwrap_or_else(|| self.s.fresh());
+                let t = of(RESIZE_ARRAY, elem_ty);
+                self.table.record(place, t.clone());
+                return (t, &postfixes[after + 1..], None);
+            }
+            let t = Ty::arrow(self.s.fresh(), of(RESIZE_ARRAY, self.s.fresh()));
+            self.table.record(place, t.clone());
+            return (t, &postfixes[after..], None);
+        }
+        if let Some(end) = (1..=path.len()).find(|&end| is_dictionary(&path[..end]))
+            && self.path_type(&path[..end]).is_none()
+            && !self.locals.iter().rev().any(|(n, _)| n == &path[0])
+        {
+            let after = taken[end - 1];
+            let place = span_to(after);
+            let t = Ty::apps(Ty::con(DICTIONARY), vec![self.s.fresh(), self.s.fresh()]);
+            if let Some(call) = postfixes.get(after)
+                && call.has_token("(")
+            {
+                if let Some(ba) = call
+                    .child_rule("ParenBody")
+                    .and_then(|pb| pb.child_rule("BlockAt"))
+                {
+                    self.expr(ba, Expected::Nothing);
+                }
+                self.table.record(place, t.clone());
+                return (t, &postfixes[after + 1..], None);
+            }
+            let fn_t = Ty::arrow(self.s.fresh(), t);
+            self.table.record(place, fn_t.clone());
+            return (fn_t, &postfixes[after..], None);
         }
         if let Some(end) = (1..=path.len()).find(|&end| is_object_reference_equals(&path[..end]))
             && self.path_type(&path[..end]).is_none()
@@ -1589,7 +1936,7 @@ impl Infer<'_> {
             let after = taken[end - 1];
             let t = Ty::arrow(tuple(vec![self.s.fresh(), self.s.fresh()]), Ty::con(BOOL));
             self.table.record(span_to(after), t.clone());
-            return (t, &postfixes[after..]);
+            return (t, &postfixes[after..], None);
         }
         if let Some(end) = (1..=path.len()).find(|&end| is_string_equals(&path[..end]))
             && self.path_type(&path[..end]).is_none()
@@ -1616,7 +1963,7 @@ impl Infer<'_> {
             };
             let t = Ty::arrow(arg, Ty::con(BOOL));
             self.table.record(span_to(after), t.clone());
-            return (t, &postfixes[after..]);
+            return (t, &postfixes[after..], None);
         }
         if let Some(end) = (1..=path.len()).find(|&end| is_invariant_culture(&path[..end]))
             && self.path_type(&path[..end]).is_none()
@@ -1624,7 +1971,7 @@ impl Infer<'_> {
             let after = taken[end - 1];
             let t = Ty::con(CULTURE_INFO);
             self.table.record(span_to(after), t.clone());
-            return (t, &postfixes[after..]);
+            return (t, &postfixes[after..], None);
         }
         if let Some(end) =
             (1..=path.len()).find(|&end| self.builtin_enum_member(&path[..end]).is_some())
@@ -1634,7 +1981,7 @@ impl Infer<'_> {
             let after = taken[end - 1];
             let t = Ty::con(ty);
             self.table.record(span_to(after), t.clone());
-            return (t, &postfixes[after..]);
+            return (t, &postfixes[after..], None);
         }
         if let Some(end) = (1..=path.len()).find(|&end| char_change_case(&path[..end]).is_some())
             && self.path_type(&path[..end]).is_none()
@@ -1642,7 +1989,7 @@ impl Infer<'_> {
             let after = taken[end - 1];
             let t = Ty::arrow(Ty::con(CHAR), Ty::con(CHAR));
             self.table.record(span_to(after), t.clone());
-            return (t, &postfixes[after..]);
+            return (t, &postfixes[after..], None);
         }
         if let Some(end) = (1..=path.len()).find(|&end| double_predicate(&path[..end]).is_some())
             && self.path_type(&path[..end]).is_none()
@@ -1650,7 +1997,7 @@ impl Infer<'_> {
             let after = taken[end - 1];
             let t = Ty::arrow(Ty::con(FLOAT), Ty::con(BOOL));
             self.table.record(span_to(after), t.clone());
-            return (t, &postfixes[after..]);
+            return (t, &postfixes[after..], None);
         }
         if let Some(end) = (1..=path.len()).find(|&end| char_predicate(&path[..end]).is_some())
             && self.path_type(&path[..end]).is_none()
@@ -1658,7 +2005,7 @@ impl Infer<'_> {
             let after = taken[end - 1];
             let t = Ty::arrow(Ty::con(CHAR), Ty::con(BOOL));
             self.table.record(span_to(after), t.clone());
-            return (t, &postfixes[after..]);
+            return (t, &postfixes[after..], None);
         }
         if let Some(end) = (1..=path.len()).find(|&end| numeric_bound_value(&path[..end]).is_some())
             && self.path_type(&path[..end]).is_none()
@@ -1667,7 +2014,7 @@ impl Infer<'_> {
             let after = taken[end - 1];
             let t = Ty::con(ty);
             self.table.record(span_to(after), t.clone());
-            return (t, &postfixes[after..]);
+            return (t, &postfixes[after..], None);
         }
         if let Some(end) = (1..=path.len()).find(|&end| try_parse_target(&path[..end]).is_some())
             && self.path_type(&path[..end]).is_none()
@@ -1692,7 +2039,7 @@ impl Infer<'_> {
             };
             let t = Ty::arrow(arg, tuple(vec![Ty::con(BOOL), Ty::con(target)]));
             self.table.record(span_to(after), t.clone());
-            return (t, &postfixes[after..]);
+            return (t, &postfixes[after..], None);
         }
         // `string(x)` and `sprintf("%d")(x)`
         let after = *taken.last().unwrap_or(&0);
@@ -1705,7 +2052,7 @@ impl Infer<'_> {
         {
             let place = (place_of(n).0, place_of(call).1);
             self.table.record(place, t.clone());
-            return (t, &postfixes[after + 1..]);
+            return (t, &postfixes[after + 1..], None);
         }
         for k in (1..=path.len()).rev() {
             let end = taken[k - 1];
@@ -1722,11 +2069,15 @@ impl Infer<'_> {
                     _ => (place_of(n).0, place_of(postfixes[end - 1]).1),
                 };
                 self.table.record(place, t.clone());
-                return (t, &postfixes[end..]);
+                let specs = self
+                    .names
+                    .resolve_name(&path[..k])
+                    .and_then(|r| self.param_specs(r.symbol()).map(<[ParamSpec]>::to_vec));
+                return (t, &postfixes[end..], specs);
             }
         }
         let t = self.undetermined(core, format!("the name `{}`", path.join(".")));
-        (t, &postfixes[after..])
+        (t, &postfixes[after..], None)
     }
 
     fn postfix(&mut self, p: &CstNode, receiver: &Ty, expected: Expected) -> Ty {
@@ -1759,15 +2110,22 @@ impl Infer<'_> {
                 }
             }
             let t = self.s.shallow(receiver);
+            let index = match indexes.as_slice() {
+                [index] => index.clone(),
+                _ => tuple(indexes),
+            };
+            if let Some(cands) = self.member_overloads(&t, "Item") {
+                return self.choose_overload(p, &cands, &index).1;
+            }
             if let Some(item) = self.member_type(&t, "Item") {
-                let index = match indexes.as_slice() {
-                    [index] => index.clone(),
-                    _ => tuple(indexes),
-                };
                 return self.apply_type(p, &item, &[index]);
             }
             if slice {
                 return t;
+            }
+            if let Some((k, v)) = two_arguments_of(&t, DICTIONARY) {
+                self.same(p, &index, k);
+                return v.clone();
             }
             return match tuple_or_map(&t) {
                 Some(value) => value,
@@ -1874,6 +2232,9 @@ impl Infer<'_> {
                 Ty::arrow(Ty::con(UNIT), Ty::con(STRING))
             }
             ("Equals", ..) if t == Ty::con(STRING) => Ty::arrow(self.s.fresh(), Ty::con(BOOL)),
+            ("StartsWith" | "EndsWith", ..) if t == Ty::con(STRING) => {
+                Ty::arrow(Ty::con(STRING), Ty::con(BOOL))
+            }
             ("Split", ..) if t == Ty::con(STRING) => {
                 Ty::arrow(self.s.fresh(), of(ARRAY, Ty::con(STRING)))
             }
@@ -1883,6 +2244,13 @@ impl Infer<'_> {
             }
             ("Append" | "AppendLine" | "AppendFormat", ..) if t == Ty::con(STRING_BUILDER) => {
                 Ty::arrow(self.s.fresh(), Ty::con(STRING_BUILDER))
+            }
+            ("Remove", ..) if t == Ty::con(STRING_BUILDER) => Ty::arrow(
+                tuple(vec![Ty::con(INT), Ty::con(INT)]),
+                Ty::con(STRING_BUILDER),
+            ),
+            ("Peek" | "Read", ..) if t == Ty::con(TEXT_READER) => {
+                Ty::arrow(Ty::con(UNIT), Ty::con(INT))
             }
             (
                 "Name"
@@ -1903,6 +2271,53 @@ impl Infer<'_> {
             ("Clear", ..) if argument_of(&t, HASH_SET).is_some() => {
                 Ty::arrow(Ty::con(UNIT), Ty::con(UNIT))
             }
+            ("Count", ..) if argument_of(&t, RESIZE_ARRAY).is_some() => Ty::con(INT),
+            ("Add", ..) if argument_of(&t, RESIZE_ARRAY).is_some() => {
+                let item = argument_of(&t, RESIZE_ARRAY).unwrap().clone();
+                Ty::arrow(item, Ty::con(UNIT))
+            }
+            ("Clear", ..) if argument_of(&t, RESIZE_ARRAY).is_some() => {
+                Ty::arrow(Ty::con(UNIT), Ty::con(UNIT))
+            }
+            ("ToArray", ..) if argument_of(&t, RESIZE_ARRAY).is_some() => {
+                let item = argument_of(&t, RESIZE_ARRAY).unwrap().clone();
+                Ty::arrow(Ty::con(UNIT), of(ARRAY, item))
+            }
+            ("Item", ..) if argument_of(&t, RESIZE_ARRAY).is_some() => {
+                argument_of(&t, RESIZE_ARRAY).unwrap().clone()
+            }
+            ("Count", ..) if two_arguments_of(&t, DICTIONARY).is_some() => Ty::con(INT),
+            ("TryGetValue", ..) if two_arguments_of(&t, DICTIONARY).is_some() => {
+                let (k, v) = two_arguments_of(&t, DICTIONARY).unwrap();
+                Ty::arrow(k.clone(), tuple(vec![Ty::con(BOOL), v.clone()]))
+            }
+            ("Add", ..) if two_arguments_of(&t, DICTIONARY).is_some() => {
+                let (k, v) = two_arguments_of(&t, DICTIONARY).unwrap();
+                Ty::arrow(tuple(vec![k.clone(), v.clone()]), Ty::con(UNIT))
+            }
+            ("ContainsKey" | "Remove", ..) if two_arguments_of(&t, DICTIONARY).is_some() => {
+                let (k, _) = two_arguments_of(&t, DICTIONARY).unwrap();
+                Ty::arrow(k.clone(), Ty::con(BOOL))
+            }
+            ("Clear", ..) if two_arguments_of(&t, DICTIONARY).is_some() => {
+                Ty::arrow(Ty::con(UNIT), Ty::con(UNIT))
+            }
+            ("Item", ..) if two_arguments_of(&t, DICTIONARY).is_some() => {
+                two_arguments_of(&t, DICTIONARY).unwrap().1.clone()
+            }
+            ("GetEnumerator", ..)
+                if [SEQ, LIST, ARRAY, "Set", HASH_SET, RESIZE_ARRAY]
+                    .iter()
+                    .any(|c| argument_of(&t, c).is_some()) =>
+            {
+                let item = [SEQ, LIST, ARRAY, "Set", HASH_SET, RESIZE_ARRAY]
+                    .iter()
+                    .find_map(|c| argument_of(&t, c))
+                    .unwrap()
+                    .clone();
+                Ty::arrow(Ty::con(UNIT), of(ENUMERATOR, item))
+            }
+            ("HasFlag", ..) if self.is_enum_ty(&t) => Ty::arrow(t.clone(), Ty::con(BOOL)),
             ("IsMatch", ..) if t == Ty::con(REGEX) => Ty::arrow(Ty::con(STRING), Ty::con(BOOL)),
             ("Match", ..) if t == Ty::con(REGEX) => {
                 Ty::arrow(Ty::con(STRING), Ty::con(REGEX_MATCH))
@@ -1935,10 +2350,26 @@ impl Infer<'_> {
         }
     }
 
+    fn is_enum_ty(&self, t: &Ty) -> bool {
+        let Some(con) = t.head_con() else {
+            return false;
+        };
+        matches!(
+            con,
+            STRING_COMPARISON
+                | STRING_SPLIT_OPTIONS
+                | REGEX_OPTIONS
+                | NUMBER_STYLES
+                | UNICODE_CATEGORY
+        ) || self
+            .type_def(con)
+            .is_some_and(|d| matches!(d.kind, Kind::Enum))
+    }
+
     /// Element type of a collection argument passed to `HashSet(...)`.
     fn collection_elem_ty(&mut self, ty: &Ty) -> Option<Ty> {
         let ty = self.s.shallow(ty);
-        [ARRAY, LIST, SEQ, "Set", HASH_SET]
+        [ARRAY, LIST, SEQ, "Set", HASH_SET, RESIZE_ARRAY]
             .iter()
             .find_map(|con| argument_of(&ty, con).cloned())
     }
@@ -2642,6 +3073,13 @@ impl Infer<'_> {
 const CHOSEN_BY_ARGUMENT: [&str; 8] = [
     "string", "int", "float", "abs", "compare", "min", "max", "sign",
 ];
+
+fn args_have_named_arg(args: &[&CstNode], specs: &[ParamSpec]) -> bool {
+    args.iter().any(|a| {
+        parse_named_arg(a)
+            .is_some_and(|(name, is_opt_q, _)| is_opt_q || specs.iter().any(|s| s.name == name))
+    })
+}
 
 /// The type of the values of a map.
 fn tuple_or_map(t: &Ty) -> Option<Ty> {

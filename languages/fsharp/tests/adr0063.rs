@@ -77,19 +77,32 @@ let main _ =
 }
 
 #[test]
-fn adr0063_i3_fsharp_active_pattern_inside_another_pattern_is_an_error() {
-    let src = r#"module Main
+fn adr0063_i3_fsharp_nested_active_pattern_works_and_unsupported_or_is_error() {
+    let ok_src = r#"module Main
 let (|Even|Odd|) n = if n % 2 = 0 then Even else Odd
 [<EntryPoint>]
 let main _ =
   match (3, 4) with
   | (Even, _) -> printfn "even"
   | _ -> printfn "other"
+  match (2, 4) with
+  | (Even, _) -> printfn "even"
+  | _ -> printfn "other"
   0
 "#;
-    let err = compile(src).expect_err("a nested active pattern must not be matched silently");
-    assert!(
-        err.starts_with("Main.fs:6:6: unsupported pattern `Even`"),
-        "{err}"
-    );
+    let mods = compile(ok_src).expect("nested active pattern compiles");
+    assert_e2e_wasm_and_native(&mods, "other\neven\n");
+
+    let nested_or_src = r#"module Main
+let (|Even|Odd|) n = if n % 2 = 0 then Even else Odd
+[<EntryPoint>]
+let main _ =
+  match Some 3 with
+  | Some (Even | Odd) -> printfn "hit"
+  | _ -> printfn "other"
+  0
+"#;
+    let err =
+        compile(nested_or_src).expect_err("nested active pattern inside or-pattern must error");
+    assert!(err.contains("unsupported pattern"), "{err}");
 }

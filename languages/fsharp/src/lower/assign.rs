@@ -359,6 +359,18 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<Option<TypedExpr>, String> {
+        if let Some(tname) = receiver.type_name.as_deref()
+            && let Some(info) = self.owner_of(tname, "Item")
+            && let Some(indexes) = plain_indexes(postfix)
+            && indexes.len() == 1
+        {
+            let idx_te = self.lower_range_expr(indexes[0], env, scope)?;
+            if let Some((sym, 1, _, false)) = self.resolve_overload(&info, "Item", &idx_te) {
+                let result = self.lookup_ret_type(&sym);
+                let call = app(sym, vec![receiver.expr.clone(), idx_te.expr]);
+                return Ok(Some(TypedExpr::scalar(call).with_type_name(result)));
+            }
+        }
         let Some((sym, 1)) = self.method_of(receiver, "Item") else {
             return Ok(None);
         };

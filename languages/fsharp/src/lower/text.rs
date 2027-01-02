@@ -19,16 +19,17 @@ use super::{
 };
 use crate::typeck::{
     ARRAY, BIGINT, BOOL, CHAR, FLOAT, FLOAT32, INT, LIST, OBJ, OPTION, REF, RESULT, SEQ, STRING,
-    STRING_BUILDER, UNIT, VALUE_OPTION, argument_of, is_integer, tuple, tuple_items,
+    STRING_BUILDER, TEXT_READER, UNICODE_CATEGORY, UNIT, VALUE_OPTION, argument_of, is_integer,
+    tuple, tuple_items,
 };
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, PrimOp as P};
 use mimoid_lang_common::exact;
-use mimoid_lang_common::infer::{Display, is_determined};
+use mimoid_lang_common::infer::{Display, RuntimeKind, is_determined};
 use mimoid_lang_common::ir::{
     app, bool_lit, case_expr, float_lit, if_else, int, let_in, make_con, p1, p2, simple_fn,
     str_lit, unsupported, var,
 };
-use mimoid_lang_common::names::{ModulePath, qualified_symbol};
+use mimoid_lang_common::names::{LiteralValue, ModulePath, qualified_symbol};
 use mimoid_lang_common::peghs::CstNode;
 use mimoid_lang_common::types::Ty;
 use std::collections::BTreeSet;
@@ -238,7 +239,7 @@ impl LowerCtx {
                 let cases: Vec<_> = cases.map(|(name, _, case)| (name, case)).collect();
                 // A type without constructors is an enumeration.
                 if cases.is_empty() {
-                    return None;
+                    return self.is_known_enum(con).then_some(Layout::Word);
                 }
                 Layout::Union(cases)
             }
@@ -272,6 +273,9 @@ impl LowerCtx {
 
     /// An error when `ToString` of a value of the type `ty` is not known.
     fn check_plain(&self, operation: &str, ty: &Ty) -> Result<(), String> {
+        if *ty == Ty::con(STRING_BUILDER) {
+            return Ok(());
+        }
         let unknown = || unsupported_text(operation, ty);
         match self.layout(ty).ok_or_else(unknown)? {
             Layout::Word => Ok(()),
@@ -317,6 +321,9 @@ impl LowerCtx {
 
     /// `ToString` of `x`, whose type `check_plain` accepts.
     fn plain(&mut self, ty: &Ty, null: &str, x: FrontendExpr) -> FrontendExpr {
+        if *ty == Ty::con(STRING_BUILDER) {
+            return p1(P::RefGet, x);
+        }
         match self.layout(ty) {
             Some(Layout::Word) => self.plain_word(ty, null, x),
             Some(Layout::Array(_)) => {
@@ -366,6 +373,11 @@ impl LowerCtx {
     }
 
     fn plain_word(&mut self, ty: &Ty, null: &str, x: FrontendExpr) -> FrontendExpr {
+        if let Some(con) = ty.head_con()
+            && let Some(cases) = self.enum_cases(con)
+        {
+            return self.enum_name(con, &cases, x);
+        }
         match ty.head_con() {
             Some(UNIT) => after(x, self.fresh.fresh("_unit"), null),
             Some(BOOL) => if_else(x, str_lit("True"), str_lit("False")),
@@ -374,6 +386,91 @@ impl LowerCtx {
             Some(FLOAT) => self.string_of_float(x),
             _ => self.integer(ty, x),
         }
+    }
+
+    fn is_known_enum(&self, con: &str) -> bool {
+        self.env
+            .inference
+            .runtime_types
+            .get(con)
+            .is_some_and(|r| matches!(r.kind, RuntimeKind::Enum { is_int: true }))
+            && self.enum_cases(con).is_some()
+    }
+
+    fn enum_cases(&self, con: &str) -> Option<Vec<(String, i64)>> {
+        if !self
+            .env
+            .inference
+            .runtime_types
+            .get(con)
+            .is_some_and(|r| matches!(r.kind, RuntimeKind::Enum { is_int: true }))
+        {
+            return None;
+        }
+        let strip_backticks = |s: &str| {
+            s.strip_prefix("``")
+                .and_then(|inner| inner.strip_suffix("``"))
+                .unwrap_or(s)
+                .to_owned()
+        };
+        let collect_from = |tname: &str, map: &std::collections::BTreeMap<String, LiteralValue>| {
+            let prefix = format!("{tname}.");
+            let mut out: Vec<(String, i64)> = map
+                .iter()
+                .filter_map(|(k, v)| {
+                    let cname = k.strip_prefix(&prefix)?;
+                    if cname.contains('.') {
+                        return None;
+                    }
+                    let LiteralValue::Int(val) = v else {
+                        return None;
+                    };
+                    Some((strip_backticks(cname), *val))
+                })
+                .collect();
+            out.sort_by_key(|(name, val)| (*val, name.clone()));
+            out
+        };
+        let local_tname = if self.module_path.0.is_empty() {
+            Some(con)
+        } else {
+            con.strip_prefix(&format!("{}.", self.module_path.dotted()))
+        };
+        if let Some(tname) = local_tname {
+            let cases = collect_from(tname, &self.literals);
+            if !cases.is_empty() {
+                return Some(cases);
+            }
+        }
+        for (m, entry) in &self.env.modules {
+            let tname = if m.0.is_empty() {
+                Some(con)
+            } else {
+                con.strip_prefix(&format!("{}.", m.dotted()))
+            };
+            if let Some(tname) = tname {
+                let cases = collect_from(tname, &entry.literals);
+                if !cases.is_empty() {
+                    return Some(cases);
+                }
+            }
+        }
+        None
+    }
+
+    fn enum_name(&mut self, con: &str, cases: &[(String, i64)], x: FrontendExpr) -> FrontendExpr {
+        let cases_owned: Vec<(String, i64)> = cases.to_vec();
+        let name = self.runtime(&format!("enum_str_{con}"), |ctx, name| {
+            let fallback = p1(P::IntToStr, var("e"));
+            let body = cases_owned
+                .into_iter()
+                .rev()
+                .fold(fallback, |rest, (cname, val)| {
+                    if_else(p2(P::Eq, var("e"), int(val)), str_lit(&cname), rest)
+                });
+            ctx.define(name, &["e"], body);
+        });
+        app(name, vec![x])
     }
 
     /// The first items of the list `xs` after `first`. `ty` is the type of the collection.
@@ -422,6 +519,11 @@ impl LowerCtx {
 
     /// `%A` of a value of the type `ty`, whose layout is [`Layout::Word`].
     fn word(&mut self, ty: &Ty, x: FrontendExpr) -> FrontendExpr {
+        if let Some(con) = ty.head_con()
+            && let Some(cases) = self.enum_cases(con)
+        {
+            return self.enum_name(con, &cases, x);
+        }
         match ty.head_con() {
             Some(UNIT) => after(x, self.fresh.fresh("_unit"), "()"),
             Some(BOOL) => if_else(x, str_lit("true"), str_lit("false")),
@@ -1372,6 +1474,7 @@ impl LowerCtx {
                 let helper = self.null_to_empty();
                 Ok(app(helper, vec![expr]))
             }
+            Some(t) if *t == Ty::con(STRING_BUILDER) => Ok(p1(P::RefGet, expr)),
             Some(t) => self.string_of("String.Concat", "", TypedExpr::scalar(expr).of_type(t)),
             None if is_string => {
                 let helper = self.null_to_empty();
@@ -1710,6 +1813,170 @@ impl LowerCtx {
         TypedExpr::scalar(p1(P::StrLen, p1(P::RefGet, recv.expr))).of_type(&Ty::con(INT))
     }
 
+    /// `sb.Remove(startIndex, length)`.
+    pub(super) fn string_builder_remove(&mut self, recv: TypedExpr, arg: TypedExpr) -> TypedExpr {
+        let [rv, sv, iv, lv] = ["_sbr", "_sbs", "_sbi", "_sbl"].map(|n| self.fresh.fresh(n));
+        let cur = p1(P::RefGet, var(&rv));
+        let total = p1(P::StrLen, var(&sv));
+        let prefix = mimoid_lang_common::ir::prim(P::StrSlice, vec![var(&sv), int(0), var(&iv)]);
+        let end = p2(P::Add, var(&iv), var(&lv));
+        let suffix_len = p2(P::Sub, total, end.clone());
+        let suffix = mimoid_lang_common::ir::prim(P::StrSlice, vec![var(&sv), end, suffix_len]);
+        let next = append(prefix, suffix);
+        let ignored = self.fresh.fresh("_sbset");
+        let update = let_in(
+            sv,
+            cur,
+            let_in(ignored, p2(P::RefSet, var(&rv), next), var(&rv)),
+        );
+        let unpacked = case_expr(
+            arg.expr,
+            vec![FrontendAlt {
+                tag: TAG_TUPLE2,
+                ctor_name: "_Tuple2".to_owned(),
+                bindings: vec![iv, lv],
+                body: update,
+            }],
+            None,
+        );
+        TypedExpr::scalar(let_in(rv, recv.expr, unpacked)).of_type(&Ty::con(STRING_BUILDER))
+    }
+
+    /// `new System.IO.StringReader(s)`.
+    pub(super) fn new_string_reader(&mut self, arg: TypedExpr) -> TypedExpr {
+        let pair = make_con(TAG_TUPLE2, "_Tuple2", vec![arg.expr, p1(P::RefNew, int(0))]);
+        TypedExpr::scalar(pair).of_type(&Ty::con(TEXT_READER))
+    }
+
+    /// `r.Peek()` or `r.Read()` on `System.IO.TextReader` (`StringReader`).
+    pub(super) fn text_reader_step(&mut self, recv: TypedExpr, advance: bool) -> TypedExpr {
+        let [sv, pos_ref, pos, ch] = ["_trs", "_trr", "_trp", "_trc"].map(|n| self.fresh.fresh(n));
+        let read_ch = p2(P::StrByteAt, var(&sv), var(&pos));
+        let hit = if advance {
+            let ignored = self.fresh.fresh("_tri");
+            let next_pos = p2(P::Add, var(&pos), int(1));
+            let_in(
+                &ch,
+                read_ch,
+                let_in(ignored, p2(P::RefSet, var(&pos_ref), next_pos), var(&ch)),
+            )
+        } else {
+            read_ch
+        };
+        let body = let_in(
+            &pos,
+            p1(P::RefGet, var(&pos_ref)),
+            if_else(p2(P::Lt, var(&pos), p1(P::StrLen, var(&sv))), hit, int(-1)),
+        );
+        let unpacked = case_expr(
+            recv.expr,
+            vec![FrontendAlt {
+                tag: TAG_TUPLE2,
+                ctor_name: "_Tuple2".to_owned(),
+                bindings: vec![sv, pos_ref],
+                body,
+            }],
+            None,
+        );
+        TypedExpr::scalar(unpacked).of_type(&Ty::con(INT))
+    }
+
+    /// `String.IsNullOrEmpty(s)`.
+    pub(super) fn string_is_null_or_empty_expr(&mut self, arg: TypedExpr) -> TypedExpr {
+        let sv = self.fresh.fresh("_sne");
+        let body = if_else(
+            Self::is_null_str(&sv),
+            bool_lit(true),
+            p2(P::Eq, p1(P::StrLen, var(&sv)), int(0)),
+        );
+        TypedExpr::scalar(let_in(sv, arg.expr, body)).of_type(&Ty::con(BOOL))
+    }
+
+    /// `Char.GetUnicodeCategory(c)` over BMP UTF-16 code units.
+    pub(super) fn char_get_unicode_category_expr(&mut self, arg: TypedExpr) -> TypedExpr {
+        const TABLE: &str = include_str!("unicode_cat.txt");
+        const RUNS: i64 = (TABLE.len() / 10) as i64;
+        let search = self.runtime("char_unicode_category", |ctx, name| {
+            let tbl = "_tbl";
+            let nibble = |off: i64| {
+                p2(
+                    P::Sub,
+                    p2(P::StrByteAt, var(tbl), p2(P::Add, var("base"), int(off))),
+                    int(48),
+                )
+            };
+            let u16_at = |off: i64| {
+                let b0 = p2(P::Mul, nibble(off), int(4096));
+                let b1 = p2(P::Mul, nibble(off + 1), int(256));
+                let b2 = p2(P::Mul, nibble(off + 2), int(16));
+                let b3 = nibble(off + 3);
+                p2(P::Add, p2(P::Add, b0, b1), p2(P::Add, b2, b3))
+            };
+            let u8_at = |off: i64| p2(P::Add, p2(P::Mul, nibble(off), int(16)), nibble(off + 1));
+            let helper = ctx.fresh.fresh("_uc_bsearch");
+            let mid = p2(P::Div, p2(P::Add, var("lo"), var("hi")), int(2));
+            let step = let_in(
+                "mid",
+                mid,
+                let_in(
+                    "base",
+                    p2(P::Mul, var("mid"), int(10)),
+                    let_in(
+                        "start",
+                        u16_at(0),
+                        if_else(
+                            p2(P::Lt, var("cp"), var("start")),
+                            app(
+                                &helper,
+                                vec![
+                                    var(tbl),
+                                    var("cp"),
+                                    var("lo"),
+                                    p2(P::Sub, var("mid"), int(1)),
+                                ],
+                            ),
+                            let_in(
+                                "stop",
+                                u16_at(4),
+                                if_else(
+                                    p2(P::Gt, var("cp"), var("stop")),
+                                    app(
+                                        &helper,
+                                        vec![
+                                            var(tbl),
+                                            var("cp"),
+                                            p2(P::Add, var("mid"), int(1)),
+                                            var("hi"),
+                                        ],
+                                    ),
+                                    u8_at(8),
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+            );
+            let bsearch_body = if_else(p2(P::Gt, var("lo"), var("hi")), int(29), step);
+            ctx.funcs.borrow_mut().push(simple_fn(
+                helper.clone(),
+                false,
+                vec![
+                    tbl.to_owned(),
+                    "cp".to_owned(),
+                    "lo".to_owned(),
+                    "hi".to_owned(),
+                ],
+                bsearch_body,
+            ));
+            let body = app(
+                helper,
+                vec![str_lit(TABLE), var("c"), int(0), int(RUNS - 1)],
+            );
+            ctx.define(name, &["c"], body);
+        });
+        TypedExpr::scalar(app(search, vec![arg.expr])).of_type(&Ty::con(UNICODE_CATEGORY))
+    }
+
     /// `Char.ToUpperInvariant(c)` (`upper = true`) or `Char.ToLowerInvariant(c)` (`upper = false`).
     pub(super) fn char_change_case_expr(&mut self, upper: bool, arg: TypedExpr) -> TypedExpr {
         let (lo, hi, delta) = if upper { (97, 122, -32) } else { (65, 90, 32) };
@@ -1746,6 +2013,11 @@ impl LowerCtx {
                 is_upper(),
                 bool_lit(true),
                 if_else(is_lower(), bool_lit(true), is_digit()),
+            ),
+            "IsControl" => if_else(
+                Self::char_in_range(&cv, 0, 31),
+                bool_lit(true),
+                Self::char_in_range(&cv, 127, 159),
             ),
             _ => Self::is_ascii_ws(&cv),
         };
@@ -2878,6 +3150,45 @@ impl LowerCtx {
         };
         let arr_ty = Ty::apps(Ty::con(ARRAY), vec![Ty::con(STRING)]);
         TypedExpr::array(let_in(rv, recv.expr, body)).of_type(&arr_ty)
+    }
+
+    /// `s.StartsWith(prefix)` or `s.EndsWith(suffix)`.
+    pub(super) fn string_starts_or_ends(
+        &mut self,
+        recv: TypedExpr,
+        arg: TypedExpr,
+        is_end: bool,
+    ) -> TypedExpr {
+        let eq = self.string_equals_ordinal();
+        let [sv, pv, sl, pl] = ["_sws", "_swp", "_swsl", "_swpl"].map(|n| self.fresh.fresh(n));
+        let offset = if is_end {
+            p2(P::Sub, var(&sl), var(&pl))
+        } else {
+            int(0)
+        };
+        let slice = mimoid_lang_common::ir::prim(P::StrSlice, vec![var(&sv), offset, var(&pl)]);
+        let body = let_in(
+            &sv,
+            recv.expr,
+            let_in(
+                &pv,
+                arg.expr,
+                let_in(
+                    &sl,
+                    p1(P::StrLen, var(&sv)),
+                    let_in(
+                        &pl,
+                        p1(P::StrLen, var(&pv)),
+                        if_else(
+                            p2(P::Lt, var(&sl), var(&pl)),
+                            bool_lit(false),
+                            app(eq, vec![slice, var(&pv)]),
+                        ),
+                    ),
+                ),
+            ),
+        );
+        TypedExpr::scalar(body).of_type(&Ty::con(BOOL))
     }
 }
 

@@ -312,14 +312,21 @@ impl LowerCtx {
         let name = base.collect_text();
         let name = name.split('<').next().unwrap_or_default();
         let path: Vec<String> = name.split('.').map(|p| p.trim().to_owned()).collect();
-        let constructor = self
-            .resolve_name(&path)
-            .filter(|r| self.is_class_constructor(r.symbol()))
-            .ok_or_else(unsupported)?;
         let arg = clause.child_rule("Atomic").ok_or_else(unsupported)?;
         if clause.has_token("as") || clause.has_token("with") {
             return Err(unsupported());
         }
+        let Some(constructor) = self
+            .resolve_name(&path)
+            .filter(|r| self.is_class_constructor(r.symbol()))
+        else {
+            let is_attribute = matches!(path.as_slice(), [a] if a == "Attribute")
+                || matches!(path.as_slice(), [s, a] if s == "System" && a == "Attribute");
+            if is_attribute && arg.collect_text().trim() == "()" {
+                return Ok(unit());
+            }
+            return Err(unsupported());
+        };
         let args = if arg.collect_text().trim() == "()" {
             vec![TypedExpr::scalar(unit())]
         } else {
@@ -500,7 +507,9 @@ impl LowerCtx {
         let name = clause.child_rule("Type").map(CstNode::collect_text);
         let name = name.unwrap_or_default();
         let name = name.split('<').next().unwrap_or_default().trim();
-        let is_class = self.lookup_type_info(name).is_some_and(|i| i.is_class());
+        let is_attribute = matches!(name, "Attribute" | "System.Attribute")
+            && self.lookup_type_info(name).is_none();
+        let is_class = is_attribute || self.lookup_type_info(name).is_some_and(|i| i.is_class());
         if !is_class {
             return Err(error_at(
                 clause,
