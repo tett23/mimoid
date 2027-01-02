@@ -73,19 +73,14 @@ if [ ! -s "$tmp/executables.tsv" ] || [ ! -d "$tmp/files" ]; then
   exit 1
 fi
 
-# Move extracted files inside the same filesystem to avoid duplicating GBs of binaries.
-if [ -d "$tmp/files/deps" ]; then
-  mkdir -p "$dest_debug/deps"
-  for item in "$tmp/files/deps"/*; do
-    [ -e "$item" ] || continue
-    mv -f "$item" "$dest_debug/deps/"
+# Move extracted files inside the same filesystem (preserving any existing Cargo dirs like build/).
+(
+  cd "$tmp/files"
+  find . \( -type f -o -type l \) | while IFS= read -r rel; do
+    mkdir -p "$dest_debug/$(dirname "$rel")"
+    mv -f "$rel" "$dest_debug/$rel"
   done
-  rmdir "$tmp/files/deps"
-fi
-for item in "$tmp/files"/*; do
-  [ -e "$item" ] || continue
-  mv -f "$item" "$dest_debug/"
-done
+)
 mv -f "$tmp/executables.tsv" "$dest_debug/executables.tsv"
 
 while IFS='	' read -r kind name rel; do
