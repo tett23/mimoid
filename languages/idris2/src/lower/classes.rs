@@ -38,7 +38,7 @@ fn layout(t: &Tables, iface: &str) -> Option<DictLayout> {
 }
 
 /// The number of explicit arguments of a type.
-fn explicit_arity(t: &Ty) -> usize {
+pub(super) fn explicit_arity(t: &Ty) -> usize {
     match t {
         Ty::Pi {
             implicit: true,
@@ -994,6 +994,30 @@ impl LowerCtx {
                     .unwrap_or_default();
                 let passed_imps: Vec<(usize, super::implicits::ImplicitParam)> =
                     m_imps.iter().cloned().enumerate().collect();
+                if args.is_empty()
+                    && let Some(kept_imps) = self
+                        .decisions
+                        .kept_fn_implicits
+                        .get(&nm.span.start.offset)
+                        .cloned()
+                {
+                    let exp_arity = explicit_arity(&mty);
+                    return Some(self.lower_kept_fn_closure(
+                        nm,
+                        &kept_imps,
+                        &m_imps,
+                        &passed_imps,
+                        Vec::new(),
+                        Some(&mty),
+                        braces,
+                        exp_arity,
+                        None,
+                        None,
+                        Some(v),
+                        env,
+                        scope,
+                    ));
+                }
                 let (imp_exprs, lets) = match self.lower_passed_implicits(
                     nm,
                     &passed_imps,

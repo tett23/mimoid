@@ -204,6 +204,10 @@ pub(super) struct Decisions {
     pub(super) default_exprs: BTreeMap<(usize, usize), CstNode>,
     /// Needed-implicits for local functions (`where` / `let`), keyed by first clause/binder offset (ADR 0336).
     pub(super) local_fn_implicits: BTreeMap<usize, (Vec<ImplicitParam>, Vec<bool>)>,
+    /// Trailing eligible implicit parameters kept when passing a function as a value (ADR 0336 Stage 4).
+    pub(super) kept_fn_implicits: BTreeMap<usize, Vec<ImplicitParam>>,
+    /// Implicit parameters and explicit arity for a local `Binding::Val` with function type (ADR 0336 Stage 4).
+    pub(super) local_val_implicits: BTreeMap<usize, (Vec<ImplicitParam>, usize)>,
 }
 
 impl Decisions {
@@ -322,7 +326,17 @@ impl LowerCtx {
             .get(index)
             .map(Vec::as_slice)
             .unwrap_or(&[]);
-        if imps.is_empty() {
+        let want_imps = tc
+            .expected_fn_tys
+            .get(&key(nm))
+            .cloned()
+            .filter(|_| all_args.is_empty())
+            .map(|w| {
+                let norm = normalize_ty(&tc.t, &tc.s.apply(&w));
+                implicits::extract_fn_implicits(&norm, &[])
+            })
+            .unwrap_or_default();
+        if imps.is_empty() && want_imps.is_empty() {
             return Ok(method_type(tc, info, index));
         }
         let map: BTreeMap<String, Ty> = info
@@ -334,8 +348,17 @@ impl LowerCtx {
         let args = info.iface.params.iter().map(|p| map[p].clone()).collect();
         let mty = info.iface.methods[index].1.subst_vars(&map);
         let need = vec![true; imps.len()];
-        let (ty, _) =
-            self.instantiate_fn_call(tc, nm, imps, &need, &FnType::plain(mty), &[], all_args, env)?;
+        let (ty, _) = self.instantiate_fn_call_with_wanted(
+            tc,
+            nm,
+            imps,
+            &need,
+            &FnType::plain(mty),
+            &[],
+            all_args,
+            env,
+            &want_imps,
+        )?;
         Ok((ty, args))
     }
 }
@@ -527,6 +550,12 @@ struct Tc {
     local_imp_map: BTreeMap<String, (usize, Vec<ImplicitParam>, Vec<bool>)>,
     /// Accumulated per-local-fn-offset `(imps, needed)` to drain into `Decisions` at `tc_finish`.
     local_fn_implicits: BTreeMap<usize, (Vec<ImplicitParam>, Vec<bool>)>,
+    /// Trailing eligible implicits kept for function values, drained into `Decisions` (ADR 0336).
+    kept_fn_implicits: BTreeMap<usize, Vec<ImplicitParam>>,
+    /// Local `Binding::Val` calls whose type has eligible implicits (ADR 0336).
+    local_val_implicits: BTreeMap<usize, (Vec<ImplicitParam>, usize)>,
+    /// Expected types at checked expression nodes (keyed by `key(core(node))`) for Stage 4 fn values.
+    expected_fn_tys: BTreeMap<usize, Ty>,
 }
 
 impl Tc {
@@ -570,6 +599,9 @@ impl Tc {
             call_implicits: Vec::new(),
             local_imp_map: BTreeMap::new(),
             local_fn_implicits: BTreeMap::new(),
+            kept_fn_implicits: BTreeMap::new(),
+            local_val_implicits: BTreeMap::new(),
+            expected_fn_tys: BTreeMap::new(),
         }
     }
 
@@ -612,6 +644,9 @@ impl Tc {
             call_implicits: Vec::new(),
             local_imp_map: self.local_imp_map.clone(),
             local_fn_implicits: BTreeMap::new(),
+            kept_fn_implicits: BTreeMap::new(),
+            local_val_implicits: BTreeMap::new(),
+            expected_fn_tys: BTreeMap::new(),
         }
     }
 
@@ -815,9 +850,64 @@ impl Tc {
     fn check_ty_at(&mut self, node: &CstNode, expected: &Ty, actual: &Ty) -> Result<(), String> {
         let mut exp = self.s.shallow(expected);
         let mut act = self.s.shallow(actual);
+        let strip_ineligible = |s: &Subst, mut t: Ty| {
+            while let Ty::Pi {
+                implicit: true,
+                name,
+                quantity,
+                dom,
+                cod,
+            } = t.clone()
+            {
+                if implicits::is_eligible_implicit(name.as_deref(), quantity, &dom) {
+                    break;
+                }
+                t = s.shallow(&cod);
+            }
+            t
+        };
+        let has_implicit_pi = |t: &Ty| {
+            fn go(t: &Ty) -> bool {
+                match t {
+                    Ty::Pi { implicit: true, .. } => true,
+                    Ty::Pi { dom, cod, .. } => go(dom) || go(cod),
+                    _ => false,
+                }
+            }
+            go(t)
+        };
+        exp = strip_ineligible(&self.s, exp);
+        act = strip_ineligible(&self.s, act);
+        if let (
+            Ty::Pi {
+                implicit: false,
+                name: e_name,
+                dom: e_dom,
+                cod: e_cod,
+                ..
+            },
+            Ty::Pi {
+                implicit: false,
+                name: a_name,
+                dom: a_dom,
+                cod: a_cod,
+                ..
+            },
+        ) = (&exp, &act)
+            && (has_implicit_pi(e_dom) || has_implicit_pi(a_dom))
+        {
+            self.check_ty_at(node, e_dom, a_dom)?;
+            let a_cod = match (e_name, a_name) {
+                (Some(en), Some(an)) if en != an => {
+                    a_cod.subst_vars(&BTreeMap::from([(an.clone(), Ty::var(en))]))
+                }
+                _ => (**a_cod).clone(),
+            };
+            return self.check_ty_at(node, e_cod, &a_cod);
+        }
         if !matches!(exp, Ty::Pi { implicit: true, .. }) {
             act = self.skip_implicits(act);
-            return self.supply(node, expected, &act);
+            return self.supply(node, &exp, &act);
         }
         if !matches!(act, Ty::Pi { implicit: true, .. }) {
             while let Ty::Pi {
@@ -829,6 +919,32 @@ impl Tc {
                 exp = self.s.shallow(&cod);
             }
             return self.supply(node, &exp, &act);
+        }
+        if let (
+            Ty::Pi {
+                implicit: true,
+                name: e_name,
+                dom: e_dom,
+                cod: e_cod,
+                ..
+            },
+            Ty::Pi {
+                implicit: true,
+                name: a_name,
+                dom: a_dom,
+                cod: a_cod,
+                ..
+            },
+        ) = (&exp, &act)
+        {
+            self.unify_at(node, e_dom, a_dom)?;
+            let a_cod = match (e_name, a_name) {
+                (Some(en), Some(an)) if en != an => {
+                    a_cod.subst_vars(&BTreeMap::from([(an.clone(), Ty::var(en))]))
+                }
+                _ => (**a_cod).clone(),
+            };
+            return self.check_ty_at(node, e_cod, &a_cod);
         }
         self.unify_at(node, expected, actual)
     }
@@ -1762,6 +1878,12 @@ impl LowerCtx {
         decisions
             .local_fn_implicits
             .extend(std::mem::take(&mut tc.local_fn_implicits));
+        decisions
+            .kept_fn_implicits
+            .extend(std::mem::take(&mut tc.kept_fn_implicits));
+        decisions
+            .local_val_implicits
+            .extend(std::mem::take(&mut tc.local_val_implicits));
         decisions.names.extend(std::mem::take(&mut tc.decided));
         for (fn_key, fn_ty) in std::mem::take(&mut tc.local_fns) {
             if fn_returns_io(&tc.t, Some(&tc.s), &fn_ty) {
@@ -4233,6 +4355,27 @@ impl LowerCtx {
         expected: &Ty,
         env: &Env,
     ) -> Result<(), String> {
+        let exp_key = key(core(node));
+        let prev_exp = tc.expected_fn_tys.insert(exp_key, expected.clone());
+        let res = self.tc_check_inner(tc, node, expected, env);
+        match prev_exp {
+            Some(old) => {
+                tc.expected_fn_tys.insert(exp_key, old);
+            }
+            None => {
+                tc.expected_fn_tys.remove(&exp_key);
+            }
+        }
+        res
+    }
+
+    fn tc_check_inner(
+        &mut self,
+        tc: &mut Tc,
+        node: &CstNode,
+        expected: &Ty,
+        env: &Env,
+    ) -> Result<(), String> {
         tc.want(node, expected);
         if self.tc_type_tuple(tc, node, expected, env)? {
             return Ok(());
@@ -5744,6 +5887,22 @@ impl LowerCtx {
         all_args: &[&CstNode],
         env: &Env,
     ) -> Result<(Ty, Vec<Constraint>), String> {
+        self.instantiate_fn_call_with_wanted(tc, nm, imps, needed, f, keep, all_args, env, &[])
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn instantiate_fn_call_with_wanted(
+        &mut self,
+        tc: &mut Tc,
+        nm: &CstNode,
+        imps: &[ImplicitParam],
+        needed: &[bool],
+        f: &FnType,
+        keep: &[String],
+        all_args: &[&CstNode],
+        env: &Env,
+        wanted_imps: &[ImplicitParam],
+    ) -> Result<(Ty, Vec<Constraint>), String> {
         let mut cvars = Vec::new();
         for c in &f.constraints {
             for a in &c.args {
@@ -5779,6 +5938,20 @@ impl LowerCtx {
         let (named_braces, _) = implicits::extract_brace_args(all_args);
         let t = tc.t.clone();
         let call_key = key(nm);
+        let keep_from = if !wanted_imps.is_empty() && wanted_imps.len() <= imps.len() {
+            let from = imps.len() - wanted_imps.len();
+            let none_given_in_tail = imps[from..]
+                .iter()
+                .all(|imp| !named_braces.iter().any(|(n, _)| n == &imp.name));
+            if none_given_in_tail {
+                tc.kept_fn_implicits.insert(call_key, wanted_imps.to_vec());
+                Some(from)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let mut imp_idx = 0usize;
         let mut left_params: Vec<(String, Ty)> = Vec::new();
         #[allow(clippy::too_many_arguments)]
@@ -5792,6 +5965,7 @@ impl LowerCtx {
             needed: &[bool],
             named_braces: &[(String, Option<&CstNode>)],
             env: &Env,
+            keep_from: Option<usize>,
             imp_idx: &mut usize,
             left_params: &mut Vec<(String, Ty)>,
             ty: Ty,
@@ -5805,9 +5979,21 @@ impl LowerCtx {
                     dom,
                     cod,
                 } => {
-                    let dom_inst = dom.subst_vars(subst);
-                    let meta = tc.s.fresh();
                     if implicits::is_eligible_implicit(name.as_deref(), quantity, &dom) {
+                        if let Some(kf) = keep_from
+                            && *imp_idx >= kf
+                        {
+                            return Ok(Ty::Pi {
+                                name,
+                                implicit: true,
+                                quantity,
+                                dom,
+                                cod,
+                            }
+                            .subst_vars(subst));
+                        }
+                        let dom_inst = dom.subst_vars(subst);
+                        let meta = tc.s.fresh();
                         let idx = *imp_idx;
                         *imp_idx += 1;
                         if let Some(imp) = imps.get(idx) {
@@ -5868,7 +6054,28 @@ impl LowerCtx {
                             }
                             left_params.push((imp.name.clone(), dom_inst));
                         }
+                        let mut inner = subst.clone();
+                        if let Some(n) = name {
+                            inner.insert(n, meta);
+                        }
+                        return inst_spine(
+                            this,
+                            tc,
+                            t,
+                            call_key,
+                            nm,
+                            imps,
+                            needed,
+                            named_braces,
+                            env,
+                            keep_from,
+                            imp_idx,
+                            left_params,
+                            *cod,
+                            &inner,
+                        );
                     }
+                    let meta = tc.s.fresh();
                     let mut inner = subst.clone();
                     if let Some(n) = name {
                         inner.insert(n, meta);
@@ -5883,6 +6090,7 @@ impl LowerCtx {
                         needed,
                         named_braces,
                         env,
+                        keep_from,
                         imp_idx,
                         left_params,
                         *cod,
@@ -5914,6 +6122,7 @@ impl LowerCtx {
                         needed,
                         named_braces,
                         env,
+                        None,
                         imp_idx,
                         left_params,
                         *cod,
@@ -5940,6 +6149,7 @@ impl LowerCtx {
             needed,
             &named_braces,
             env,
+            keep_from,
             &mut imp_idx,
             &mut left_params,
             fty,
@@ -5970,20 +6180,71 @@ impl LowerCtx {
         vals: &[&CstNode],
         all_args: &[&CstNode],
     ) -> Result<Ty, String> {
+        let want_imps = || {
+            if !vals.is_empty() {
+                return Vec::new();
+            }
+            tc.expected_fn_tys
+                .get(&key(nm))
+                .map(|w| {
+                    let norm = normalize_ty(&tc.t, &tc.s.apply(w));
+                    implicits::extract_fn_implicits(&norm, &[])
+                })
+                .unwrap_or_default()
+        };
         if let Some(l) = env.get(raw) {
-            return Ok(match l.clone() {
-                Local::Mono(t) => t,
-                Local::Dependent(t, _) => settled(&tc.t, &t),
-                Local::Poly(f) => {
-                    if let Some((_, imps, need)) = tc.local_imp_map.get(raw).cloned() {
-                        let (ty, _) =
-                            self.instantiate_fn_call(tc, nm, &imps, &need, &f, &[], all_args, env)?;
-                        ty
+            return match l.clone() {
+                Local::Mono(t) | Local::Dependent(t, _) => {
+                    let t = if matches!(l, Local::Dependent(..)) {
+                        settled(&tc.t, &t)
                     } else {
-                        tc.instantiate(&f).0
+                        t
+                    };
+                    let imps = implicits::extract_fn_implicits(&t, &[]);
+                    if imps.is_empty() {
+                        Ok(t)
+                    } else {
+                        let wimps = want_imps();
+                        let need = vec![true; imps.len()];
+                        if wimps.is_empty() || wimps.len() > imps.len() {
+                            let exp_ar = super::classes::explicit_arity(&t);
+                            tc.local_val_implicits
+                                .insert(key(nm), (imps.clone(), exp_ar));
+                        }
+                        self.instantiate_fn_call_with_wanted(
+                            tc,
+                            nm,
+                            &imps,
+                            &need,
+                            &FnType::plain(t),
+                            &[],
+                            all_args,
+                            env,
+                            &wimps,
+                        )
+                        .map(|(ty, _)| ty)
                     }
                 }
-            });
+                Local::Poly(f) => {
+                    if let Some((_, imps, need)) = tc.local_imp_map.get(raw).cloned() {
+                        let wimps = want_imps();
+                        let (ty, _) = self.instantiate_fn_call_with_wanted(
+                            tc,
+                            nm,
+                            &imps,
+                            &need,
+                            &f,
+                            &[],
+                            all_args,
+                            env,
+                            &wimps,
+                        )?;
+                        Ok(ty)
+                    } else {
+                        Ok(tc.instantiate(&f).0)
+                    }
+                }
+            };
         }
         if split_qualified(raw).is_none()
             && let Some(sym) = self.function_of_another_namespace(nm, raw)
@@ -6066,8 +6327,10 @@ impl LowerCtx {
                             .get(&sym)
                             .cloned()
                             .unwrap_or_default();
-                    let (mut ty, cs) =
-                        self.instantiate_fn_call(tc, nm, &imps, &need, &f, &keep, all_args, env)?;
+                    let wimps = want_imps();
+                    let (mut ty, cs) = self.instantiate_fn_call_with_wanted(
+                        tc, nm, &imps, &need, &f, &keep, all_args, env, &wimps,
+                    )?;
                     if !vals.is_empty() && tc.t.dependent_types.contains_key(&sym) {
                         let t = tc.t.clone();
                         ty = self.applied_type(&t, &ty, vals, env);

@@ -3813,6 +3813,100 @@ impl LowerCtx {
     }
 
     #[allow(clippy::too_many_arguments)]
+    pub(super) fn lower_kept_fn_closure(
+        &mut self,
+        nm: &CstNode,
+        kept_imps: &[implicits::ImplicitParam],
+        all_imps: &[implicits::ImplicitParam],
+        passed_imps: &[(usize, implicits::ImplicitParam)],
+        fixed_prefix: Vec<FrontendExpr>,
+        fn_ty: Option<&mimoid_lang_common::types::Ty>,
+        braces: &[&CstNode],
+        explicit_arity: usize,
+        mask: Option<&[bool]>,
+        direct_sym: Option<(&str, bool)>,
+        closure_expr: Option<FrontendExpr>,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<TypedExpr, String> {
+        let keep_from = all_imps.len().saturating_sub(kept_imps.len());
+        let prefix_passed: Vec<(usize, implicits::ImplicitParam)> = passed_imps
+            .iter()
+            .filter(|(idx, _)| *idx < keep_from)
+            .cloned()
+            .collect();
+        let (prefix_imp_exprs, lets) = self.lower_passed_implicits(
+            nm,
+            &prefix_passed,
+            all_imps,
+            fn_ty,
+            braces,
+            &mut [],
+            env,
+            scope,
+        )?;
+        let mut captures: Vec<(String, FrontendExpr)> = Vec::new();
+        let mut cap_scope = BTreeSet::new();
+        let mut capture = |fresh: &mut Fresh, pfx: &str, e: FrontendExpr| {
+            let v = fresh.fresh(pfx);
+            cap_scope.insert(v.clone());
+            captures.push((v.clone(), e));
+            var(&v)
+        };
+        let mut call_args: Vec<FrontendExpr> = Vec::new();
+        for p in fixed_prefix {
+            call_args.push(capture(&mut self.fresh, "_kfx", p));
+        }
+        let kept_vars: Vec<String> = (0..kept_imps.len())
+            .map(|i| self.fresh.fresh(&format!("_ki{i}")))
+            .collect();
+        let mut pref_it = prefix_imp_exprs.into_iter();
+        for (idx, _) in passed_imps {
+            if *idx < keep_from {
+                if let Some(e) = pref_it.next() {
+                    call_args.push(capture(&mut self.fresh, "_kip", e));
+                }
+            } else {
+                call_args.push(var(&kept_vars[*idx - keep_from]));
+            }
+        }
+        let exp_vars: Vec<String> = (0..explicit_arity)
+            .map(|i| self.fresh.fresh(&format!("_kp{i}")))
+            .collect();
+        for (i, pv) in exp_vars.iter().enumerate() {
+            if !mask.is_some_and(|m| m.get(i).copied().unwrap_or(false)) {
+                call_args.push(var(pv));
+            }
+        }
+        let body = if let Some((sym, returns_io)) = direct_sym {
+            if returns_io {
+                self.wrap_io_call(sym, call_args)
+            } else {
+                app(sym.to_owned(), call_args)
+            }
+        } else {
+            let fv = capture(
+                &mut self.fresh,
+                "_kfn",
+                closure_expr.expect("direct_sym or closure_expr"),
+            );
+            call_closure(fv, call_args)
+        };
+        let mut params = kept_vars;
+        params.extend(exp_vars);
+        let lam = self.lift_closure(params, body, &cap_scope);
+        let with_caps = captures
+            .into_iter()
+            .rev()
+            .fold(lam, |acc, (v, rhs)| let_in(v, rhs, acc));
+        let wrapped = lets
+            .into_iter()
+            .rev()
+            .fold(with_caps, |acc, (v, rhs)| let_in(v, rhs, acc));
+        Ok(TypedExpr::scalar(wrapped))
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn lower_one_passed_implicit(
         &mut self,
         nm: &CstNode,
@@ -4130,6 +4224,30 @@ impl LowerCtx {
                             mimoid_lang_common::types::Ty::Undetermined,
                         )
                     });
+                if args.is_empty()
+                    && let Some(kept_imps) = self
+                        .decisions
+                        .kept_fn_implicits
+                        .get(&nm.span.start.offset)
+                        .cloned()
+                {
+                    let caps_exprs: Vec<FrontendExpr> = caps.iter().map(var).collect();
+                    return self.lower_kept_fn_closure(
+                        nm,
+                        &kept_imps,
+                        &all_imps,
+                        &passed_imps,
+                        caps_exprs,
+                        (!all_imps.is_empty()).then_some(&fn_ty),
+                        braces,
+                        arity,
+                        None,
+                        Some((&sym, returns_io)),
+                        None,
+                        env,
+                        scope,
+                    );
+                }
                 let (imp_exprs, lets) = self.lower_passed_implicits(
                     nm,
                     &passed_imps,
@@ -4189,6 +4307,89 @@ impl LowerCtx {
                 }
             }
             Resolved::Local(Binding::Val { var: v, .. }) => {
+                if args.is_empty()
+                    && let Some(kept_imps) = self
+                        .decisions
+                        .kept_fn_implicits
+                        .get(&nm.span.start.offset)
+                        .cloned()
+                {
+                    let (all_imps, exp_ar) = self
+                        .decisions
+                        .local_val_implicits
+                        .get(&nm.span.start.offset)
+                        .cloned()
+                        .unwrap_or_else(|| (kept_imps.clone(), 0));
+                    let passed: Vec<(usize, implicits::ImplicitParam)> =
+                        all_imps.iter().cloned().enumerate().collect();
+                    return self.lower_kept_fn_closure(
+                        nm,
+                        &kept_imps,
+                        &all_imps,
+                        &passed,
+                        Vec::new(),
+                        None,
+                        braces,
+                        exp_ar,
+                        None,
+                        None,
+                        Some(var(&v)),
+                        env,
+                        scope,
+                    );
+                }
+                if let Some((imps, exp_ar)) = self
+                    .decisions
+                    .local_val_implicits
+                    .get(&nm.span.start.offset)
+                    .cloned()
+                {
+                    let passed: Vec<(usize, implicits::ImplicitParam)> =
+                        imps.iter().cloned().enumerate().collect();
+                    let (imp_exprs, lets) = self.lower_passed_implicits(
+                        nm, &passed, &imps, None, braces, &mut args, env, scope,
+                    )?;
+                    let wrap = |e: FrontendExpr| {
+                        lets.into_iter()
+                            .rev()
+                            .fold(e, |body, (vn, rhs)| let_in(vn, rhs, body))
+                    };
+                    if args.len() < exp_ar {
+                        let mut all_given = imp_exprs;
+                        all_given.extend(args.into_iter().map(|a| a.expr));
+                        let rem = exp_ar - (all_given.len() - imps.len());
+                        let mut cscope = BTreeSet::new();
+                        let fv = self.fresh.fresh("_vf");
+                        cscope.insert(fv.clone());
+                        let mut cap_binds = Vec::with_capacity(all_given.len());
+                        let mut cargs = Vec::with_capacity(all_given.len() + rem);
+                        for ge in all_given {
+                            let gv = self.fresh.fresh("_vg");
+                            cscope.insert(gv.clone());
+                            cargs.push(var(&gv));
+                            cap_binds.push((gv, ge));
+                        }
+                        let ps: Vec<String> = (0..rem)
+                            .map(|i| self.fresh.fresh(&format!("_vp{i}")))
+                            .collect();
+                        cargs.extend(ps.iter().map(var));
+                        let lam = self.lift_closure(ps, call_closure(var(&fv), cargs), &cscope);
+                        let mut out = let_in(fv, var(&v), lam);
+                        for (gv, ge) in cap_binds.into_iter().rev() {
+                            out = let_in(gv, ge, out);
+                        }
+                        return Ok(TypedExpr::scalar(wrap(out)));
+                    }
+                    let mut all_args = imp_exprs;
+                    all_args.extend(args.into_iter().map(|a| a.expr));
+                    let call = call_closure(var(v), all_args);
+                    let expr = if mode == IoMode::Run {
+                        self.run_action(call)
+                    } else {
+                        call
+                    };
+                    return Ok(TypedExpr::scalar(wrap(expr)));
+                }
                 let call = call_closure(var(v), args.into_iter().map(|a| a.expr).collect());
                 Ok(TypedExpr::scalar(if mode == IoMode::Run {
                     self.run_action(call)
@@ -4277,6 +4478,30 @@ impl LowerCtx {
                     .cloned()
                     .unwrap_or_default();
                 let fn_ty = self.tables.fn_types.get(&sym).map(|f| f.ty.clone());
+                if args.is_empty()
+                    && let Some(kept_imps) = self
+                        .decisions
+                        .kept_fn_implicits
+                        .get(&nm.span.start.offset)
+                        .cloned()
+                {
+                    let mask = self.erasure_mask(&sym);
+                    return self.lower_kept_fn_closure(
+                        nm,
+                        &kept_imps,
+                        &all_imps,
+                        &passed_imps,
+                        a_exprs,
+                        fn_ty.as_ref(),
+                        braces,
+                        arity,
+                        mask.as_deref(),
+                        Some((&sym, returns_io)),
+                        None,
+                        env,
+                        scope,
+                    );
+                }
                 let (imp_exprs, lets) = self.lower_passed_implicits(
                     nm,
                     &passed_imps,
@@ -5348,6 +5573,29 @@ impl LowerCtx {
                         .cloned()
                         .unwrap_or_default();
                     let fn_ty = self.tables.fn_types.get(&sym).map(|f| f.ty.clone());
+                    if let Some(kept_imps) = self
+                        .decisions
+                        .kept_fn_implicits
+                        .get(&nm.span.start.offset)
+                        .cloned()
+                    {
+                        let mask = self.erasure_mask(&sym);
+                        return self.lower_kept_fn_closure(
+                            nm,
+                            &kept_imps,
+                            &all_imps,
+                            &passed_imps,
+                            prefix,
+                            fn_ty.as_ref(),
+                            &[],
+                            arity,
+                            mask.as_deref(),
+                            Some((&sym, returns_io)),
+                            None,
+                            env,
+                            scope,
+                        );
+                    }
                     let (imp_exprs, lets) = self.lower_passed_implicits(
                         nm,
                         &passed_imps,
@@ -6130,6 +6378,90 @@ impl LowerCtx {
     ) -> Result<TypedExpr, String> {
         Ok(match b {
             Binding::Val { var: v, is_float } => {
+                if let Some(kept_imps) = self
+                    .decisions
+                    .kept_fn_implicits
+                    .get(&nm.span.start.offset)
+                    .cloned()
+                {
+                    let (all_imps, exp_ar) = self
+                        .decisions
+                        .local_val_implicits
+                        .get(&nm.span.start.offset)
+                        .cloned()
+                        .unwrap_or_else(|| (kept_imps.clone(), 0));
+                    let passed: Vec<(usize, implicits::ImplicitParam)> =
+                        all_imps.iter().cloned().enumerate().collect();
+                    return self.lower_kept_fn_closure(
+                        nm,
+                        &kept_imps,
+                        &all_imps,
+                        &passed,
+                        Vec::new(),
+                        None,
+                        &[],
+                        exp_ar,
+                        None,
+                        None,
+                        Some(var(v)),
+                        env,
+                        scope,
+                    );
+                }
+                if let Some((imps, exp_ar)) = self
+                    .decisions
+                    .local_val_implicits
+                    .get(&nm.span.start.offset)
+                    .cloned()
+                {
+                    let passed: Vec<(usize, implicits::ImplicitParam)> =
+                        imps.iter().cloned().enumerate().collect();
+                    let (imp_exprs, lets) = self.lower_passed_implicits(
+                        nm,
+                        &passed,
+                        &imps,
+                        None,
+                        &[],
+                        &mut [],
+                        env,
+                        scope,
+                    )?;
+                    let wrap = |e: FrontendExpr| {
+                        lets.into_iter()
+                            .rev()
+                            .fold(e, |body, (vn, rhs)| let_in(vn, rhs, body))
+                    };
+                    if exp_ar > 0 {
+                        let mut cscope = BTreeSet::new();
+                        let fv = self.fresh.fresh("_vf");
+                        cscope.insert(fv.clone());
+                        let mut cap_binds = Vec::with_capacity(imp_exprs.len());
+                        let mut cargs = Vec::with_capacity(imp_exprs.len() + exp_ar);
+                        for ge in imp_exprs {
+                            let gv = self.fresh.fresh("_vg");
+                            cscope.insert(gv.clone());
+                            cargs.push(var(&gv));
+                            cap_binds.push((gv, ge));
+                        }
+                        let ps: Vec<String> = (0..exp_ar)
+                            .map(|i| self.fresh.fresh(&format!("_vp{i}")))
+                            .collect();
+                        cargs.extend(ps.iter().map(var));
+                        let lam = self.lift_closure(ps, call_closure(var(&fv), cargs), &cscope);
+                        let mut out = let_in(fv, var(v), lam);
+                        for (gv, ge) in cap_binds.into_iter().rev() {
+                            out = let_in(gv, ge, out);
+                        }
+                        return Ok(TypedExpr::scalar(wrap(out)));
+                    }
+                    let call = call_closure(var(v), imp_exprs);
+                    let expr = if mode == IoMode::Run {
+                        self.run_action(call)
+                    } else {
+                        call
+                    };
+                    return Ok(TypedExpr::scalar(wrap(expr)));
+                }
                 if mode == IoMode::Run {
                     TypedExpr::scalar(self.run_action(var(v)))
                 } else {
@@ -6158,6 +6490,29 @@ impl LowerCtx {
                             mimoid_lang_common::types::Ty::Undetermined,
                         )
                     });
+                if let Some(kept_imps) = self
+                    .decisions
+                    .kept_fn_implicits
+                    .get(&nm.span.start.offset)
+                    .cloned()
+                {
+                    let caps_exprs: Vec<FrontendExpr> = caps.iter().map(var).collect();
+                    return self.lower_kept_fn_closure(
+                        nm,
+                        &kept_imps,
+                        &all_imps,
+                        &passed_imps,
+                        caps_exprs,
+                        (!all_imps.is_empty()).then_some(&fn_ty),
+                        &[],
+                        *arity,
+                        None,
+                        Some((sym, *returns_io)),
+                        None,
+                        env,
+                        scope,
+                    );
+                }
                 let (imp_exprs, lets) = self.lower_passed_implicits(
                     nm,
                     &passed_imps,
