@@ -240,6 +240,18 @@ pub(super) fn written_value(
                     args: Vec::new(),
                 });
             }
+            if matches!(cname.as_str(), "::" | "Cons")
+                && args.len() == 2
+                && find_ctor_sig(t, cname).is_none_or(|(_, ty)| ty == Ty::Undetermined)
+            {
+                return Some(HoleValue::Con {
+                    name: "Cons".to_owned(),
+                    args: vec![
+                        written_value(args[0], None, env, erased_locals, local_ids, shown_ids, t)?,
+                        written_value(args[1], None, env, erased_locals, local_ids, shown_ids, t)?,
+                    ],
+                });
+            }
             let (csym, cty) = find_ctor_sig(t, cname)?;
             let params = ctor_explicit_params(&cty);
             if args.len() != params.len() {

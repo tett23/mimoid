@@ -1803,7 +1803,7 @@ impl LowerCtx {
         tc.link_conses();
         tc.default_literals();
         improve_determining(tc)?;
-        let pending = std::mem::take(&mut tc.pending);
+        let mut pending = std::mem::take(&mut tc.pending);
         for p in &pending {
             if p.is_structural() {
                 self.try_settle_record(tc, p, true)?;
@@ -1875,6 +1875,12 @@ impl LowerCtx {
             tc.default_literals();
             improve_determining(tc)?;
             self.decide_list_lits(tc);
+        }
+        for p in std::mem::take(&mut tc.pending) {
+            if p.is_structural() {
+                self.try_settle_record(tc, &p, true)?;
+            }
+            pending.push(p);
         }
         self.decide_holes(tc, decisions);
         decisions
@@ -3990,7 +3996,7 @@ impl LowerCtx {
                         let wild = format!("%wild_{}", u.span.start.offset);
                         tc.local_ids.insert(wild.clone(), u.span.start.offset);
                         tc.erased_locals.remove(&wild);
-                        env.insert(wild, Local::Mono(expected.clone()));
+                        env.insert(wild.clone(), Local::Dependent(expected.clone(), Some(wild)));
                     }
                     return;
                 }

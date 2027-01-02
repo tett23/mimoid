@@ -184,7 +184,7 @@ pub(super) fn shift_cst_spans(node: &mut CstNode, shift: usize) {
 
 /// Parse a `default` expression snippet into a synthetic shifted `TypeExpr` CST node.
 pub(super) fn parse_default_expr(src: &str, shift: usize) -> Option<CstNode> {
-    let wrapped = format!("module _\n_ = {src}\n");
+    let wrapped = format!("module M\n_def = {src}\n");
     let root = parse(&wrapped).ok()?;
     let mut te = root
         .find_first("Definition")?

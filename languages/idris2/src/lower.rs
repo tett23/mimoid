@@ -920,6 +920,7 @@ impl LowerCtx {
     fn builtin_ctor(&mut self, name: &str) -> Option<(String, u32, usize)> {
         let fixed = match name {
             "Nil" => Some((TAG_NIL, 0)),
+            "Cons" => Some((TAG_CONS, 2)),
             "Nothing" => Some((TAG_NOTHING, 0)),
             "Just" => Some((TAG_JUST, 1)),
             "Left" => Some((TAG_LEFT, 1)),
