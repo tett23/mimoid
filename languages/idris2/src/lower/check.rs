@@ -41,10 +41,8 @@ const ARITHMETIC: [&str; 8] = ["+", "-", "*", "/", "div", "mod", "negate", "abs"
 const COMPARISONS: [&str; 6] = ["==", "/=", "<", "<=", ">", ">="];
 
 /// The built-in names that have a lowering and no type here.
-const UNTYPED: [&str; 22] = [
+const UNTYPED: [&str; 20] = [
     "insert",
-    "unsafePerformIO",
-    "fromPrim",
     "void",
     "believe_me",
     "prim__believe_me",
@@ -195,6 +193,8 @@ pub(super) struct Decisions {
     holes: BTreeMap<usize, HoleValue>,
     /// Indices of `%runElab` evidence manifest entries consumed during checking (ADR 0440).
     consumed_elab: BTreeSet<usize>,
+    /// Local functions whose declared or inferred result type is `IO` or `HasIO` (ADR 0334).
+    io_local_fns: BTreeSet<usize>,
 }
 
 impl Decisions {
@@ -277,6 +277,10 @@ impl Decisions {
 
     pub(super) fn operands(&self, n: &CstNode) -> (Option<Prim>, Option<Prim>) {
         self.operands.get(&key(n)).copied().unwrap_or_default()
+    }
+
+    pub(super) fn is_io_local_fn(&self, n: &CstNode) -> bool {
+        self.io_local_fns.contains(&key(n))
     }
 }
 
@@ -450,6 +454,10 @@ struct Tc {
     erased_locals: BTreeSet<String>,
     /// Indices of `%runElab` evidence entries consumed in this check unit (ADR 0440).
     consumed_elab: BTreeSet<usize>,
+    /// Local functions `(node_start, fn_ty)` to check for `IO` return type at `tc_finish` (ADR 0334).
+    local_fns: Vec<(usize, FnType)>,
+    /// Type variable names constrained by `HasIO` in the current function (ADR 0334).
+    has_io_vars: BTreeSet<String>,
 }
 
 impl Tc {
@@ -486,6 +494,8 @@ impl Tc {
             local_ids: BTreeMap::new(),
             erased_locals: BTreeSet::new(),
             consumed_elab: BTreeSet::new(),
+            local_fns: Vec::new(),
+            has_io_vars: BTreeSet::new(),
         }
     }
 
@@ -521,6 +531,8 @@ impl Tc {
             local_ids: BTreeMap::new(),
             erased_locals: BTreeSet::new(),
             consumed_elab: BTreeSet::new(),
+            local_fns: Vec::new(),
+            has_io_vars: self.has_io_vars.clone(),
         }
     }
 
@@ -1106,15 +1118,65 @@ fn last_name(ty: &Ty) -> Option<&str> {
     ty.head_con().and_then(|c| c.rsplit('.').next())
 }
 
-/// Whether `d` holds a built-in dictionary of `IO`, not counting `d` itself when `direct`.
-fn passes_io(d: &Dict, direct: bool) -> bool {
-    match d {
-        Dict::Param(_) => false,
-        Dict::Super { of, .. } => passes_io(of, direct),
-        Dict::Instance { symbol, args } => {
-            (!direct && symbol.starts_with("__bi_") && symbol.ends_with("_IO"))
-                || args.iter().any(|a| passes_io(a, false))
+/// Whether `f`'s result type (after all `Pi` binders) is `IO t` or `io t` for a `HasIO io`
+/// parameter (ADR 0334).
+pub(super) fn declared_returns_io(t: &Tables, f: &FnType) -> bool {
+    fn_returns_io(t, None, f)
+}
+
+fn collect_has_io_vars(t: &Tables, f: &FnType) -> BTreeSet<String> {
+    let is_has_io = |iface: &str| iface.rsplit('.').next() == Some("HasIO");
+    let mut vars: BTreeSet<String> = f
+        .constraints
+        .iter()
+        .filter(|c| is_has_io(&c.iface))
+        .filter_map(|c| match c.args.as_slice() {
+            [Ty::Var(v)] => Some(v.clone()),
+            _ => None,
+        })
+        .collect();
+    let mut cur = f.ty.clone();
+    loop {
+        let next = normalize_ty(t, &cur);
+        match next {
+            Ty::Pi {
+                implicit, dom, cod, ..
+            } => {
+                if implicit {
+                    let (head, args) = dom.spine();
+                    if let (Ty::Con(c), [Ty::Var(v)]) = (head, args.as_slice())
+                        && is_has_io(c)
+                    {
+                        vars.insert((*v).clone());
+                    }
+                }
+                cur = *cod;
+            }
+            _ => break,
         }
+    }
+    vars
+}
+
+fn fn_returns_io(t: &Tables, s: Option<&Subst>, f: &FnType) -> bool {
+    let has_io_vars = collect_has_io_vars(t, f);
+    let mut cur = f.ty.clone();
+    loop {
+        let next = normalize_ty(t, &cur);
+        match next {
+            Ty::Pi { cod, .. } => cur = *cod,
+            _ => break,
+        }
+    }
+    let applied = match s {
+        Some(sub) => sub.apply(&cur),
+        None => cur,
+    };
+    let res = normalize_ty(t, &applied);
+    match res.spine() {
+        (Ty::Con(c), args) => c.rsplit('.').next() == Some("IO") && !args.is_empty(),
+        (Ty::Var(v), args) => !args.is_empty() && has_io_vars.contains(v),
+        _ => false,
     }
 }
 
@@ -1123,10 +1185,17 @@ fn passes_io(d: &Dict, direct: bool) -> bool {
 /// is not in the tables, so that no given constraint is about its variable.
 fn runs_in_order(monad: &Ty, tc: &Tc, extra: &[(Constraint, Option<String>)]) -> bool {
     match monad {
-        Ty::Var(_) => !tc.givens[..tc.base_givens]
-            .iter()
-            .chain(extra.iter().map(|(g, _)| g))
-            .any(|g| g.args.contains(monad)),
+        Ty::Var(v) => {
+            tc.has_io_vars.contains(v)
+                || !tc.givens[..tc.base_givens]
+                    .iter()
+                    .chain(extra.iter().map(|(g, _)| g))
+                    .any(|g| g.args.contains(monad))
+                || tc.givens[..tc.base_givens]
+                    .iter()
+                    .chain(extra.iter().map(|(g, _)| g))
+                    .any(|g| g.iface.rsplit('.').next() == Some("HasIO") && g.args.contains(monad))
+        }
         m => matches!(last_name(m), Some("IO" | "Elab")),
     }
 }
@@ -1192,6 +1261,9 @@ impl LowerCtx {
                         givens,
                         super::is_stdlib_module(&self.module_path),
                     );
+                    if let Some(ref f) = fty {
+                        tc.has_io_vars = collect_has_io_vars(&t, f);
+                    }
                     // The block parameters are in scope in the clauses (ADR 0062).
                     self.enter_blocks(&sym);
                     let dependent = t.dependent_types.get(&sym);
@@ -1498,6 +1570,11 @@ impl LowerCtx {
         self.decide_list_lits(tc);
         self.decide_holes(tc, decisions);
         decisions.names.extend(std::mem::take(&mut tc.decided));
+        for (fn_key, fn_ty) in std::mem::take(&mut tc.local_fns) {
+            if fn_returns_io(&tc.t, Some(&tc.s), &fn_ty) {
+                decisions.io_local_fns.insert(fn_key);
+            }
+        }
         let interfaces = tc.t.interfaces();
         let str_metas = std::mem::take(&mut tc.str_lit_metas);
         let fs_iface = self.lookup_iface("FromString", &tc.t);
@@ -1939,21 +2016,23 @@ impl LowerCtx {
             Some(n) => resolve_named(&tc.t.instances, interfaces, &all_givens, &tc.s, n, c),
             None => resolve_in(&tc.t.instances, interfaces, &all_givens, &tc.s, c),
         };
-        // An action runs where it is written, so only a method that takes it at once may have
-        // the `Monad` of `IO`: a function would run its argument before the call, and once.
-        let method_name = if matches!(name, "<$>" | "$>" | "<$") {
-            "map"
-        } else {
-            name
-        };
-        let direct = interfaces
-            .get(&c.iface)
-            .is_some_and(|i| i.methods.iter().any(|(m, _)| m == method_name));
-        if r.as_ref().is_ok_and(|d| passes_io(d, direct)) {
-            let iface = c.iface.rsplit('.').next().unwrap_or(&c.iface);
-            return Err(format!(
-                "{line}:{col}: the `{iface}` of `IO` cannot be passed to `{name}`"
-            ));
+        if r.is_err() && named.is_none() && c.args.len() == 1 {
+            let iface_short = c.iface.rsplit('.').next().unwrap_or(&c.iface);
+            if matches!(iface_short, "Functor" | "Applicative" | "Monad") {
+                let arg0 = tc.s.apply(&c.args[0]);
+                if let Ty::Var(ref v) = arg0
+                    && (tc.has_io_vars.contains(v)
+                        || all_givens.iter().any(|g| {
+                            g.iface.rsplit('.').next() == Some("HasIO")
+                                && g.args.first().map(|a| tc.s.apply(a)) == Some(arg0.clone())
+                        }))
+                {
+                    return Ok(Dict::Instance {
+                        symbol: format!("__bi_{iface_short}_IO"),
+                        args: Vec::new(),
+                    });
+                }
+            }
         }
         r.map_err(|e| match e {
             ResolveError::NoInstance(c) => {
@@ -2785,14 +2864,18 @@ impl LowerCtx {
             env.insert(head.clone(), local);
         }
         for (head, group) in &groups {
-            let ty = claims
+            let fn_ty = claims
                 .get(head)
-                .map(|f| &f.ty)
-                .or(inferred.get(head))
-                .cloned();
+                .cloned()
+                .unwrap_or_else(|| FnType::plain(inferred[head].clone()));
+            tc.local_fns.push((key(group[0]), fn_ty.clone()));
+            let prev_has_io = tc.has_io_vars.clone();
+            tc.has_io_vars.extend(collect_has_io_vars(&t, &fn_ty));
+            let ty = Some(fn_ty.ty);
             for c in group {
                 self.tc_clause(tc, c, ty.clone(), None, &env)?;
             }
+            tc.has_io_vars = prev_has_io;
         }
         Ok(env)
     }
@@ -3969,8 +4052,8 @@ impl LowerCtx {
                         .child_rule("OpExpr")
                         .and_then(|o| o.child_rule("OpExprBase"))
                         .and_then(|o| o.child_rule("AppExpr"));
-                    let (local, mut cur) = if let Some(f) = claims.get(&head) {
-                        (Local::Poly(f.clone()), f.ty.clone())
+                    let (local, mut cur, fn_ty) = if let Some(f) = claims.get(&head) {
+                        (Local::Poly(f.clone()), f.ty.clone(), f.clone())
                     } else {
                         let args = app.map_or(0, |ae| {
                             ae.child_rules("ArgExpr")
@@ -3980,8 +4063,11 @@ impl LowerCtx {
                         });
                         let params = (0..args).map(|_| tc.fresh()).collect();
                         let ty = Ty::arrows(params, tc.fresh());
-                        (Local::Mono(ty.clone()), ty)
+                        (Local::Mono(ty.clone()), ty.clone(), FnType::plain(ty))
                     };
+                    let prev_has_io = tc.has_io_vars.clone();
+                    tc.has_io_vars.extend(collect_has_io_vars(&t, &fn_ty));
+                    tc.local_fns.push((key(binder), fn_ty));
                     let mut inner = env.clone();
                     inner.insert(head.clone(), local.clone());
                     if let Some(ae) = app {
@@ -4003,10 +4089,17 @@ impl LowerCtx {
                         }
                     }
                     self.tc_check(tc, rhs, &cur, &inner)?;
+                    tc.has_io_vars = prev_has_io;
                     env.insert(head, local);
                     continue;
                 }
-                let ann = (tes.len() > 1).then(|| self.read_ty(tes[0], &t));
+                let ann = (tes.len() > 1)
+                    .then(|| self.read_ty(tes[0], &t))
+                    .or_else(|| {
+                        clause_variable(lhs)
+                            .and_then(|n| claims.get(&n))
+                            .map(|f| f.ty.clone())
+                    });
                 let rty = match &ann {
                     Some(ann) if self.tc_type_tuple(tc, rhs, ann, &env)? => ann.clone(),
                     _ => {
@@ -5701,10 +5794,11 @@ fn builtin_ty(tc: &mut Tc, b: &str) -> Ty {
             let f = tc.fresh();
             Ty::arrow(a.clone(), Ty::app(f, a))
         }
-        "primIO" => {
+        "primIO" | "fromPrim" => {
             let f = tc.fresh();
             Ty::arrow(Ty::app(Ty::con("PrimIO"), a.clone()), Ty::app(f, a))
         }
+        "unsafePerformIO" => Ty::arrow(io(a.clone()), a),
         "finToNat" => {
             let n = tc.fresh();
             Ty::arrow(Ty::app(Ty::con("Fin"), n), Ty::con("Nat"))

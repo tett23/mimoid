@@ -236,7 +236,7 @@ impl LowerCtx {
         name: &str,
         x: TypedExpr,
     ) -> Result<TypedExpr, String> {
-        if let Some(r) = self.lower_decided_name(n, vec![x.clone()]) {
+        if let Some(r) = self.lower_decided_name(n, vec![x.clone()], super::IoMode::Make) {
             return r;
         }
         let ty = self.decisions.operands(n).0;

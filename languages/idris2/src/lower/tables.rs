@@ -2016,7 +2016,7 @@ impl LowerCtx {
         let context = h
             .context
             .iter()
-            .flat_map(|c| self.read_constraints_app_expr_bound(c, t, &bound))
+            .flat_map(|c| self.read_constraints_app_expr_bound(c, t, &bound).0)
             .collect();
         let mut vcs = Vec::new();
         for (name, te) in &h.value_contexts {
@@ -2972,14 +2972,27 @@ impl LowerCtx {
         let rest = te.child_rule("TypeExpr");
         match (sym.as_deref(), rest) {
             (Some("=>"), Some(rest)) => {
-                let cs = self.read_constraints_expr_bound(e, t, bound);
-                match constraints {
+                let (cs, has_io) = self.read_constraints_and_has_io(e, t, bound);
+                let has_cs = constraints.is_some();
+                let mut res = match constraints {
                     Some(v) => {
                         v.extend(cs);
                         self.read_te(rest, t, constraints, depth, bound)
                     }
                     None => self.read_te(rest, t, &mut None, depth, bound),
+                };
+                if has_cs {
+                    for arg in has_io.into_iter().rev() {
+                        res = Ty::Pi {
+                            name: None,
+                            implicit: true,
+                            quantity: Quantity::Zero,
+                            dom: Box::new(Ty::app(Ty::con("HasIO"), arg)),
+                            cod: Box::new(res),
+                        };
+                    }
                 }
+                res
             }
             (Some("->"), Some(rest)) => {
                 let dom = self.read_node_bound(e, t, depth, bound);
@@ -3001,8 +3014,17 @@ impl LowerCtx {
         t: &Tables,
         bound: &BTreeSet<String>,
     ) -> Vec<Constraint> {
+        self.read_constraints_and_has_io(e, t, bound).0
+    }
+
+    fn read_constraints_and_has_io(
+        &mut self,
+        e: &CstNode,
+        t: &Tables,
+        bound: &BTreeSet<String>,
+    ) -> (Vec<Constraint>, Vec<Ty>) {
         let Some(ae) = single_app_expr(e) else {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         };
         self.read_constraints_app_expr_bound(ae, t, bound)
     }
@@ -3012,12 +3034,19 @@ impl LowerCtx {
         ae: &CstNode,
         t: &Tables,
         bound: &BTreeSet<String>,
-    ) -> Vec<Constraint> {
+    ) -> (Vec<Constraint>, Vec<Ty>) {
+        let mut cs = Vec::new();
+        let mut has_io = Vec::new();
+        let mut push_one = |node: &CstNode| {
+            if let Some(c) = self.read_constraint_bound(node, t, bound) {
+                cs.push(c);
+            } else if let Some(arg) = self.read_erased_has_io_bound(node, t, bound) {
+                has_io.push(arg);
+            }
+        };
         if ae.child_rule("ArgExpr").is_some() {
-            return self
-                .read_constraint_bound(ae, t, bound)
-                .into_iter()
-                .collect();
+            push_one(ae);
+            return (cs, has_io);
         }
         if let Some(be) = ae
             .child_rule("SimpleExpr")
@@ -3031,13 +3060,33 @@ impl LowerCtx {
             {
                 tes.extend(net.child_rules("TypeExpr"));
             }
-            return tes
+            for node in tes
                 .into_iter()
                 .filter_map(|te| te.child_rule("Expr").and_then(single_app_expr))
-                .filter_map(|ae| self.read_constraint_bound(ae, t, bound))
-                .collect();
+            {
+                push_one(node);
+            }
         }
-        Vec::new()
+        (cs, has_io)
+    }
+
+    fn read_erased_has_io_bound(
+        &mut self,
+        ae: &CstNode,
+        t: &Tables,
+        bound: &BTreeSet<String>,
+    ) -> Option<Ty> {
+        let head = ae
+            .child_rule("SimpleExpr")
+            .and_then(|s| s.find_first("Name"))?;
+        if clean_idr_name(head).rsplit('.').next() != Some("HasIO") {
+            return None;
+        }
+        let args = ae.child_rules("ArgExpr");
+        if args.len() != 1 {
+            return None;
+        }
+        Some(self.read_node_bound(args[0], t, 0, bound))
     }
 
     fn read_constraint_bound(
