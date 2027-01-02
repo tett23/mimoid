@@ -1287,15 +1287,20 @@ runStep w =
 "#;
     compile_one("Main.idr", src, false).expect("let pattern in scope");
 
-    // The name is in scope, and its value is not passed at run time.
+    // An implicit binder read at run time is kept as a parameter (ADR 0336);
+    // calling it when its value cannot be determined fails at the call site.
     let src = r#"module Main
 
 addImplicit : {m : Nat} -> Fin (m + n) -> Nat
 addImplicit _ = m
+
+main : IO ()
+main = printLn (addImplicit FZ)
 "#;
-    let error = compile_one("Main.idr", src, false).expect_err("the value of `m` is not passed");
+    let error =
+        compile_one("Main.idr", src, false).expect_err("undetermined implicit at call site");
     assert!(
-        error.contains("4:17: cannot determine the value of `m`"),
+        error.contains("cannot determine the value of `m`"),
         "{error}"
     );
 }
