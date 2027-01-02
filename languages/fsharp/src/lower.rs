@@ -1,5 +1,6 @@
 //! CST -> `FrontendCoreModule` lowering for F# via `libpeghs` (`FSharp.hpeg`).
 
+use crate::library::library_trees;
 use crate::number::{Number, Value};
 use crate::typeck::{
     BIGINT, CULTURE_INFO, EXN, FLOAT, FLOAT32, HASH_SET, InlineTypeck, LAZY, LIST, NumericBound,
@@ -74,7 +75,7 @@ pub(crate) use type_names::{
 };
 use values::TopValues;
 
-const FSHARP_GRAMMAR: &str = include_str!("../grammar/FSharp.hpeg");
+pub(crate) const FSHARP_GRAMMAR: &str = include_str!("../grammar/FSharp.hpeg");
 const FSHARP_TRIVIA: &[&str] = &["Ws", "LineComment", "BlockComment", "Directive"];
 
 const TAG_NIL: u32 = 100;
@@ -194,7 +195,7 @@ const COLLECTION_CHUNKS: [&str; 9] = [
     "Builders",
 ];
 
-fn fsharp_core_chunk_sources() -> &'static Vec<(String, String)> {
+pub(crate) fn fsharp_core_chunk_sources() -> &'static Vec<(String, String)> {
     static SPLIT: OnceLock<Vec<(String, String)>> = OnceLock::new();
     SPLIT.get_or_init(|| {
         let mut chunks: Vec<(String, String)> = Vec::new();
@@ -265,7 +266,7 @@ pub(crate) fn fsharp_core_chunk(
             .find(|(n, _)| n == name)
             .map(|(_, s)| s.as_str())
             .unwrap_or("");
-        let cst = parse(src)?;
+        let cst = library_trees().read_or_parse(name, src, &mut parse)?;
         let mut iface = collect_interface(Path::new(FSCORE_PATH), &cst, usize::MAX)?;
         // The table of names finds a name by its place in the order.
         for entry in &mut iface.modules {
