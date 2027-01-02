@@ -273,7 +273,7 @@ fmap
 }
 
 #[test]
-fn adr0334_local_fns_without_type_claim_and_let_if_case_order() {
+fn adr0334_i1_i3_i4_local_fns_without_type_claim_and_let_if_case_order() {
     assert_prints_both_opts(
         r#"module Main
 
