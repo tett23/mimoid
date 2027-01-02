@@ -393,8 +393,20 @@ impl LowerCtx {
         let mut env = outer.clone();
         let mut tested = None;
         if let Some(lhs) = extract_clause_lhs_from_ca(lhs, &self.fixities) {
+            let passed_autos = passed
+                .iter()
+                .filter(|p| p.kind == super::implicits::ImplicitKind::Auto)
+                .count();
+            let mut pos_auto = 0usize;
             for arg in &lhs.args {
                 if let ClauseArg::Brace(ba) = arg {
+                    if ba.collect_text().trim_start().starts_with("@{") {
+                        let idx = pos_auto;
+                        pos_auto += 1;
+                        if idx < passed_autos {
+                            continue;
+                        }
+                    }
                     let (names, test) = Self::implicit_names_excluding(ba, outer, passed);
                     env.extend(names.into_iter().map(|(n, e)| (n, Binding::Erased(e))));
                     tested = tested.or(test);

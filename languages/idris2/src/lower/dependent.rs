@@ -492,7 +492,23 @@ impl LowerCtx {
                 cod,
             } = ty
             else {
-                return reduce(t, ty, binds, false);
+                let reduced = reduce(t, ty, binds, false);
+                if reduced == Ty::Undetermined {
+                    let kept = reduce(t, ty, binds, true);
+                    if kept.has_metas() {
+                        fn strip_fn_prefix(ty: &Ty) -> Ty {
+                            match ty {
+                                Ty::Con(c) => {
+                                    Ty::Con(c.strip_prefix(TYPE_FN_PREFIX).unwrap_or(c).to_owned())
+                                }
+                                Ty::App(f, a) => Ty::app(strip_fn_prefix(f), strip_fn_prefix(a)),
+                                _ => ty.clone(),
+                            }
+                        }
+                        return strip_fn_prefix(&kept);
+                    }
+                }
+                return reduced;
             };
             let value = if *implicit { None } else { values.next() };
             let mut inner = binds.clone();
@@ -599,6 +615,11 @@ impl LowerCtx {
         rhs: Option<&CstNode>,
         env: &mut Env,
     ) -> Option<Ty> {
+        if !args.iter().any(|a| !matches!(a, ClauseArg::Brace(_)))
+            && rhs.is_none_or(|r| self.dpair_parts(r).is_none())
+        {
+            return None;
+        }
         // What the patterns give to the named parameters of `sig`.
         let mut values: BTreeMap<String, Ty> = BTreeMap::new();
         let instance = |ty: &Ty, values: &BTreeMap<String, Ty>| {

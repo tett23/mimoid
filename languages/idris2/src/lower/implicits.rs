@@ -60,6 +60,13 @@ pub(super) fn read_implicit_kinds(te: Option<&CstNode>) -> Vec<(String, Implicit
     let mut cur = te;
     while let Some(node) = cur {
         let Some(b) = node.child_rule("Binder") else {
+            let sym = node
+                .child_rule("BindSymbol")
+                .map(|b| b.collect_text().trim().to_owned());
+            if matches!(sym.as_deref(), Some("=>") | Some("->")) {
+                cur = node.child_rule("TypeExpr");
+                continue;
+            }
             break;
         };
         let Some(pi) = b.children.iter().find(|c| !c.is_token) else {
@@ -112,12 +119,9 @@ pub(super) fn read_implicit_kinds(te: Option<&CstNode>) -> Vec<(String, Implicit
     out
 }
 
-/// Whether an implicit binder `(name, quantity, dom)` is eligible to be passed at run time.
-pub(super) fn is_eligible_implicit(name: Option<&str>, quantity: Quantity, dom: &Ty) -> bool {
-    name.is_some_and(|n| n != "_")
-        && quantity != Quantity::Zero
-        && !is_kind(dom)
-        && !is_equality(dom)
+/// Whether an implicit binder `(_name, quantity, dom)` is eligible to be passed at run time.
+pub(super) fn is_eligible_implicit(_name: Option<&str>, quantity: Quantity, dom: &Ty) -> bool {
+    quantity != Quantity::Zero && !is_kind(dom) && !is_equality(dom)
 }
 
 /// Extract all eligible runtime implicit parameters of `ty` in type order.
@@ -127,6 +131,7 @@ pub(super) fn extract_fn_implicits(
 ) -> Vec<ImplicitParam> {
     let mut out = Vec::new();
     let mut kind_idx = 0usize;
+    let mut auto_idx = 0usize;
     let mut cur = ty;
     while let Ty::Pi {
         name,
@@ -145,13 +150,19 @@ pub(super) fn extract_fn_implicits(
                     ImplicitKind::Plain
                 }
             } else {
-                ImplicitKind::Plain
+                ImplicitKind::Auto
             };
-            if is_eligible_implicit(name.as_deref(), *quantity, dom)
-                && let Some(n) = name
-            {
+            if is_eligible_implicit(name.as_deref(), *quantity, dom) {
+                let param_name = match name {
+                    Some(n) => n.clone(),
+                    None => {
+                        let s = format!("%auto_{auto_idx}");
+                        auto_idx += 1;
+                        s
+                    }
+                };
                 out.push(ImplicitParam {
-                    name: n.clone(),
+                    name: param_name,
                     ty: (**dom).clone(),
                     kind,
                 });
@@ -335,7 +346,8 @@ impl<'a> Analyzer<'a> {
         }
         for a in self.cur_ns.ancestors() {
             let sym = qualified_symbol(&a, raw);
-            if self.tables.fn_types.contains_key(&sym) {
+            if self.tables.fn_types.contains_key(&sym) || self.tables.ctor_types.contains_key(&sym)
+            {
                 return (Some(sym), Some(a), raw.to_owned());
             }
         }
@@ -416,6 +428,48 @@ impl<'a> Analyzer<'a> {
     }
 
     fn walk_expr(&mut self, e: &CstNode, scope: &WalkScope) {
+        if let Some(l) = e.child_rule("Let") {
+            let mut cur = scope.clone();
+            if let Some(nb) = l.child_rule("NonEmptyBlock") {
+                for lb in nb.find_all("LetBlock") {
+                    if let Some(binder) = lb.child_rule("LetBinder") {
+                        if let Some(rhs) = binder.child_rules("TypeExpr").into_iter().last()
+                            && !is_zero(binder)
+                        {
+                            self.walk_type_expr(rhs, &cur);
+                        }
+                        if let Some(lhs) = binder.child_rule("Expr") {
+                            let mut vs = Vec::new();
+                            pat_vars(lhs, &self.tables.fixities, &mut vs);
+                            if let Some(rhs) = binder.child_rules("TypeExpr").into_iter().last()
+                                && !is_zero(binder)
+                            {
+                                let (r, td) = self.collect_expr_deps(rhs, &cur);
+                                let mut combined = r;
+                                combined.extend(td);
+                                cur.bind_with_deps(&vs, &combined);
+                            } else {
+                                cur.shadow(&vs);
+                            }
+                        }
+                    } else {
+                        for c in &lb.children {
+                            self.walk_cst(c, &cur);
+                        }
+                    }
+                }
+            }
+            if let Some(te) = l.child_rule("TypeExpr") {
+                self.walk_type_expr(te, &cur);
+            }
+            return;
+        }
+        if let Some(r) = e.child_rule("Rewrite") {
+            if let Some(body) = r.child_rule("TypeExpr") {
+                self.walk_type_expr(body, scope);
+            }
+            return;
+        }
         if let Some(oe) = e.child_rule("OpExpr") {
             self.walk_op_expr(oe, scope);
         }
@@ -467,13 +521,54 @@ impl<'a> Analyzer<'a> {
         self.walk_op_tree(&tree, scope);
     }
 
+    fn collect_op_tree_deps(
+        &self,
+        tree: &OpTree<'_>,
+        scope: &WalkScope,
+    ) -> (BTreeSet<usize>, BTreeSet<usize>) {
+        match tree {
+            OpTree::Atom(n) => self.collect_expr_deps(n, scope),
+            OpTree::Prefix { operand, .. } => self.collect_op_tree_deps(operand, scope),
+            OpTree::BinOp { lhs, rhs, .. } => {
+                let (mut r1, mut td1) = self.collect_op_tree_deps(lhs, scope);
+                let (r2, td2) = self.collect_op_tree_deps(rhs, scope);
+                r1.extend(r2);
+                td1.extend(td2);
+                (r1, td1)
+            }
+        }
+    }
+
     fn walk_op_tree(&mut self, tree: &OpTree<'_>, scope: &WalkScope) {
         match tree {
             OpTree::Atom(n) => self.walk_cst(n, scope),
             OpTree::Prefix { operand, .. } => self.walk_op_tree(operand, scope),
-            OpTree::BinOp { lhs, rhs, .. } => {
+            OpTree::BinOp { op, lhs, rhs, .. } => {
                 self.walk_op_tree(lhs, scope);
                 self.walk_op_tree(rhs, scope);
+                let (target_exact, target_qual, target_name) = self.resolve_target(op);
+                let mut raw_arg_reads = Vec::new();
+                let mut arg_type_deps = Vec::new();
+                for (pos, side) in [lhs.as_ref(), rhs.as_ref()].into_iter().enumerate() {
+                    let (r, td) = self.collect_op_tree_deps(side, scope);
+                    if !r.is_empty() {
+                        raw_arg_reads.push((pos, r.iter().copied().collect()));
+                    }
+                    let mut combined = r;
+                    combined.extend(td);
+                    arg_type_deps.push(combined.into_iter().collect());
+                }
+                self.calls.push(ImplicitCallEdge {
+                    target_exact,
+                    target_qual,
+                    target_name,
+                    target_imports: self.imports.unqualified.clone(),
+                    named_deps: Vec::new(),
+                    raw_arg_reads,
+                    arg_type_deps,
+                    wild_positions: Vec::new(),
+                    return_deps: self.return_deps.clone(),
+                });
             }
         }
     }
@@ -744,6 +839,17 @@ impl<'a> Analyzer<'a> {
 
     fn walk_simpler_expr(&mut self, sre: &CstNode, scope: &WalkScope) {
         if let Some(a) = sre.child_rule("Atom") {
+            if a.collect_text().trim() == "%search" {
+                for idx in scope.aliases.values().flatten() {
+                    self.direct[*idx] = true;
+                }
+                for ds in scope.var_deps.values() {
+                    for &idx in ds {
+                        self.direct[idx] = true;
+                    }
+                }
+                return;
+            }
             if let Some(nm) = a.child_rule("Name") {
                 let raw = clean_idr_name(nm);
                 if let Some(Some(idx)) = scope.aliases.get(&raw) {
@@ -778,10 +884,40 @@ impl<'a> Analyzer<'a> {
         };
         let (param_tys, _) = explicit_param_types_and_ret(fn_ty);
         if let Some(lhs) = extract_clause_lhs_from_ca(ca, &self.tables.fixities) {
+            let auto_indices: Vec<usize> = self
+                .imp_map
+                .iter()
+                .filter(|(n, _)| n.starts_with("%auto_"))
+                .map(|(_, idx)| *idx)
+                .collect();
+            let mut pos_auto = 0usize;
             let mut explicit_idx = 0usize;
             for arg in &lhs.args {
                 match arg {
                     ClauseArg::Brace(ba) => {
+                        if ba.collect_text().trim_start().starts_with("@{") {
+                            if let Some(te) = ba.child_rule("TypeExpr") {
+                                let imp_idx = auto_indices.get(pos_auto).copied();
+                                pos_auto += 1;
+                                if brace_pattern_is_nonvar(te) {
+                                    if let Some(idx) = imp_idx {
+                                        self.direct[idx] = true;
+                                    }
+                                    let mut vs = Vec::new();
+                                    pat_vars(te, &self.tables.fixities, &mut vs);
+                                    scope.shadow(&vs);
+                                } else {
+                                    let text = te.collect_text();
+                                    let text = text.trim();
+                                    if let Some(idx) = imp_idx
+                                        && text != "_"
+                                    {
+                                        scope.aliases.insert(text.to_owned(), Some(idx));
+                                    }
+                                }
+                            }
+                            continue;
+                        }
                         for na in ba.child_rules("NamedArg") {
                             let Some(sna) = na.child_rule("SimpleNamedArg") else {
                                 continue;
@@ -1021,28 +1157,69 @@ fn resolve_edge_target(
     t: &Tables,
     env: Option<&NameEnv>,
 ) -> Option<String> {
+    let has_info = |sym: &str| {
+        t.fn_types.contains_key(sym)
+            || t.fn_implicits.contains_key(sym)
+            || t.ctor_implicits.contains_key(sym)
+            || t.record_ctors.contains_key(sym)
+    };
     if let Some(sym) = &edge.target_exact
-        && (t.fn_types.contains_key(sym) || t.fn_implicits.contains_key(sym))
+        && has_info(sym)
     {
         return Some(sym.clone());
     }
     if let Some(env) = env {
+        let is_callable = |k: &NameKind| {
+            matches!(
+                k,
+                NameKind::Function { .. } | NameKind::Value | NameKind::Constructor { .. }
+            )
+        };
         if let Some(m) = &edge.target_qual
-            && let Some(n) = env.lookup_public_kind(m, &edge.target_name, |k| {
-                matches!(k, NameKind::Function { .. } | NameKind::Value)
-            })
+            && let Some(n) = env.lookup_public_kind(m, &edge.target_name, is_callable)
         {
             return Some(n.symbol.clone());
         }
         for m in &edge.target_imports {
-            if let Some(n) = env.lookup_public_kind(m, &edge.target_name, |k| {
-                matches!(k, NameKind::Function { .. } | NameKind::Value)
-            }) {
+            if let Some(n) = env.lookup_public_kind(m, &edge.target_name, is_callable) {
                 return Some(n.symbol.clone());
             }
         }
     }
     edge.target_exact.clone()
+}
+
+fn auto_could_use(t: &Tables, caller_ty: &Ty, callee_ty: &Ty, depth: usize) -> bool {
+    if depth > 4 {
+        return false;
+    }
+    if matches!(callee_ty, Ty::Var(_) | Ty::Meta(_) | Ty::Undetermined)
+        || matches!(caller_ty, Ty::Var(_) | Ty::Meta(_) | Ty::Undetermined)
+    {
+        return true;
+    }
+    if let (Some(h1), Some(h2)) = (caller_ty.head_con(), callee_ty.head_con())
+        && h1.rsplit('.').next() == h2.rsplit('.').next()
+    {
+        return true;
+    }
+    let Some(head) = callee_ty.head_con() else {
+        return false;
+    };
+    let data = t.data_defs.get(head).or_else(|| {
+        let short = head.rsplit('.').next().unwrap_or(head);
+        t.data_defs
+            .values()
+            .find(|d| d.name.rsplit('.').next() == Some(short))
+    });
+    let Some(data) = data else {
+        return false;
+    };
+    data.ctors.iter().any(|c| {
+        c.arg_tys
+            .iter()
+            .any(|arg| auto_could_use(t, caller_ty, arg, depth + 1))
+    })
 }
 
 /// Propagate needed-implicit dependencies to a global fixpoint across `t` (imported + local).
@@ -1067,8 +1244,11 @@ pub(super) fn solve_needed_implicits(
         needed.insert(sym.clone(), mask);
     }
 
-    // Precompute for each callee which explicit param positions mention each implicit param name.
+    // Precompute for each function its explicit param implicit deps, total explicit arity,
+    // and which explicit param positions mention each implicit param name.
     let mut callee_param_deps: BTreeMap<String, Vec<(Vec<usize>, bool)>> = BTreeMap::new();
+    let mut fn_param_deps: BTreeMap<String, Vec<Vec<usize>>> = BTreeMap::new();
+    let mut fn_explicit_arity: BTreeMap<String, usize> = BTreeMap::new();
     for (sym, imps) in &t.fn_implicits {
         let Some(ft) = t.fn_types.get(sym) else {
             continue;
@@ -1081,14 +1261,19 @@ pub(super) fn solve_needed_implicits(
             .collect();
         let ret_deps = ty_implicit_deps(&ret, &imp_map);
         let mut per_imp = vec![(Vec::new(), false); imps.len()];
+        let mut per_param = Vec::with_capacity(eparams.len());
         for (pos, pt) in eparams.iter().enumerate() {
-            for idx in ty_implicit_deps(pt, &imp_map) {
+            let deps = ty_implicit_deps(pt, &imp_map);
+            for &idx in &deps {
                 per_imp[idx].0.push(pos);
             }
+            per_param.push(deps);
         }
         for idx in ret_deps {
             per_imp[idx].1 = true;
         }
+        fn_explicit_arity.insert(sym.clone(), eparams.len());
+        fn_param_deps.insert(sym.clone(), per_param);
         callee_param_deps.insert(sym.clone(), per_imp);
     }
 
@@ -1131,27 +1316,86 @@ pub(super) fn solve_needed_implicits(
                         }
                     }
                 }
-                let Some(callee_imps) = t.fn_implicits.get(&callee_sym) else {
-                    continue;
-                };
-                let Some(callee_needed) = needed.get(&callee_sym) else {
-                    continue;
+                let rec_imps: Option<Vec<ImplicitParam>> =
+                    t.record_ctors.get(&callee_sym).and_then(|rn| {
+                        t.records.get(rn).map(|r| {
+                            r.fields
+                                .iter()
+                                .zip(&r.field_metas)
+                                .filter(|(_, m)| m.implicit)
+                                .map(|((n, fty), m)| ImplicitParam {
+                                    name: n.clone(),
+                                    ty: fty.clone(),
+                                    kind: if m.auto {
+                                        ImplicitKind::Auto
+                                    } else {
+                                        ImplicitKind::Plain
+                                    },
+                                })
+                                .collect()
+                        })
+                    });
+                let (callee_imps, callee_needed_owned): (&[ImplicitParam], Option<Vec<bool>>) =
+                    if let Some(imps) = t.fn_implicits.get(&callee_sym) {
+                        (imps, None)
+                    } else if let Some(cimps) = t.ctor_implicits.get(&callee_sym) {
+                        (cimps, Some(vec![true; cimps.len()]))
+                    } else if let Some(ref rimps) = rec_imps {
+                        (rimps, Some(vec![true; rimps.len()]))
+                    } else {
+                        continue;
+                    };
+                let callee_needed: &[bool] = match callee_needed_owned {
+                    Some(ref v) => v,
+                    None => match needed.get(&callee_sym) {
+                        Some(v) => v,
+                        None => continue,
+                    },
                 };
                 let c_deps = callee_param_deps.get(&callee_sym);
+                let caller_imps = t.fn_implicits.get(caller_sym);
                 for (j, imp) in callee_imps.iter().enumerate() {
                     if !callee_needed.get(j).copied().unwrap_or(false) {
                         continue;
                     }
                     if let Some((_, deps)) = call.named_deps.iter().find(|(n, _)| n == &imp.name) {
                         to_mark.extend(deps.iter().copied());
-                    } else if let Some(per_imp) = c_deps.and_then(|v| v.get(j)) {
-                        for &pos in &per_imp.0 {
-                            if let Some(deps) = call.arg_type_deps.get(pos) {
-                                to_mark.extend(deps.iter().copied());
+                    } else {
+                        if let Some(per_imp) = c_deps.and_then(|v| v.get(j)) {
+                            for &pos in &per_imp.0 {
+                                if let Some(deps) = call.arg_type_deps.get(pos) {
+                                    to_mark.extend(deps.iter().copied());
+                                } else if let Some(c_params) = fn_param_deps.get(caller_sym) {
+                                    let k = call.arg_type_deps.len();
+                                    let m =
+                                        fn_explicit_arity.get(&callee_sym).copied().unwrap_or(0);
+                                    if pos >= k && c_params.len() >= m {
+                                        let caller_pos = (c_params.len() - m) + pos;
+                                        if let Some(deps) = c_params.get(caller_pos) {
+                                            to_mark.extend(deps.iter().copied());
+                                        }
+                                    } else {
+                                        for deps in c_params {
+                                            to_mark.extend(deps.iter().copied());
+                                        }
+                                        to_mark.extend(call.return_deps.iter().copied());
+                                    }
+                                }
+                            }
+                            if per_imp.1 {
+                                to_mark.extend(call.return_deps.iter().copied());
                             }
                         }
-                        if per_imp.1 {
-                            to_mark.extend(call.return_deps.iter().copied());
+                        if imp.kind == ImplicitKind::Auto
+                            && let Some(cimps) = caller_imps
+                        {
+                            for (cidx, cimp) in cimps.iter().enumerate() {
+                                if cimp.kind == ImplicitKind::Auto
+                                    || auto_could_use(t, &cimp.ty, &imp.ty, 0)
+                                {
+                                    to_mark.push(cidx);
+                                }
+                            }
                         }
                     }
                 }
@@ -1275,10 +1519,17 @@ pub(super) fn match_lhs_implicit_pats<'a>(
     passed: &[ImplicitParam],
 ) -> Vec<(String, Option<&'a CstNode>)> {
     let mut by_name: BTreeMap<String, Option<&'a CstNode>> = BTreeMap::new();
+    let mut positional: Vec<&'a CstNode> = Vec::new();
     for arg in &lhs.args {
         let ClauseArg::Brace(ba) = arg else {
             continue;
         };
+        if ba.collect_text().trim_start().starts_with("@{") {
+            if let Some(te) = ba.child_rule("TypeExpr") {
+                positional.push(te);
+            }
+            continue;
+        }
         for na in ba.child_rules("NamedArg") {
             let Some(sna) = na.child_rule("SimpleNamedArg") else {
                 continue;
@@ -1289,10 +1540,19 @@ pub(super) fn match_lhs_implicit_pats<'a>(
             );
         }
     }
+    let mut pos_idx = 0usize;
     passed
         .iter()
         .map(|p| {
-            let pat = by_name.get(&p.name).copied().flatten();
+            let pat = if let Some(found) = by_name.get(&p.name).copied().flatten() {
+                Some(found)
+            } else if p.kind == ImplicitKind::Auto && pos_idx < positional.len() {
+                let found = positional[pos_idx];
+                pos_idx += 1;
+                Some(found)
+            } else {
+                None
+            };
             (p.name.clone(), pat)
         })
         .collect()

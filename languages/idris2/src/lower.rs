@@ -2621,7 +2621,7 @@ impl LowerCtx {
                 };
                 let l = operand(lhs, no_l)?;
                 let r = operand(rhs, no_r)?;
-                self.combine_idr_op(l, op_node, op, r, mode)
+                self.combine_idr_op_in(l, op_node, op, r, env, scope, mode)
             }
         }
     }
@@ -2709,6 +2709,22 @@ impl LowerCtx {
         r: TypedExpr,
         mode: IoMode,
     ) -> Result<TypedExpr, String> {
+        let empty_env = BTreeMap::new();
+        let empty_scope = BTreeSet::new();
+        self.combine_idr_op_in(l, op_node, op, r, &empty_env, &empty_scope, mode)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn combine_idr_op_in(
+        &mut self,
+        l: TypedExpr,
+        op_node: &CstNode,
+        op: &str,
+        r: TypedExpr,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+        mode: IoMode,
+    ) -> Result<TypedExpr, String> {
         if let Some(res) = self.lower_decided_name(op_node, vec![l.clone(), r.clone()], mode) {
             return res;
         }
@@ -2733,10 +2749,13 @@ impl LowerCtx {
             if sym == "Cons" && tag == TAG_CONS {
                 return Ok(self.combine_builtin_idr_op(l, op, r, None));
             }
-            let res = self.lower_idr_call(
+            let res = self.lower_idr_call_with_braces(
                 op_node,
                 Resolved::Ctor { sym, tag, arity: 2 },
                 vec![l, r],
+                &[],
+                env,
+                scope,
                 mode,
             )?;
             return Ok(with_prim(result, res));
@@ -2746,7 +2765,15 @@ impl LowerCtx {
             && let Ok(resolved) = self.resolve(op_node, op, &BTreeMap::new())
             && matches!(resolved, Resolved::Ctor { .. } | Resolved::Fn { .. })
         {
-            let res = self.lower_idr_call(op_node, resolved, vec![l, r], mode)?;
+            let res = self.lower_idr_call_with_braces(
+                op_node,
+                resolved,
+                vec![l, r],
+                &[],
+                env,
+                scope,
+                mode,
+            )?;
             return Ok(with_prim(result, res));
         }
         if op == "." {
@@ -3251,6 +3278,13 @@ impl LowerCtx {
                                     Some(d) => d,
                                     None => self.missing_dict(nm)?.expr,
                                 });
+                            } else if let Some(hv) = self
+                                .decisions
+                                .call_implicits
+                                .get(&(nm.span.start.offset, i))
+                                .cloned()
+                            {
+                                slot_exprs.push(self.lower_hole_value(nm, &hv, env)?.expr);
                             } else {
                                 slot_exprs.push(self.omitted_field(nm, &r, i)?.expr);
                             }
@@ -3914,6 +3948,7 @@ impl LowerCtx {
         imp: &implicits::ImplicitParam,
         all_imps: &[implicits::ImplicitParam],
         named_braces: &[(String, Option<&CstNode>)],
+        pos_brace: Option<&CstNode>,
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
         def_env: &BTreeMap<String, Binding>,
@@ -3929,6 +3964,9 @@ impl LowerCtx {
                     None => Err(unresolved_name(nm)),
                 },
             };
+        }
+        if let Some(te) = pos_brace {
+            return Ok(Some(self.lower_type_expr(te, env, scope)?));
         }
         if let Some(hv) = self
             .decisions
@@ -3979,7 +4017,17 @@ impl LowerCtx {
         if all_imps.is_empty() && passed_imps.is_empty() {
             return Ok((Vec::new(), Vec::new()));
         }
-        let (named_braces, _) = implicits::extract_brace_args(braces);
+        let (named_braces, pos_braces) = implicits::extract_brace_args(braces);
+        let mut pos_map: BTreeMap<usize, &CstNode> = BTreeMap::new();
+        let mut pos_it = pos_braces.iter().copied();
+        for (i, p) in all_imps.iter().enumerate() {
+            if p.kind == implicits::ImplicitKind::Auto
+                && !named_braces.iter().any(|(n, _)| n == &p.name)
+                && let Some(te) = pos_it.next()
+            {
+                pos_map.insert(i, te);
+            }
+        }
         let call_key = nm.span.start.offset;
         let has_default = passed_imps
             .iter()
@@ -3994,6 +4042,7 @@ impl LowerCtx {
                     imp,
                     all_imps,
                     &named_braces,
+                    pos_map.get(imp_idx).copied(),
                     env,
                     scope,
                     env,
@@ -4040,6 +4089,7 @@ impl LowerCtx {
                         param,
                         all_imps,
                         &named_braces,
+                        pos_map.get(idx).copied(),
                         env,
                         scope,
                         &def_env,
@@ -4153,7 +4203,7 @@ impl LowerCtx {
                 let mut args = args.into_iter();
                 let mut arg = || args.next().expect("there are two");
                 let (l, r) = (arg(), arg());
-                self.combine_idr_op(l, nm, &raw, r, mode)
+                self.combine_idr_op_in(l, nm, &raw, r, env, scope, mode)
             }
             Resolved::Builtin(raw)
                 if raw == "insert" && args.len() == 3 && !self.is_ordered_as_int(nm) =>
@@ -5801,7 +5851,15 @@ impl LowerCtx {
             let rhs = self.lower_expr(e, env, scope)?;
             let av = self.fresh.fresh("_sec");
             let body = self
-                .combine_idr_op(TypedExpr::scalar(var(&av)), iop, &op, rhs, IoMode::Make)?
+                .combine_idr_op_in(
+                    TypedExpr::scalar(var(&av)),
+                    iop,
+                    &op,
+                    rhs,
+                    env,
+                    scope,
+                    IoMode::Make,
+                )?
                 .expr;
             return Ok(TypedExpr::scalar(self.lift_closure(vec![av], body, scope)));
         }
@@ -5830,7 +5888,15 @@ impl LowerCtx {
                 ..l.clone()
             };
             let body = self
-                .combine_idr_op(left, iop, &op, TypedExpr::scalar(var(&rv)), IoMode::Make)?
+                .combine_idr_op_in(
+                    left,
+                    iop,
+                    &op,
+                    TypedExpr::scalar(var(&rv)),
+                    env,
+                    scope,
+                    IoMode::Make,
+                )?
                 .expr;
             let f = self.lift_closure(vec![rv], body, &BTreeSet::from([lv.clone()]));
             return Ok(TypedExpr::scalar(let_in(lv, l.expr, f)));

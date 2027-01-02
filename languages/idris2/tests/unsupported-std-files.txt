@@ -1,4 +1,3 @@
-base/Control/App.idr
 base/Control/Monad/Partial.idr
 base/Data/Bits.idr
 base/Data/Fin.idr

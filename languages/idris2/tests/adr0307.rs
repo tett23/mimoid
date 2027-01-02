@@ -215,9 +215,9 @@ fn adr0307_i1_a_name_without_a_value_is_an_error() {
             "7:7: cannot determine the value of `size`",
         ),
         (
-            "record R where\n  constructor MkR\n  {auto k : Integer}\n  x : Integer\n\nf : (k : Integer) -> R\nf k = MkR 5\n",
-            "printLn (f 3).k",
-            "9:7: cannot determine the value of `k`",
+            "record R where\n  constructor MkR\n  {auto k : Integer}\n  x : Integer\n\nf : (k1 : Integer) -> (k2 : Integer) -> R\nf k1 k2 = MkR 5\n",
+            "printLn (f 3 4).k",
+            "9:11: cannot determine the value of `k`",
         ),
     ] {
         let src = program(decls, &[body]);

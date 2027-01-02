@@ -336,6 +336,16 @@ impl LowerCtx {
                         let short = name.rsplit('.').next().unwrap_or(name);
                         if let Some((sym, tag, arity)) = self.builtin_ctor(short) {
                             (sym, tag, arity)
+                        } else if let Some(c) = self
+                            .tables
+                            .data_defs
+                            .values()
+                            .flat_map(|d| &d.ctors)
+                            .find(|c| c.sym == *name)
+                        {
+                            self.ctors
+                                .register_fixed(c.sym.clone(), c.tag, lowered.len());
+                            (c.sym.clone(), c.tag, lowered.len())
                         } else {
                             let tag = self.ctors.get_or_register(name, lowered.len());
                             (name.clone(), tag, lowered.len())

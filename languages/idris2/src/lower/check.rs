@@ -959,7 +959,9 @@ impl Tc {
         let e_norm = normalize_ty_with(&self.t, &self.s.apply(expected), &mut norm);
         let a_norm = normalize_ty_with(&self.t, &self.s.apply(actual), &mut norm);
         self.note_unknown(&e_norm, &a_norm);
-        if unify(&mut self.s, &e_norm, &a_norm).is_ok() {
+        if unify(&mut self.s, &e_norm, &a_norm).is_ok()
+            || unify_idris_nat(&mut self.s, &e_norm, &a_norm)
+        {
             self.link_conses();
             return Ok(());
         }
@@ -2933,13 +2935,26 @@ impl LowerCtx {
             .as_ref()
             .map(implicits::lhs_brace_map)
             .unwrap_or_default();
+        let mut pos_braces: Vec<&CstNode> = Vec::new();
+        if let Some(lhs) = &lhs_parsed {
+            for arg in &lhs.args {
+                if let ClauseArg::Brace(ba) = arg
+                    && ba.collect_text().trim_start().starts_with("@{")
+                    && let Some(te) = ba.child_rule("TypeExpr")
+                {
+                    pos_braces.push(te);
+                }
+            }
+        }
         let mut matched_braces: BTreeSet<String> = BTreeSet::new();
+        let mut auto_idx = 0usize;
         let clause_bid = clause.lhs.span.start.offset;
         let bind_implicit_pi = |this: &mut Self,
                                 tc: &mut Tc,
                                 env: &mut Env,
                                 links: &mut Vec<(String, String)>,
                                 matched_braces: &mut BTreeSet<String>,
+                                auto_idx: &mut usize,
                                 name: Option<String>,
                                 quantity: Quantity,
                                 dom: Ty,
@@ -2985,6 +3000,17 @@ impl LowerCtx {
                         tc.erased_locals.insert(n);
                     }
                 }
+            } else if implicits::is_eligible_implicit(None, quantity, &dom) {
+                let idx = *auto_idx;
+                *auto_idx += 1;
+                if let Some(pat_te) = pos_braces.get(idx) {
+                    this.tc_pat(tc, pat_te, &dom, env);
+                }
+                let n = format!("%auto_{idx}");
+                tc.erased_locals.remove(&n);
+                tc.local_ids.insert(n.clone(), clause_bid);
+                tc.shown_ids.insert(n.clone(), clause_bid);
+                env.insert(n, Local::Mono(dom));
             }
             cod
         };
@@ -3003,6 +3029,7 @@ impl LowerCtx {
                 &mut env,
                 &mut links,
                 &mut matched_braces,
+                &mut auto_idx,
                 name,
                 quantity,
                 *dom,
@@ -3010,13 +3037,20 @@ impl LowerCtx {
             );
         }
         if let Some(lhs) = &lhs_parsed {
+            let mut pos_idx = 0usize;
             for arg in &lhs.args {
                 if let ClauseArg::Brace(ba) = arg {
+                    let is_pos = ba.collect_text().trim_start().starts_with("@{");
+                    let unmatched_pos = is_pos && {
+                        let i = pos_idx;
+                        pos_idx += 1;
+                        i >= auto_idx
+                    };
                     let unmatched = ba.child_rules("NamedArg").into_iter().any(|na| {
                         na.child_rule("SimpleNamedArg")
                             .is_some_and(|s| !matched_braces.contains(s.collect_text().trim()))
                     });
-                    if unmatched || ba.collect_text().trim_start().starts_with("@{") {
+                    if unmatched || unmatched_pos {
                         self.tc_clause_arg(tc, arg, &Ty::Undetermined, &mut env);
                     }
                     continue;
@@ -3035,6 +3069,7 @@ impl LowerCtx {
                         &mut env,
                         &mut links,
                         &mut matched_braces,
+                        &mut auto_idx,
                         name,
                         quantity,
                         *dom,
@@ -3769,7 +3804,13 @@ impl LowerCtx {
                 };
                 // The type may come from a module that is not among the inputs, and then `se` may
                 // be another constructor than the one that this file sees.
-                let unseen = tc.is_unseen(expected);
+                let unseen = tc.is_unseen(expected)
+                    && !simple_name(se).is_some_and(|nm| {
+                        matches!(
+                            clean_idr_name(nm).as_str(),
+                            "Left" | "Right" | "Just" | "Nothing"
+                        )
+                    });
                 let mut cur = if unseen { Ty::Undetermined } else { cty };
                 let mut matched_braces = BTreeSet::new();
                 let mut doms = Vec::new();
@@ -4100,7 +4141,14 @@ impl LowerCtx {
                     .ok()
                     .map(HoleValue::Dict)
             } else {
-                visible_value(tc, &ty, &h.env)
+                auto_search(
+                    tc,
+                    &ty,
+                    &h.env,
+                    &h.erased_locals,
+                    &h.local_ids,
+                    &h.shown_ids,
+                )
             };
             if let Some(value) = value {
                 value.collect_wilds(&mut decisions.used_wilds);
@@ -4117,7 +4165,7 @@ impl LowerCtx {
             }
             let ty = normalize_ty(&tc.t, &tc.s.apply(&c.dom));
             let value = tc.s.apply(&c.meta);
-            if let Some(hv) = hole::written_value(
+            let hv = hole::written_value(
                 &value,
                 tc.prim(&ty),
                 &c.env,
@@ -4125,7 +4173,20 @@ impl LowerCtx {
                 &c.local_ids,
                 &c.shown_ids,
                 &tc.t,
-            ) {
+            )
+            .or_else(|| {
+                (c.kind == ImplicitKind::Auto).then(|| {
+                    auto_search(
+                        tc,
+                        &ty,
+                        &c.env,
+                        &c.erased_locals,
+                        &c.local_ids,
+                        &c.shown_ids,
+                    )
+                })?
+            });
+            if let Some(hv) = hv {
                 hv.collect_wilds(&mut decisions.used_wilds);
                 decisions.call_implicits.insert((c.call_key, c.imp_idx), hv);
             }
@@ -5219,6 +5280,28 @@ impl LowerCtx {
                                     if let Some(c) = ty_to_constraint(&fty, &t) {
                                         constraints.push(c);
                                         named_dicts.push(None);
+                                    } else {
+                                        let meta = tc.fresh();
+                                        map.insert(r.fields[i].0.clone(), meta.clone());
+                                        if !tc.zero_fn
+                                            && !hole::is_kind(&fty)
+                                            && !hole::is_equality(&fty)
+                                        {
+                                            tc.call_implicits.push(CallImplicitCheck {
+                                                call_key: key(nm),
+                                                imp_idx: i,
+                                                dom: fty,
+                                                meta,
+                                                kind: ImplicitKind::Auto,
+                                                explicit_given: false,
+                                                needed: true,
+                                                env: env.clone(),
+                                                erased_locals: tc.erased_locals.clone(),
+                                                local_ids: tc.local_ids.clone(),
+                                                shown_ids: tc.shown_ids.clone(),
+                                                left_params: Vec::new(),
+                                            });
+                                        }
                                     }
                                 } else if r.field_metas[i].implicit {
                                     let meta = tc.fresh();
@@ -5935,14 +6018,15 @@ impl LowerCtx {
                 args: c.args.iter().map(|a| a.subst_vars(&map)).collect(),
             })
             .collect();
-        let (named_braces, _) = implicits::extract_brace_args(all_args);
+        let (named_braces, pos_braces) = implicits::extract_brace_args(all_args);
         let t = tc.t.clone();
         let call_key = key(nm);
         let keep_from = if !wanted_imps.is_empty() && wanted_imps.len() <= imps.len() {
             let from = imps.len() - wanted_imps.len();
             let none_given_in_tail = imps[from..]
                 .iter()
-                .all(|imp| !named_braces.iter().any(|(n, _)| n == &imp.name));
+                .all(|imp| !named_braces.iter().any(|(n, _)| n == &imp.name))
+                && pos_braces.is_empty();
             if none_given_in_tail {
                 tc.kept_fn_implicits.insert(call_key, wanted_imps.to_vec());
                 Some(from)
@@ -5953,7 +6037,14 @@ impl LowerCtx {
             None
         };
         let mut imp_idx = 0usize;
+        let mut exp_idx = 0usize;
+        let mut pos_brace_idx = 0usize;
         let mut left_params: Vec<(String, Ty)> = Vec::new();
+        let vals: Vec<&CstNode> = all_args
+            .iter()
+            .copied()
+            .filter(|a| a.child_rule("SimpleExpr").is_some())
+            .collect();
         #[allow(clippy::too_many_arguments)]
         fn inst_spine(
             this: &mut LowerCtx,
@@ -5964,9 +6055,13 @@ impl LowerCtx {
             imps: &[ImplicitParam],
             needed: &[bool],
             named_braces: &[(String, Option<&CstNode>)],
+            pos_braces: &[&CstNode],
+            vals: &[&CstNode],
             env: &Env,
             keep_from: Option<usize>,
             imp_idx: &mut usize,
+            exp_idx: &mut usize,
+            pos_brace_idx: &mut usize,
             left_params: &mut Vec<(String, Ty)>,
             ty: Ty,
             subst: &BTreeMap<String, Ty>,
@@ -6028,6 +6123,25 @@ impl LowerCtx {
                                     }
                                 }
                                 true
+                            } else if imp.kind == ImplicitKind::Auto
+                                && *pos_brace_idx < pos_braces.len()
+                            {
+                                let te = pos_braces[*pos_brace_idx];
+                                *pos_brace_idx += 1;
+                                this.tc_check(tc, te, &dom_inst, env)?;
+                                let pval = if let Some(atom) = hole::hole_atom(te) {
+                                    tc.holes
+                                        .iter()
+                                        .rfind(|h| h.key == key(atom))
+                                        .map(|h| h.value.clone())
+                                        .unwrap_or(Ty::Undetermined)
+                                } else {
+                                    this.expr_type_value(te, t, env)
+                                };
+                                if !pval.has_undetermined() {
+                                    let _ = unify(&mut tc.s, &meta, &pval);
+                                }
+                                true
                             } else {
                                 false
                             };
@@ -6067,9 +6181,13 @@ impl LowerCtx {
                             imps,
                             needed,
                             named_braces,
+                            pos_braces,
+                            vals,
                             env,
                             keep_from,
                             imp_idx,
+                            exp_idx,
+                            pos_brace_idx,
                             left_params,
                             *cod,
                             &inner,
@@ -6089,9 +6207,13 @@ impl LowerCtx {
                         imps,
                         needed,
                         named_braces,
+                        pos_braces,
+                        vals,
                         env,
                         keep_from,
                         imp_idx,
+                        exp_idx,
+                        pos_brace_idx,
                         left_params,
                         *cod,
                         &inner,
@@ -6108,9 +6230,19 @@ impl LowerCtx {
                     if let Some(ref n) = name {
                         left_params.push((n.clone(), dom_inst.clone()));
                     }
+                    let pos = *exp_idx;
+                    *exp_idx += 1;
                     let mut inner = subst.clone();
                     if let Some(ref n) = name {
                         inner.remove(n);
+                        if mentions(&cod, n)
+                            && let Some(arg_node) = vals.get(pos)
+                        {
+                            let val = this.expr_type_value(arg_node, t, env);
+                            if !val.has_undetermined() {
+                                inner.insert(n.clone(), val);
+                            }
+                        }
                     }
                     let cod_inst = inst_spine(
                         this,
@@ -6121,9 +6253,13 @@ impl LowerCtx {
                         imps,
                         needed,
                         named_braces,
+                        pos_braces,
+                        vals,
                         env,
                         None,
                         imp_idx,
+                        exp_idx,
+                        pos_brace_idx,
                         left_params,
                         *cod,
                         &inner,
@@ -6148,9 +6284,13 @@ impl LowerCtx {
             imps,
             needed,
             &named_braces,
+            &pos_braces,
+            &vals,
             env,
             keep_from,
             &mut imp_idx,
+            &mut exp_idx,
+            &mut pos_brace_idx,
             &mut left_params,
             fty,
             &map,
@@ -6359,7 +6499,9 @@ impl LowerCtx {
                 {
                     Some(f) => {
                         let imps = tc.t.ctor_implicits.get(&sym).cloned().unwrap_or_default();
-                        if imps.is_empty() {
+                        if imps.is_empty()
+                            && (all_args.is_empty() || matches!(sym.as_str(), "Nil" | "Cons"))
+                        {
                             self.inst_listy(tc, &sym, &f)
                         } else {
                             let need = vec![true; imps.len()];
@@ -6578,7 +6720,22 @@ impl LowerCtx {
                     if let Some(f) = tc.t.fn_types.get(&sym).cloned() {
                         let k = self.shared_params(&sym).len();
                         let (f, keep) = drop_explicit(&f, k);
-                        let (ty, cs) = tc.instantiate_keeping(&f, &keep);
+                        let imps = tc.t.fn_implicits.get(&sym).cloned().unwrap_or_default();
+                        let need =
+                            tc.t.fn_needed_implicits
+                                .get(&sym)
+                                .cloned()
+                                .unwrap_or_default();
+                        let (ty, cs) = self.instantiate_fn_call(
+                            tc,
+                            op_node,
+                            &imps,
+                            &need,
+                            &f,
+                            &keep,
+                            &[],
+                            env,
+                        )?;
                         if !cs.is_empty() {
                             tc.pending.push(Pending::Call {
                                 key: key(op_node),
@@ -7144,28 +7301,490 @@ fn link(
     }
 }
 
-/// The only variable of `env` that has the type `ty`.
-fn visible_value(tc: &mut Tc, ty: &Ty, env: &Env) -> Option<HoleValue> {
-    if ty.has_metas() || ty.has_undetermined() {
-        return None;
+const MAX_AUTO_DEPTH: usize = 50;
+
+enum AutoRes {
+    Zero,
+    One(HoleValue, Subst),
+    Many,
+}
+
+fn combine_auto(acc: &mut AutoRes, hv: HoleValue, s: Subst) -> bool {
+    match acc {
+        AutoRes::Zero => {
+            *acc = AutoRes::One(hv, s);
+            false
+        }
+        AutoRes::One(_, _) | AutoRes::Many => {
+            *acc = AutoRes::Many;
+            true
+        }
     }
-    let mut found = None;
+}
+
+fn is_synthetic_auto_stub(d: &super::tables::DataInfo) -> bool {
+    !d.name.contains('.')
+        && matches!(
+            d.name.as_str(),
+            "Fin"
+                | "LTE"
+                | "NonEmpty"
+                | "DPair"
+                | "Exists"
+                | "Dec"
+                | "Reflects"
+                | "Equal"
+                | "File"
+                | "IORes"
+        )
+        && d.ctors.iter().all(|c| c.sym == c.name)
+}
+
+fn lookup_auto_data<'a>(t: &'a Tables, head: &str) -> Option<&'a super::tables::DataInfo> {
+    if let Some(d) = t.data_defs.get(head) {
+        return (!is_synthetic_auto_stub(d)).then_some(d);
+    }
+    let short = head.rsplit('.').next().unwrap_or(head);
+    let mut matches = t
+        .data_defs
+        .values()
+        .filter(|d| !is_synthetic_auto_stub(d) && d.name.rsplit('.').next() == Some(short));
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
+}
+
+struct AutoCtorArg {
+    implicit: bool,
+    is_auto: bool,
+    runtime: bool,
+    dom: Ty,
+    meta: Ty,
+}
+
+fn auto_search_rec(
+    tc: &mut Tc,
+    ty: &Ty,
+    env: &Env,
+    erased_locals: &BTreeSet<String>,
+    local_ids: &BTreeMap<String, usize>,
+    shown_ids: &BTreeMap<String, usize>,
+    depth: usize,
+) -> AutoRes {
+    if depth >= MAX_AUTO_DEPTH {
+        return AutoRes::Zero;
+    }
+    let target = normalize_ty(&tc.t, &tc.s.apply(ty));
+    if target.has_undetermined() || matches!(target, Ty::Meta(_)) || hole::is_kind(&target) {
+        return AutoRes::Zero;
+    }
+    if hole::is_equality(&target) {
+        return AutoRes::One(HoleValue::Refl, tc.s.clone());
+    }
+    let mut acc = AutoRes::Zero;
+
+    // 1. Unique local value in scope (respecting erasure).
     for (x, local) in env {
+        if erased_locals.contains(x) {
+            continue;
+        }
         let (Local::Mono(t) | Local::Dependent(t, _)) = local else {
             continue;
         };
-        let t = normalize_ty(&tc.t, &tc.s.apply(t));
-        if t == Ty::Undetermined && tc.implicits.contains(x) {
+        let t_norm = normalize_ty(&tc.t, &tc.s.apply(t));
+        if t_norm == Ty::Undetermined
+            || matches!(t_norm, Ty::Meta(_))
+            || hole::is_kind(&t_norm)
+            || hole::is_equality(&t_norm)
+        {
             continue;
         }
-        let before = tc.s.clone();
-        let fits = unify(&mut tc.s, &t, ty).is_ok();
-        tc.s = before;
-        if fits && (t != *ty || found.replace(x).is_some()) {
-            return None;
+        let saved = tc.s.clone();
+        let fits = unify(&mut tc.s, &t_norm, &target).is_ok();
+        let unified = std::mem::replace(&mut tc.s, saved);
+        if fits && combine_auto(&mut acc, HoleValue::Variable(x.clone()), unified) {
+            return AutoRes::Many;
         }
     }
-    found.map(|x| HoleValue::Variable(x.clone()))
+    if !matches!(acc, AutoRes::Zero) {
+        return acc;
+    }
+
+    // 2. Constructors of `target`'s head type (recursive proof search up to depth 50).
+    let (t_head, t_args) = target.spine();
+    let target = if let (Ty::Con(s), [arg]) = (t_head, t_args.as_slice())
+        && s.rsplit('.').next() == Some("So")
+        && eval_const_bool(arg) == Some(true)
+    {
+        let true_ty = lookup_auto_data(&tc.t, s)
+            .and_then(|d| d.ctors.first())
+            .and_then(|c| tc.t.ctor_types.get(&c.sym))
+            .and_then(|f| {
+                let (_, res) = f.ty.spine();
+                let _ = res;
+                let mut cur = &f.ty;
+                while let Ty::Pi { cod, .. } = cur {
+                    cur = cod;
+                }
+                let (_, r_args) = cur.spine();
+                r_args.first().map(|t| (*t).clone())
+            })
+            .unwrap_or_else(|| Ty::con("True"));
+        Ty::app(Ty::Con(s.clone()), true_ty)
+    } else {
+        target
+    };
+    let Some(head) = target.head_con() else {
+        return acc;
+    };
+    if let (Ty::Con(s), [arg]) = (target.spine().0, target.spine().1.as_slice())
+        && s.rsplit('.').next() == Some("So")
+        && eval_const_bool(arg) == Some(true)
+        && lookup_auto_data(&tc.t, s).is_none()
+        && combine_auto(
+            &mut acc,
+            HoleValue::Con {
+                name: "Oh".to_owned(),
+                args: Vec::new(),
+            },
+            tc.s.clone(),
+        )
+    {
+        return AutoRes::Many;
+    }
+    if let (Ty::Con(s), [lhs, rhs]) = (target.spine().0, target.spine().1.as_slice())
+        && let clean_s = s.trim_matches('`')
+        && let short = clean_s.rsplit('.').next().unwrap_or(clean_s)
+        && matches!(short, "LT" | "LTE")
+        && lookup_auto_data(&tc.t, clean_s).is_none()
+        && let (Some(a), Some(b)) = (const_nat_val(lhs), const_nat_val(rhs))
+    {
+        let (holds, steps) = if short == "LT" {
+            (a < b, a + 1)
+        } else {
+            (a <= b, a)
+        };
+        if holds && steps < MAX_AUTO_DEPTH as u64 {
+            let mut hv = HoleValue::Con {
+                name: "LTEZero".to_owned(),
+                args: Vec::new(),
+            };
+            for _ in 0..steps {
+                hv = HoleValue::Con {
+                    name: "LTESucc".to_owned(),
+                    args: vec![hv],
+                };
+            }
+            if combine_auto(&mut acc, hv, tc.s.clone()) {
+                return AutoRes::Many;
+            }
+            return acc;
+        }
+        return AutoRes::Zero;
+    }
+    let Some(data) = lookup_auto_data(&tc.t, head).cloned() else {
+        return acc;
+    };
+    for ctor in &data.ctors {
+        let Some(f) = tc.t.ctor_types.get(&ctor.sym).cloned() else {
+            continue;
+        };
+        if !f.constraints.is_empty() {
+            continue;
+        }
+        let cimps =
+            tc.t.ctor_implicits
+                .get(&ctor.sym)
+                .cloned()
+                .unwrap_or_default();
+        let saved_outer = tc.s.clone();
+        let mut free = Vec::new();
+        f.ty.free_vars(&mut free);
+        let mut var_map: BTreeMap<String, Ty> =
+            free.into_iter().map(|v| (v, tc.s.fresh())).collect();
+        let mut cur = f.ty;
+        let mut params = Vec::new();
+        let mut imp_idx = 0usize;
+        while let Ty::Pi {
+            name,
+            implicit,
+            quantity,
+            dom,
+            cod,
+        } = cur
+        {
+            let dom_inst = dom.subst_vars(&var_map);
+            let meta = tc.s.fresh();
+            let runtime = if implicit {
+                implicits::is_eligible_implicit(name.as_deref(), quantity, &dom_inst)
+            } else {
+                quantity != Quantity::Zero
+                    && !hole::is_kind(&dom_inst)
+                    && !hole::is_equality(&dom_inst)
+            };
+            let is_auto = if implicit && runtime {
+                let a = name.is_none()
+                    || cimps
+                        .get(imp_idx)
+                        .is_some_and(|p| p.kind == ImplicitKind::Auto);
+                imp_idx += 1;
+                a
+            } else {
+                false
+            };
+            if let Some(n) = name {
+                var_map.insert(n, meta.clone());
+            }
+            params.push(AutoCtorArg {
+                implicit,
+                is_auto,
+                runtime,
+                dom: dom_inst,
+                meta,
+            });
+            cur = *cod;
+        }
+        let ret_inst = cur.subst_vars(&var_map);
+        if !unify_idris_nat(&mut tc.s, &ret_inst, &target) {
+            tc.s = saved_outer;
+            continue;
+        }
+        let mut solved_vals: Vec<Option<HoleValue>> = vec![None; params.len()];
+        let mut failed = false;
+        let mut ambiguous = false;
+        for (idx, p) in params.iter().enumerate() {
+            if !p.runtime || (p.implicit && !p.is_auto) {
+                continue;
+            }
+            let dom_now = normalize_ty(&tc.t, &tc.s.apply(&p.dom));
+            let val_now = tc.s.apply(&p.meta);
+            if !matches!(val_now, Ty::Meta(_))
+                && let Some(hv) = hole::written_value(
+                    &val_now,
+                    tc.prim(&dom_now),
+                    env,
+                    erased_locals,
+                    local_ids,
+                    shown_ids,
+                    &tc.t,
+                )
+            {
+                solved_vals[idx] = Some(hv);
+                continue;
+            }
+            match auto_search_rec(
+                tc,
+                &dom_now,
+                env,
+                erased_locals,
+                local_ids,
+                shown_ids,
+                depth + 1,
+            ) {
+                AutoRes::Zero => {
+                    failed = true;
+                    break;
+                }
+                AutoRes::Many => {
+                    ambiguous = true;
+                    break;
+                }
+                AutoRes::One(hv, next_s) => {
+                    tc.s = next_s;
+                    solved_vals[idx] = Some(hv);
+                }
+            }
+        }
+        if ambiguous {
+            tc.s = saved_outer;
+            return AutoRes::Many;
+        }
+        if !failed {
+            for (idx, p) in params.iter().enumerate() {
+                if p.runtime && p.implicit && !p.is_auto {
+                    let dom_now = normalize_ty(&tc.t, &tc.s.apply(&p.dom));
+                    let val_now = tc.s.apply(&p.meta);
+                    match hole::written_value(
+                        &val_now,
+                        tc.prim(&dom_now),
+                        env,
+                        erased_locals,
+                        local_ids,
+                        shown_ids,
+                        &tc.t,
+                    ) {
+                        Some(hv) => solved_vals[idx] = Some(hv),
+                        None => {
+                            failed = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if !failed {
+            let mut runtime_args = Vec::new();
+            for (p, v) in params.iter().zip(&solved_vals) {
+                if p.runtime && p.implicit {
+                    runtime_args.push(v.clone().unwrap());
+                }
+            }
+            for (p, v) in params.iter().zip(&solved_vals) {
+                if p.runtime && !p.implicit {
+                    runtime_args.push(v.clone().unwrap());
+                }
+            }
+            let unified_ctor = std::mem::replace(&mut tc.s, saved_outer);
+            if combine_auto(
+                &mut acc,
+                HoleValue::Con {
+                    name: ctor.sym.clone(),
+                    args: runtime_args,
+                },
+                unified_ctor,
+            ) {
+                return AutoRes::Many;
+            }
+        } else {
+            tc.s = saved_outer;
+        }
+    }
+    acc
+}
+
+fn unify_idris_nat(s: &mut Subst, e: &Ty, a: &Ty) -> bool {
+    let e = s.apply(e);
+    let a = s.apply(a);
+    let snap = s.clone();
+    if unify(s, &e, &a).is_ok() {
+        return true;
+    }
+    *s = snap.clone();
+    fn is_s_of(t: &Ty) -> Option<&Ty> {
+        match t {
+            Ty::App(f, inner) if matches!(f.as_ref(), Ty::Con(c) if c.rsplit('.').next() == Some("S")) => {
+                Some(inner.as_ref())
+            }
+            _ => None,
+        }
+    }
+    let is_z = |t: &Ty| matches!(t, Ty::Con(c) if c.rsplit('.').next() == Some("Z"));
+    let int_val = |t: &Ty| match t {
+        Ty::Lit(Literal::Int(n)) => Some(*n),
+        _ => None,
+    };
+    if let Some((inner, n)) = is_s_of(&e)
+        .zip(int_val(&a))
+        .or_else(|| is_s_of(&a).zip(int_val(&e)))
+        && n > 0
+    {
+        return unify_idris_nat(s, inner, &Ty::Lit(Literal::Int(n - 1)));
+    }
+    if (is_z(&e) && matches!(a, Ty::Lit(Literal::Int(0))))
+        || (is_z(&a) && matches!(e, Ty::Lit(Literal::Int(0))))
+    {
+        return true;
+    }
+    match (&e, &a) {
+        (Ty::App(f1, a1), Ty::App(f2, a2))
+            if unify_idris_nat(s, f1, f2) && unify_idris_nat(s, a1, a2) =>
+        {
+            return true;
+        }
+        (
+            Ty::Pi {
+                implicit: i1,
+                dom: d1,
+                cod: c1,
+                ..
+            },
+            Ty::Pi {
+                implicit: i2,
+                dom: d2,
+                cod: c2,
+                ..
+            },
+        ) if i1 == i2 && unify_idris_nat(s, d1, d2) && unify_idris_nat(s, c1, c2) => {
+            return true;
+        }
+        _ => {}
+    }
+    *s = snap;
+    false
+}
+
+fn const_nat_val(ty: &Ty) -> Option<u64> {
+    match ty {
+        Ty::Lit(Literal::Int(n)) if *n >= 0 => u64::try_from(*n).ok(),
+        Ty::Con(c) if c.rsplit('.').next() == Some("Z") => Some(0),
+        Ty::App(s, inner) if matches!(s.as_ref(), Ty::Con(c) if c.rsplit('.').next() == Some("S")) => {
+            const_nat_val(inner)?.checked_add(1)
+        }
+        _ => None,
+    }
+}
+
+fn eval_const_bool(ty: &Ty) -> Option<bool> {
+    fn is_named_sym(ty: &Ty, short: &str) -> bool {
+        match ty {
+            Ty::Con(c) | Ty::Var(c) => c.rsplit('.').next() == Some(short),
+            _ => false,
+        }
+    }
+    fn const_int(ty: &Ty) -> Option<i64> {
+        match ty {
+            Ty::Lit(Literal::Int(n)) => Some(*n),
+            _ => None,
+        }
+    }
+    let (head, args) = ty.spine();
+    match (head, args.as_slice()) {
+        (head, []) if is_named_sym(head, "True") => Some(true),
+        (head, []) if is_named_sym(head, "False") => Some(false),
+        (head, [arg]) if is_named_sym(head, "not") => eval_const_bool(arg).map(|b| !b),
+        (head, [l, r]) if is_named_sym(head, "&&") => {
+            Some(eval_const_bool(l)? && eval_const_bool(r)?)
+        }
+        (head, [l, r]) if is_named_sym(head, "||") => {
+            Some(eval_const_bool(l)? || eval_const_bool(r)?)
+        }
+        (head, [l, r]) if is_named_sym(head, "==") => {
+            if let (Some(a), Some(b)) = (const_int(l), const_int(r)) {
+                Some(a == b)
+            } else {
+                Some(eval_const_bool(l)? == eval_const_bool(r)?)
+            }
+        }
+        (head, [l, r]) if is_named_sym(head, "/=") => {
+            if let (Some(a), Some(b)) = (const_int(l), const_int(r)) {
+                Some(a != b)
+            } else {
+                Some(eval_const_bool(l)? != eval_const_bool(r)?)
+            }
+        }
+        (head, [l, r]) if is_named_sym(head, "<") => Some(const_int(l)? < const_int(r)?),
+        (head, [l, r]) if is_named_sym(head, "<=") => Some(const_int(l)? <= const_int(r)?),
+        (head, [l, r]) if is_named_sym(head, ">") => Some(const_int(l)? > const_int(r)?),
+        (head, [l, r]) if is_named_sym(head, ">=") => Some(const_int(l)? >= const_int(r)?),
+        _ => None,
+    }
+}
+
+/// Auto search (locals + constructors up to depth 50) succeeding iff a unique solution exists (ADR 0336).
+fn auto_search(
+    tc: &mut Tc,
+    ty: &Ty,
+    env: &Env,
+    erased_locals: &BTreeSet<String>,
+    local_ids: &BTreeMap<String, usize>,
+    shown_ids: &BTreeMap<String, usize>,
+) -> Option<HoleValue> {
+    match auto_search_rec(tc, ty, env, erased_locals, local_ids, shown_ids, 0) {
+        AutoRes::One(hv, next_s) => {
+            tc.s = next_s;
+            Some(hv)
+        }
+        AutoRes::Zero | AutoRes::Many => None,
+    }
 }
 
 impl Pending {
