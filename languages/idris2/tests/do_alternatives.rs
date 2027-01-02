@@ -359,8 +359,8 @@ main = putStrLn "x"
 }
 
 #[test]
-fn the_monad_of_io_is_not_passed_to_a_function() {
-    assert_error(
+fn the_monad_of_io_can_be_passed_to_a_function() {
+    assert_prints(
         r#"module Main
 
 twice : Monad m => m Int -> m Int
@@ -385,7 +385,7 @@ main = do
   k <- pick (pure Nothing)
   printLn k
 "#,
-        "the `Monad` of `IO` cannot be passed to `twice`",
+        "act\nact\n8\nJust 6\n[2, 3, 3, 4]\nJust 9\n0\n",
     );
 }
 

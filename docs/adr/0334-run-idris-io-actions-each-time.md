@@ -1,6 +1,6 @@
 # ADR 0334: Idris 2 の `IO` の動作を、動かすたびに動く値にする
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

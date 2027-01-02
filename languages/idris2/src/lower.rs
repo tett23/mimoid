@@ -430,6 +430,14 @@ enum Resolved {
     Builtin(String),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum IoMode {
+    /// Produce an action value (a 1-arg closure taking `()`), or any non-`IO` value.
+    Make,
+    /// Run the `IO` action and return its inner value.
+    Run,
+}
+
 #[derive(Debug, Clone)]
 pub(super) enum Binding {
     Val {
@@ -441,13 +449,14 @@ pub(super) enum Binding {
         caps: Vec<String>,
         arity: usize,
         ret_float: bool,
+        returns_io: bool,
     },
     /// A name that has no value at run time.
     Erased(erased::Erased),
 }
 
 /// The number of the functions, the cached closures and the generated functions.
-type Emitted = (usize, BTreeMap<String, String>, BTreeSet<String>);
+type Emitted = (usize, BTreeMap<(String, bool), String>, BTreeSet<String>);
 
 #[derive(Debug, Clone)]
 struct TypedExpr {
@@ -572,7 +581,7 @@ struct LowerCtx {
     fn_sigs: BTreeMap<(ModulePath, String), FnSig>,
     /// Top-level fns: `(module or namespace, raw) -> (sym, arity, is_pub)`
     mod_fns: BTreeMap<(ModulePath, String), (String, usize, bool)>,
-    eta_cache: BTreeMap<String, String>,
+    eta_cache: BTreeMap<(String, bool), String>,
     /// The generated functions of the program so far, which the copies for the pattern arms
     /// share: the functions of every arm are kept.
     rt_emitted: Rc<RefCell<BTreeSet<String>>>,
@@ -1372,18 +1381,32 @@ impl LowerCtx {
                 .type_list_defs
                 .get(&(self.cur_ns.clone(), head.to_owned()))
                 .is_some_and(|d| d.body_ty.is_some());
+        let returns_io = self.fn_returns_io(&sym);
+        let body_mode = if returns_io {
+            IoMode::Run
+        } else {
+            IoMode::Make
+        };
         let body = if is_type_def {
             Ok(unit()) // ADR 0307: a function that gives a type
         } else if extra.is_empty() {
-            self.lower_clause_list(
+            self.lower_clause_list_in(
                 clauses,
                 &pvars[nblock..],
                 sig.param_is_float.get(nblock..).unwrap_or(&[]),
                 &outer_env,
                 &scope,
+                body_mode,
             )
         } else {
-            self.lower_clause_applied(clauses[0], &pvars[nblock..], &extra, &outer_env, &scope)
+            self.lower_clause_applied(
+                clauses[0],
+                &pvars[nblock..],
+                &extra,
+                &outer_env,
+                &scope,
+                body_mode,
+            )
         };
         pvars.extend(extra);
         self.cur_blocks.clear();
@@ -1432,22 +1455,42 @@ impl LowerCtx {
         outer_env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<FrontendExpr, String> {
+        self.lower_clause_list_in(
+            clauses,
+            pvars,
+            param_is_float,
+            outer_env,
+            scope,
+            IoMode::Make,
+        )
+    }
+
+    fn lower_clause_list_in(
+        &mut self,
+        clauses: &[&CstNode],
+        pvars: &[String],
+        param_is_float: &[bool],
+        outer_env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+        mode: IoMode,
+    ) -> Result<FrontendExpr, String> {
         let clauses: Vec<_> = clauses
             .iter()
             .filter_map(|cl| cl.child_rule("ClauseAt"))
             .map(|ca| (with::WithClause::outermost(ca), Vec::new()))
             .collect();
-        self.lower_parsed_clauses(&clauses, pvars, param_is_float, outer_env, scope)
+        self.lower_parsed_clauses_in(&clauses, pvars, param_is_float, outer_env, scope, mode)
     }
 
     /// The clauses with the patterns that they have after `|`.
-    fn lower_parsed_clauses(
+    fn lower_parsed_clauses_in(
         &mut self,
         clauses: &[(with::WithClause<'_>, with::WithPats<'_>)],
         pvars: &[String],
         param_is_float: &[bool],
         outer_env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
+        mode: IoMode,
     ) -> Result<FrontendExpr, String> {
         // Fast path: 1 clause where all args are plain variables / wildcards.
         let mut parsed_clauses = Vec::with_capacity(clauses.len());
@@ -1492,7 +1535,7 @@ impl LowerCtx {
                 param_is_float,
                 outer: outer_env,
             };
-            return self.lower_clause_rhs(clause.at, &frame, &env2, scope);
+            return self.lower_clause_rhs(clause.at, &frame, &env2, scope, mode);
         }
 
         // General multi-clause lowering via tuple + compile_pat_arms_or.
@@ -1560,7 +1603,7 @@ impl LowerCtx {
                         outer: &oe,
                     };
                     let e = sub
-                        .lower_clause_rhs(&at, &frame, &env2, p_scope)
+                        .lower_clause_rhs(&at, &frame, &env2, p_scope, mode)
                         .unwrap_or_else(|err| {
                             es.borrow_mut().get_or_insert(err);
                             unit() // ADR 0307: the error is reported below
@@ -1596,21 +1639,23 @@ impl LowerCtx {
         frame: &with::Frame<'_>,
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
+        mode: IoMode,
     ) -> Result<FrontendExpr, String> {
         let Some(rhs) = ca.child_rule("ParseRHS") else {
             return Err(unsupported_expression(ca));
         };
         if rhs.child_rule("WithStart").is_some() {
-            return self.lower_with(ca, frame, env, scope);
+            return self.lower_with(ca, frame, env, scope, mode);
         }
-        self.lower_parse_rhs(rhs, env, scope)
+        self.lower_parse_rhs_in(rhs, env, scope, mode)
     }
 
-    fn lower_parse_rhs(
+    fn lower_parse_rhs_in(
         &mut self,
         rhs: &CstNode,
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
+        mode: IoMode,
     ) -> Result<FrontendExpr, String> {
         let mut env_after = env.clone();
         if let Some(wb) = rhs.child_rule("WhereBlock")
@@ -1621,7 +1666,7 @@ impl LowerCtx {
             env_after = self.lower_local_decls_block(blk, &env_after, scope)?;
         }
         if let Some(te) = rhs.child_rule("TypeExpr") {
-            return Ok(self.lower_type_expr(te, &env_after, scope)?.expr);
+            return Ok(self.lower_type_expr_in(te, &env_after, scope, mode)?.expr);
         }
         // An `impossible` clause, whose patterns match no value.
         Ok(unit()) // ADR 0307: `impossible`
@@ -1689,6 +1734,12 @@ impl LowerCtx {
                     inner_scope.insert(pv.clone());
                 }
 
+                let returns_io = self.decisions.is_io_local_fn(group[0]);
+                let body_mode = if returns_io {
+                    IoMode::Run
+                } else {
+                    IoMode::Make
+                };
                 // Initial pass with caps = []
                 env_after.insert(
                     head.clone(),
@@ -1697,17 +1748,19 @@ impl LowerCtx {
                         caps: Vec::new(),
                         arity,
                         ret_float: sig.ret_is_float,
+                        returns_io,
                     },
                 );
                 let prev_g = self.in_grammar;
                 self.in_grammar = sig.is_grammar;
                 let before = self.emitted();
-                let tmp_body = self.lower_clause_list(
+                let tmp_body = self.lower_clause_list_in(
                     &group,
                     &pvars,
                     &sig.param_is_float,
                     &with_implicits(&env_after, &sig),
                     &inner_scope,
+                    body_mode,
                 )?;
                 let bound: BTreeSet<String> = pvars.iter().cloned().collect();
                 let mut fvs = BTreeSet::new();
@@ -1725,14 +1778,16 @@ impl LowerCtx {
                             caps: caps.clone(),
                             arity,
                             ret_float: sig.ret_is_float,
+                            returns_io,
                         },
                     );
-                    self.lower_clause_list(
+                    self.lower_clause_list_in(
                         &group,
                         &pvars,
                         &sig.param_is_float,
                         &with_implicits(&env_after, &sig),
                         &inner_scope,
+                        body_mode,
                     )?
                 };
                 self.in_grammar = prev_g;
@@ -1754,17 +1809,27 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
+        self.lower_type_expr_in(node, env, scope, IoMode::Make)
+    }
+
+    fn lower_type_expr_in(
+        &mut self,
+        node: &CstNode,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+        mode: IoMode,
+    ) -> Result<TypedExpr, String> {
         if let Some(e) = node.child_rule("Expr") {
             if node.child_rule("BindSymbol").is_some() {
                 // The type of a function, which has no value at run time.
                 return Ok(TypedExpr::scalar(unit())); // ADR 0307: a type
             }
-            return self.lower_expr(e, env, scope);
+            return self.lower_expr_in(e, env, scope, mode);
         }
         if let Some(b) = node.child_rule("Binder") {
             if let Some(lam) = b.child_rule("Lam") {
-                let f = self.lower_lam(lam, env, scope)?;
-                return Ok(self.with_steps(node, f));
+                return self
+                    .lower_with_steps_mode(node, mode, |ctx, _| ctx.lower_lam(lam, env, scope));
             }
             // The other binders write a type, which has no value at run time.
             return Ok(TypedExpr::scalar(unit())); // ADR 0307: a type
@@ -1778,22 +1843,33 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
+        self.lower_expr_in(node, env, scope, IoMode::Make)
+    }
+
+    fn lower_expr_in(
+        &mut self,
+        node: &CstNode,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+        mode: IoMode,
+    ) -> Result<TypedExpr, String> {
         if let Some(l) = node.child_rule("Let") {
-            let e = self.lower_let(l, env, scope)?;
-            return Ok(self.with_steps(node, e));
+            return self
+                .lower_with_steps_mode(node, mode, |ctx, m| ctx.lower_let(l, env, scope, m));
         }
         if let Some(oe) = node.child_rule("OpExpr") {
-            return self.lower_op_expr(oe, env, scope);
+            return self.lower_op_expr(oe, env, scope, mode);
         }
         if let Some(r) = node.child_rule("Rewrite")
             && let Some(body) = r.child_rule("TypeExpr")
         {
             // The equality changes the type of the body, not its value.
-            let e = self.lower_type_expr(body, env, scope)?;
-            return Ok(self.with_steps(node, e));
+            return self.lower_with_steps_mode(node, mode, |ctx, m| {
+                ctx.lower_type_expr_in(body, env, scope, m)
+            });
         }
         if elab_evidence::is_run_elab_expr(node) {
-            return self.lower_run_elab_expr(node, env, scope);
+            return self.lower_run_elab_expr(node, env, scope, mode);
         }
         Err(unsupported_expression(form(node)))
     }
@@ -1803,12 +1879,21 @@ impl LowerCtx {
         node: &CstNode,
         env: &BTreeMap<String, Binding>,
         _scope: &BTreeSet<String>,
+        mode: IoMode,
     ) -> Result<TypedExpr, String> {
         let Some(check::Decision::ElabTerm(term)) = self.decision(node) else {
             return Err(unsupported_expression(form(node)));
         };
-        let expr = self.lower_elab_term(node, &term, env)?;
-        Ok(self.with_steps(node, TypedExpr::scalar(expr)))
+        let e = self.lower_with_steps_mode(node, mode, |ctx, _| {
+            Ok(TypedExpr::scalar(ctx.lower_elab_term(node, &term, env)?))
+        })?;
+        Ok(
+            if mode == IoMode::Run && self.decisions.implied(node).is_none() {
+                TypedExpr::scalar(self.run_action(e.expr))
+            } else {
+                e
+            },
+        )
     }
 
     fn lower_elab_term(
@@ -1980,11 +2065,12 @@ impl LowerCtx {
         l: &CstNode,
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
+        mode: IoMode,
     ) -> Result<TypedExpr, String> {
         let nb = l.child_rule("NonEmptyBlock").unwrap();
         let body_te = l.child_rule("TypeExpr").unwrap();
         let lbs = nb.find_all("LetBlock");
-        self.lower_let_blocks(&lbs, body_te, env, scope)
+        self.lower_let_blocks(&lbs, body_te, env, scope, mode)
     }
 
     fn lower_let_blocks(
@@ -1993,6 +2079,7 @@ impl LowerCtx {
         tail_te: &CstNode,
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
+        mode: IoMode,
     ) -> Result<TypedExpr, String> {
         let mut local_sigs = BTreeMap::new();
         for lb in lbs {
@@ -2006,7 +2093,7 @@ impl LowerCtx {
                 }
             }
         }
-        self.lower_let_blocks_with_sigs(lbs, &local_sigs, tail_te, env, scope)
+        self.lower_let_blocks_with_sigs(lbs, &local_sigs, tail_te, env, scope, mode)
     }
 
     fn lower_let_blocks_with_sigs(
@@ -2016,9 +2103,10 @@ impl LowerCtx {
         tail_te: &CstNode,
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
+        mode: IoMode,
     ) -> Result<TypedExpr, String> {
         if lbs.is_empty() {
-            return self.lower_type_expr(tail_te, env, scope);
+            return self.lower_type_expr_in(tail_te, env, scope, mode);
         }
         let lb = lbs[0];
         let rest = &lbs[1..];
@@ -2028,10 +2116,12 @@ impl LowerCtx {
             if erased::is_zero(binder) {
                 let mut env = env.clone();
                 erased::bind_zero(lhs_e, &mut env);
-                return self.lower_let_blocks_with_sigs(rest, local_sigs, tail_te, &env, scope);
+                return self
+                    .lower_let_blocks_with_sigs(rest, local_sigs, tail_te, &env, scope, mode);
             }
             if let Some((head, arg_names)) = extract_let_fn_head(lhs_e) {
                 let mut env2 = self.lower_let_fn_binder(
+                    binder,
                     &head,
                     &arg_names,
                     rhs_te,
@@ -2040,7 +2130,8 @@ impl LowerCtx {
                     scope,
                 )?;
                 let _ = &mut env2;
-                return self.lower_let_blocks_with_sigs(rest, local_sigs, tail_te, &env2, scope);
+                return self
+                    .lower_let_blocks_with_sigs(rest, local_sigs, tail_te, &env2, scope, mode);
             }
             let rhs = self.lower_type_expr(rhs_te, env, scope)?;
             let pat = self.lower_pat(lhs_e)?;
@@ -2054,21 +2145,31 @@ impl LowerCtx {
                 rhs,
                 &oe,
                 scope,
+                mode,
                 move |sub, env2, s2| {
                     let rest_refs: Vec<&CstNode> = rest_owned.iter().collect();
-                    sub.lower_let_blocks_with_sigs(&rest_refs, &sigs_owned, &tail_owned, env2, s2)
+                    sub.lower_let_blocks_with_sigs(
+                        &rest_refs,
+                        &sigs_owned,
+                        &tail_owned,
+                        env2,
+                        s2,
+                        mode,
+                    )
                 },
             );
         }
         if lb.child_rule("TopDecl").is_some() {
             let env2 = self.lower_local_decls_block(lb, env, scope)?;
-            return self.lower_let_blocks_with_sigs(rest, local_sigs, tail_te, &env2, scope);
+            return self.lower_let_blocks_with_sigs(rest, local_sigs, tail_te, &env2, scope, mode);
         }
-        self.lower_let_blocks_with_sigs(rest, local_sigs, tail_te, env, scope)
+        self.lower_let_blocks_with_sigs(rest, local_sigs, tail_te, env, scope, mode)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn lower_let_fn_binder(
         &mut self,
+        binder: &CstNode,
         head: &str,
         arg_names: &[String],
         rhs_te: &CstNode,
@@ -2079,6 +2180,12 @@ impl LowerCtx {
         let sig = sig_opt.cloned().unwrap_or_default();
         let arity = arg_names.len();
         let sym = self.fresh.fresh(&clean_sym(head));
+        let returns_io = self.decisions.is_io_local_fn(binder);
+        let body_mode = if returns_io {
+            IoMode::Run
+        } else {
+            IoMode::Make
+        };
         let pvars: Vec<String> = arg_names
             .iter()
             .enumerate()
@@ -2107,12 +2214,15 @@ impl LowerCtx {
                 caps: Vec::new(),
                 arity,
                 ret_float: sig.ret_is_float,
+                returns_io,
             },
         );
         let prev_g = self.in_grammar;
         self.in_grammar = sig.is_grammar;
         let before = self.emitted();
-        let tmp_body = self.lower_type_expr(rhs_te, &env_body, &inner_scope)?.expr;
+        let tmp_body = self
+            .lower_type_expr_in(rhs_te, &env_body, &inner_scope, body_mode)?
+            .expr;
         let bound: BTreeSet<String> = pvars.iter().cloned().collect();
         let mut fvs = BTreeSet::new();
         collect_free_vars(&tmp_body, &bound, &mut fvs);
@@ -2128,9 +2238,11 @@ impl LowerCtx {
                     caps: caps.clone(),
                     arity,
                     ret_float: sig.ret_is_float,
+                    returns_io,
                 },
             );
-            self.lower_type_expr(rhs_te, &env_body, &inner_scope)?.expr
+            self.lower_type_expr_in(rhs_te, &env_body, &inner_scope, body_mode)?
+                .expr
         };
         self.in_grammar = prev_g;
         let mut full_params = caps.clone();
@@ -2145,6 +2257,7 @@ impl LowerCtx {
                 caps,
                 arity,
                 ret_float: sig.ret_is_float,
+                returns_io,
             },
         );
         Ok(env_after)
@@ -2156,20 +2269,31 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
+        self.lower_cst_node_in(node, env, scope, IoMode::Make)
+    }
+
+    fn lower_cst_node_in(
+        &mut self,
+        node: &CstNode,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+        mode: IoMode,
+    ) -> Result<TypedExpr, String> {
         match node.kind.as_str() {
-            "TypeExpr" => self.lower_type_expr(node, env, scope),
-            "Expr" => self.lower_expr(node, env, scope),
-            "OpExpr" => self.lower_op_expr(node, env, scope),
+            "TypeExpr" => self.lower_type_expr_in(node, env, scope, mode),
+            "Expr" => self.lower_expr_in(node, env, scope, mode),
+            "OpExpr" => self.lower_op_expr(node, env, scope, mode),
             "OpExprBase" => {
                 let Some(tree) = split_op_expr_base(node, &self.fixities) else {
                     return Err(unsupported_expression(node));
                 };
-                let e = self.lower_op_tree(&tree, env, scope)?;
-                Ok(self.with_steps(node, e))
+                self.lower_with_steps_mode(node, mode, |ctx, m| {
+                    ctx.lower_op_tree(&tree, env, scope, m)
+                })
             }
-            "AppExpr" => self.lower_app_expr(node, env, scope),
-            "SimpleExpr" => self.lower_simple_expr(node, env, scope),
-            "SimplerExpr" => self.lower_simpler_expr(node, env, scope),
+            "AppExpr" => self.lower_app_expr(node, env, scope, mode),
+            "SimpleExpr" => self.lower_simple_expr_in(node, env, scope, mode),
+            "SimplerExpr" => self.lower_simpler_expr(node, env, scope, mode),
             _ => Err(unsupported_expression(node)),
         }
     }
@@ -2179,13 +2303,15 @@ impl LowerCtx {
         oe: &CstNode,
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
+        mode: IoMode,
     ) -> Result<TypedExpr, String> {
         if let Some(oeb) = oe.child_rule("OpExprBase") {
             let Some(tree) = split_op_expr_base(oeb, &self.fixities) else {
                 return Err(unsupported_expression(oeb));
             };
-            let e = self.lower_op_tree(&tree, env, scope)?;
-            return Ok(self.with_steps(oeb, e));
+            return self.lower_with_steps_mode(oeb, mode, |ctx, m| {
+                ctx.lower_op_tree(&tree, env, scope, m)
+            });
         }
         Err(unsupported_expression(form(oe)))
     }
@@ -2195,9 +2321,10 @@ impl LowerCtx {
         tree: &OpTree<'_>,
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
+        mode: IoMode,
     ) -> Result<TypedExpr, String> {
         match tree {
-            OpTree::Atom(n) => self.lower_cst_node(n, env, scope),
+            OpTree::Atom(n) => self.lower_cst_node_in(n, env, scope, mode),
             OpTree::Prefix { node, op, .. } if op.collect_text().trim() != "-" => {
                 Err(unsupported_expression(form(node)))
             }
@@ -2205,7 +2332,7 @@ impl LowerCtx {
                 if let Some(c) = negative_literal(operand) {
                     return self.lower_constant(c, true);
                 }
-                let x = self.lower_op_tree(operand, env, scope)?;
+                let x = self.lower_op_tree(operand, env, scope, IoMode::Make)?;
                 let x = self.operand_steps(operand, x);
                 self.lower_sign(op, "negate", x)
             }
@@ -2216,18 +2343,58 @@ impl LowerCtx {
                 rhs,
             } => {
                 let [no_l, no_r] = self.operands_without_value(op_node, op, lhs, env);
+                if mode == IoMode::Run && op == ">>=" && self.is_io_bind_op(op_node) {
+                    let lhs_has_force = match &**lhs {
+                        OpTree::Prefix { op: at, .. } | OpTree::BinOp { op_node: at, .. } => {
+                            matches!(
+                                self.decisions.implied(at),
+                                Some(check::lazy::Implied::Force(_))
+                            )
+                        }
+                        OpTree::Atom(_) => false,
+                    };
+                    let l = if no_l {
+                        TypedExpr::scalar(unit())
+                    } else if lhs_has_force {
+                        let e = self.lower_op_tree(lhs, env, scope, IoMode::Make)?;
+                        let e = self.operand_steps(lhs, e);
+                        TypedExpr::scalar(self.run_action(e.expr))
+                    } else {
+                        self.lower_op_tree(lhs, env, scope, IoMode::Run)?
+                    };
+                    let r = if no_r {
+                        TypedExpr::scalar(unit())
+                    } else {
+                        let e = self.lower_op_tree(rhs, env, scope, IoMode::Make)?;
+                        self.operand_steps(rhs, e)
+                    };
+                    let v = self.fresh.fresh("_v");
+                    let call = self.run_action(call_closure(r.expr, vec![var(&v)]));
+                    return Ok(TypedExpr::scalar(let_in(v, l.expr, call)));
+                }
                 let mut operand = |tree: &OpTree<'_>, erased: bool| {
                     if erased {
                         return Ok(TypedExpr::scalar(unit())); // ADR 0307: an erased argument
                     }
-                    let e = self.lower_op_tree(tree, env, scope)?;
+                    let e = self.lower_op_tree(tree, env, scope, IoMode::Make)?;
                     Ok::<_, String>(self.operand_steps(tree, e))
                 };
                 let l = operand(lhs, no_l)?;
                 let r = operand(rhs, no_r)?;
-                self.combine_idr_op(l, op_node, op, r)
+                self.combine_idr_op(l, op_node, op, r, mode)
             }
         }
+    }
+
+    fn is_io_bind_op(&self, op_node: &CstNode) -> bool {
+        matches!(
+            self.decision(op_node),
+            Some(check::Decision::Method {
+                iface,
+                dict: Dict::Instance { symbol, .. },
+                ..
+            }) if iface.rsplit('.').next() == Some("Monad") && symbol == "__bi_Monad_IO"
+        )
     }
 
     /// `e`, the value of the operand `tree`, with the `Delay` or the `Force` of its place. The
@@ -2240,6 +2407,27 @@ impl LowerCtx {
             Some(step) => self.step(at, step, e),
             None => e,
         }
+    }
+
+    fn lower_with_steps_mode(
+        &mut self,
+        n: &CstNode,
+        mode: IoMode,
+        f: impl FnOnce(&mut Self, IoMode) -> Result<TypedExpr, String>,
+    ) -> Result<TypedExpr, String> {
+        if std::ptr::eq(check::lazy::core(n), n)
+            && let Some(step) = self.decisions.implied(n)
+        {
+            let inner = f(self, IoMode::Make)?;
+            let stepped = self.step(n, step, inner);
+            return Ok(match (step, mode) {
+                (check::lazy::Implied::Force(_), IoMode::Run) => {
+                    TypedExpr::scalar(self.run_action(stepped.expr))
+                }
+                _ => stepped,
+            });
+        }
+        f(self, mode)
     }
 
     /// `e`, the value of `n`, with the `Delay` or the `Force` of its place (ADR 0298).
@@ -2279,8 +2467,9 @@ impl LowerCtx {
         op_node: &CstNode,
         op: &str,
         r: TypedExpr,
+        mode: IoMode,
     ) -> Result<TypedExpr, String> {
-        if let Some(res) = self.lower_decided_name(op_node, vec![l.clone(), r.clone()]) {
+        if let Some(res) = self.lower_decided_name(op_node, vec![l.clone(), r.clone()], mode) {
             return res;
         }
         let (operand, result) = self.decisions.operands(op_node);
@@ -2304,8 +2493,12 @@ impl LowerCtx {
             if sym == "Cons" && tag == TAG_CONS {
                 return Ok(self.combine_builtin_idr_op(l, op, r, None));
             }
-            let res =
-                self.lower_idr_call(op_node, Resolved::Ctor { sym, tag, arity: 2 }, vec![l, r])?;
+            let res = self.lower_idr_call(
+                op_node,
+                Resolved::Ctor { sym, tag, arity: 2 },
+                vec![l, r],
+                mode,
+            )?;
             return Ok(with_prim(result, res));
         }
         let is_str_append = op == "++" && (l.is_str || r.is_str);
@@ -2313,7 +2506,7 @@ impl LowerCtx {
             && let Ok(resolved) = self.resolve(op_node, op, &BTreeMap::new())
             && matches!(resolved, Resolved::Ctor { .. } | Resolved::Fn { .. })
         {
-            let res = self.lower_idr_call(op_node, resolved, vec![l, r])?;
+            let res = self.lower_idr_call(op_node, resolved, vec![l, r], mode)?;
             return Ok(with_prim(result, res));
         }
         if op == "." {
@@ -2372,7 +2565,11 @@ impl LowerCtx {
         {
             return Ok(stop);
         }
-        Ok(self.combine_builtin_idr_op(l, name, r, ty))
+        let res = self.combine_builtin_idr_op(l, name, r, ty);
+        if mode == IoMode::Run && name == "$" {
+            return Ok(TypedExpr::scalar(self.run_action(res.expr)));
+        }
+        Ok(res)
     }
 
     /// What `name` at `n`, whose meaning depends on the type of its operand, becomes when that
@@ -2493,52 +2690,62 @@ impl LowerCtx {
         ae: &CstNode,
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
+        mode: IoMode,
     ) -> Result<TypedExpr, String> {
-        let e = self.lower_app_expr_extra(ae, env, scope, Vec::new())?;
-        Ok(self.with_type(ae, e))
-    }
-
-    /// `e`, the value of the node `n`, with the type the checker found.
-    fn with_type(&mut self, n: &CstNode, e: TypedExpr) -> TypedExpr {
-        let core = check::lazy::core(n);
-        if !std::ptr::eq(core, n) && self.decisions.implied(core).is_some() {
-            // The type is that of the value before its step.
-            return e;
+        let core = check::lazy::core(ae);
+        if !std::ptr::eq(core, ae) && self.decisions.implied(core).is_some() {
+            return self.lower_app_expr_extra(ae, env, scope, Vec::new(), mode);
         }
-        let e = with_prim(self.decisions.expr(n), e);
-        self.with_steps(n, e)
+        if std::ptr::eq(core, ae)
+            && let Some(step) = self.decisions.implied(ae)
+        {
+            let inner = self.lower_app_expr_extra(ae, env, scope, Vec::new(), IoMode::Make)?;
+            let e = with_prim(self.decisions.expr(ae), inner);
+            let stepped = self.step(ae, step, e);
+            return Ok(match (step, mode) {
+                (check::lazy::Implied::Force(_), IoMode::Run) => {
+                    TypedExpr::scalar(self.run_action(stepped.expr))
+                }
+                _ => stepped,
+            });
+        }
+        let e = self.lower_app_expr_extra(ae, env, scope, Vec::new(), mode)?;
+        Ok(with_prim(self.decisions.expr(ae), e))
     }
 
     /// An application with `extra` arguments appended (ADR 0057: a method defined with
     /// fewer arguments than its type).
-    fn lower_app_expr_extra(
+    pub(super) fn lower_app_expr_extra(
         &mut self,
         ae: &CstNode,
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
         extra: Vec<TypedExpr>,
+        mode: IoMode,
     ) -> Result<TypedExpr, String> {
         if !extra.is_empty() && ae.child_rule("SimpleExpr").is_none() {
-            let f = self.lower_app_expr(ae, env, scope)?;
-            return Ok(TypedExpr::scalar(call_closure(
-                f.expr,
-                extra.into_iter().map(|a| a.expr).collect(),
-            )));
+            let f = self.lower_app_expr(ae, env, scope, IoMode::Make)?;
+            let call = call_closure(f.expr, extra.into_iter().map(|a| a.expr).collect());
+            return Ok(TypedExpr::scalar(if mode == IoMode::Run {
+                self.run_action(call)
+            } else {
+                call
+            }));
         }
         if let Some(c) = ae.child_rule("Case") {
-            return self.lower_case(c, env, scope);
+            return self.lower_case(c, env, scope, mode);
         }
         if let Some(db) = ae.child_rule("DoBlock") {
-            return self.lower_do_block(db, env, scope);
+            return self.lower_do_block(db, env, scope, mode);
         }
         if let Some(lam) = ae.child_rule("Lam") {
             return self.lower_lam(lam, env, scope);
         }
         if let Some(ife) = ae.child_rule("If") {
-            return self.lower_if(ife, env, scope);
+            return self.lower_if(ife, env, scope, mode);
         }
         if let Some(tree) = negated(ae).and_then(|n| split_prefix(ae, n, &self.fixities)) {
-            return self.lower_op_tree(&tree, env, scope);
+            return self.lower_op_tree(&tree, env, scope, mode);
         }
         if let Some(le) = ae.child_rule("LazyExpr") {
             let word = lazy_word(le);
@@ -2552,7 +2759,14 @@ impl LowerCtx {
             let e = self.lower_simple_expr(e, env, scope)?;
             return Ok(match word {
                 "Delay" => self.delay(e),
-                _ => self.force(e),
+                _ => {
+                    let forced = self.force(e);
+                    if mode == IoMode::Run {
+                        TypedExpr::scalar(self.run_action(forced.expr))
+                    } else {
+                        forced
+                    }
+                }
             });
         }
 
@@ -2561,12 +2775,17 @@ impl LowerCtx {
         };
         if !with::bars(ae).is_empty() {
             let head = tables::simple_name(se).map(clean_idr_name);
-            let call = self.lower_with_call(ae, head, env, scope)?;
+            let call = self.lower_with_call(ae, head, env, scope, mode)?;
             return Ok(if extra.is_empty() {
                 call
             } else {
                 let extra = extra.into_iter().map(|a| a.expr).collect();
-                TypedExpr::scalar(call_closure(call.expr, extra))
+                let c = call_closure(call.expr, extra);
+                TypedExpr::scalar(if mode == IoMode::Run {
+                    self.run_action(c)
+                } else {
+                    c
+                })
             });
         }
         let arg_nodes = ae.child_rules("ArgExpr");
@@ -2576,7 +2795,7 @@ impl LowerCtx {
             }
         }
         if arg_nodes.is_empty() && extra.is_empty() {
-            return self.lower_simple_expr(se, env, scope);
+            return self.lower_simple_expr_in(se, env, scope, mode);
         }
         // A lazy function.
         if self.decisions.implied(check::lazy::core(se)).is_some() {
@@ -2588,7 +2807,12 @@ impl LowerCtx {
                 }
             }
             args.extend(extra.into_iter().map(|a| a.expr));
-            return Ok(TypedExpr::scalar(call_closure(f.expr, args)));
+            let call = call_closure(f.expr, args);
+            return Ok(TypedExpr::scalar(if mode == IoMode::Run {
+                self.run_action(call)
+            } else {
+                call
+            }));
         }
         // `{ f := v } r` (ADR 0057).
         if se.child_rule("PostfixProj").is_none()
@@ -2609,10 +2833,15 @@ impl LowerCtx {
             };
             let updated = self.lower_update(rec, target.expr, env, scope)?;
             let rest: Vec<FrontendExpr> = it.map(|a| a.expr).collect();
-            return Ok(TypedExpr::scalar(if rest.is_empty() {
+            let expr = if rest.is_empty() {
                 updated
             } else {
                 call_closure(updated, rest)
+            };
+            return Ok(TypedExpr::scalar(if mode == IoMode::Run {
+                self.run_action(expr)
+            } else {
+                expr
             }));
         }
         // A projection, method, or postfix function that the type checker decided (ADR 0057, 0084).
@@ -2657,7 +2886,7 @@ impl LowerCtx {
                 }
             }
             args.extend(extra.iter().cloned());
-            if let Some(r) = self.lower_decided_name(nm, args) {
+            if let Some(r) = self.lower_decided_name(nm, args, mode) {
                 return r;
             }
         }
@@ -2672,6 +2901,43 @@ impl LowerCtx {
             }
             _ => None,
         };
+        if let Some((_, Resolved::Builtin(ref raw))) = head
+            && raw == "unsafePerformIO"
+            && extra.is_empty()
+        {
+            let ses: Vec<&CstNode> = arg_nodes
+                .iter()
+                .filter_map(|an| an.child_rule("SimpleExpr"))
+                .collect();
+            if !ses.is_empty() {
+                let first = self.lower_simple_expr_in(ses[0], env, scope, IoMode::Run)?;
+                if ses.len() == 1 {
+                    return Ok(TypedExpr::scalar(first.expr));
+                }
+                let mut rest = Vec::with_capacity(ses.len() - 1);
+                for s in &ses[1..] {
+                    rest.push(self.lower_simple_expr(s, env, scope)?.expr);
+                }
+                let call = call_closure(first.expr, rest);
+                return Ok(TypedExpr::scalar(if mode == IoMode::Run {
+                    self.run_action(call)
+                } else {
+                    call
+                }));
+            }
+        }
+        if let Some((_, Resolved::Builtin(ref raw))) = head
+            && raw == "the"
+            && extra.is_empty()
+        {
+            let ses: Vec<&CstNode> = arg_nodes
+                .iter()
+                .filter_map(|an| an.child_rule("SimpleExpr"))
+                .collect();
+            if ses.len() == 2 {
+                return self.lower_simple_expr_in(ses[1], env, scope, mode);
+            }
+        }
         if let Some((nm, Resolved::Ctor { ref sym, tag, .. })) = head
             && let Some(rname) = self.tables.record_ctors.get(sym).cloned()
             && let Some(r) = self.tables.records.get(&rname).cloned()
@@ -2809,13 +3075,15 @@ impl LowerCtx {
         args.extend(extra);
 
         if let Some((nm, resolved)) = head {
-            return self.lower_idr_call(nm, resolved, args);
+            return self.lower_idr_call(nm, resolved, args, mode);
         }
         let callee = self.lower_simple_expr(se, env, scope)?;
-        Ok(TypedExpr::scalar(call_closure(
-            callee.expr,
-            args.into_iter().map(|a| a.expr).collect(),
-        )))
+        let call = call_closure(callee.expr, args.into_iter().map(|a| a.expr).collect());
+        Ok(TypedExpr::scalar(if mode == IoMode::Run {
+            self.run_action(call)
+        } else {
+            call
+        }))
     }
 
     /// `body(arr, pos)` when `pos` is an index of `arr`, else `outside`.
@@ -2843,7 +3111,65 @@ impl LowerCtx {
     /// A call of a builtin the lowering matches by name, or `None` if `raw` is not one or
     /// its arguments do not fit.
     fn lower_builtin_call(&mut self, raw: &str, args: Vec<TypedExpr>) -> Option<TypedExpr> {
+        self.lower_builtin_call_mode(raw, args, IoMode::Make)
+    }
+
+    fn lower_builtin_call_mode(
+        &mut self,
+        raw: &str,
+        args: Vec<TypedExpr>,
+        mode: IoMode,
+    ) -> Option<TypedExpr> {
+        if raw == "unsafePerformIO" && !args.is_empty() {
+            return Some(TypedExpr::scalar(
+                self.run_action(args.into_iter().next().unwrap().expr),
+            ));
+        }
+        if !(raw == "pure" && self.in_grammar) && is_io_builtin(raw) {
+            return match mode {
+                IoMode::Run => self.lower_builtin_call_run(raw, args),
+                IoMode::Make => {
+                    let vars: Vec<String> = (0..args.len())
+                        .map(|i| self.fresh.fresh(&format!("_ba{i}")))
+                        .collect();
+                    let bound: Vec<TypedExpr> = args
+                        .iter()
+                        .zip(&vars)
+                        .map(|(a, v)| TypedExpr {
+                            expr: var(v),
+                            ..a.clone()
+                        })
+                        .collect();
+                    let body = self.lower_builtin_call_run(raw, bound)?;
+                    let io = self.fresh.fresh("_io");
+                    let scope: BTreeSet<String> = vars.iter().cloned().collect();
+                    let mut expr = self.lift_closure(vec![io], body.expr, &scope);
+                    for (v, a) in vars.into_iter().zip(args).rev() {
+                        expr = let_in(v, a.expr, expr);
+                    }
+                    Some(TypedExpr::scalar(expr))
+                }
+            };
+        }
+        self.lower_builtin_call_run(raw, args)
+    }
+
+    fn lower_builtin_call_run(&mut self, raw: &str, args: Vec<TypedExpr>) -> Option<TypedExpr> {
         match raw {
+            "primIO" | "fromPrim" if !args.is_empty() => {
+                let f = args.into_iter().next().unwrap().expr;
+                let res = self.run_action(f);
+                let tag = self.ctors.get_or_register("MkIORes", 2);
+                let val = self.fresh.fresh("_res");
+                let w = self.fresh.fresh("_w");
+                let alt = mimoid::frontend_ir::FrontendAlt {
+                    tag,
+                    ctor_name: "MkIORes".to_owned(),
+                    bindings: vec![val.clone(), w],
+                    body: var(&val),
+                };
+                return Some(TypedExpr::scalar(case_expr(res, vec![alt], None)));
+            }
             "putStrLn" if !args.is_empty() => {
                 return Some(TypedExpr::scalar(rt_println(
                     args.into_iter().next().unwrap().expr,
@@ -3080,11 +3406,10 @@ impl LowerCtx {
                 });
                 return Some(TypedExpr::scalar(read));
             }
-            // The value of `IO`, `Fin` and the like is that of the argument, and the functions
+            // The value of `Fin` and the like is that of the argument, and the functions
             // from an empty type are never called.
-            "primIO" | "unsafePerformIO" | "fromPrim" | "fromList" | "id" | "void"
-            | "believe_me" | "weakenNeutral" | "uninhabited" | "absurd" | "absurdity"
-            | "interpolate"
+            "fromList" | "id" | "void" | "believe_me" | "weakenNeutral" | "uninhabited"
+            | "absurd" | "absurdity" | "interpolate"
                 if !args.is_empty() =>
             {
                 return Some(args.into_iter().next().unwrap());
@@ -3229,6 +3554,7 @@ impl LowerCtx {
         nm: &CstNode,
         resolved: Resolved,
         args: Vec<TypedExpr>,
+        mode: IoMode,
     ) -> Result<TypedExpr, String> {
         if let Resolved::Builtin(raw) = &resolved
             && let Some(arity) = plain_arity(raw)
@@ -3240,8 +3566,13 @@ impl LowerCtx {
                 // The result of `id f x` is a function that takes the rest.
                 let mut args = args;
                 let rest = args.split_off(arity).into_iter().map(|a| a.expr).collect();
-                let f = self.lower_idr_call(nm, resolved, args)?;
-                return Ok(TypedExpr::scalar(call_closure(f.expr, rest)));
+                let f = self.lower_idr_call(nm, resolved, args, IoMode::Make)?;
+                let call = call_closure(f.expr, rest);
+                return Ok(TypedExpr::scalar(if mode == IoMode::Run {
+                    self.run_action(call)
+                } else {
+                    call
+                }));
             }
         }
         match resolved {
@@ -3265,7 +3596,7 @@ impl LowerCtx {
                 let mut args = args.into_iter();
                 let mut arg = || args.next().expect("there are two");
                 let (l, r) = (arg(), arg());
-                self.combine_idr_op(l, nm, &raw, r)
+                self.combine_idr_op(l, nm, &raw, r, mode)
             }
             Resolved::Builtin(raw)
                 if raw == "insert" && args.len() == 3 && !self.is_ordered_as_int(nm) =>
@@ -3283,7 +3614,7 @@ impl LowerCtx {
                 if let Some(stop) = self.undecided(nm, &raw)? {
                     return Ok(stop);
                 }
-                match self.lower_builtin_call(&raw, args) {
+                match self.lower_builtin_call_mode(&raw, args, mode) {
                     Some(e) => Ok(e),
                     None => self.missing_name(nm, &raw),
                 }
@@ -3314,7 +3645,7 @@ impl LowerCtx {
             Resolved::Builtin(raw) if text::arity(&raw) == Some(args.len()) => {
                 self.text_call(nm, &raw, args)
             }
-            Resolved::Builtin(raw) => match self.lower_builtin_call(&raw, args) {
+            Resolved::Builtin(raw) => match self.lower_builtin_call_mode(&raw, args, mode) {
                 Some(e) => Ok(e),
                 None => self.missing_name(nm, &raw),
             },
@@ -3323,26 +3654,57 @@ impl LowerCtx {
                 caps,
                 arity,
                 ret_float,
+                returns_io,
             }) => {
                 let mut full: Vec<FrontendExpr> = caps.iter().map(var).collect();
                 let a_exprs: Vec<FrontendExpr> = args.into_iter().map(|a| a.expr).collect();
                 if a_exprs.len() < arity {
                     let rem = arity - a_exprs.len();
                     return Ok(TypedExpr::scalar(
-                        self.partial_app(&sym, a_exprs, caps, rem),
+                        self.partial_app_io(&sym, a_exprs, caps, rem, returns_io),
                     ));
                 }
+                if a_exprs.len() > arity {
+                    let mut all = full;
+                    all.extend(a_exprs);
+                    let rest = all.split_off(caps.len() + arity);
+                    let call = call_closure(app(sym, all), rest);
+                    return Ok(TypedExpr::scalar(if mode == IoMode::Run {
+                        self.run_action(call)
+                    } else {
+                        call
+                    }));
+                }
                 full.extend(a_exprs);
-                Ok(TypedExpr {
-                    expr: app(sym, full),
-                    is_float: ret_float,
-                    is_str: false,
-                })
+                if returns_io {
+                    return Ok(match mode {
+                        IoMode::Run => TypedExpr {
+                            expr: app(sym, full),
+                            is_float: ret_float,
+                            is_str: false,
+                        },
+                        IoMode::Make => TypedExpr::scalar(self.wrap_io_call(&sym, full)),
+                    });
+                }
+                let call = app(sym, full);
+                if mode == IoMode::Run {
+                    Ok(TypedExpr::scalar(self.run_action(call)))
+                } else {
+                    Ok(TypedExpr {
+                        expr: call,
+                        is_float: ret_float,
+                        is_str: false,
+                    })
+                }
             }
-            Resolved::Local(Binding::Val { var: v, .. }) => Ok(TypedExpr::scalar(call_closure(
-                var(v),
-                args.into_iter().map(|a| a.expr).collect(),
-            ))),
+            Resolved::Local(Binding::Val { var: v, .. }) => {
+                let call = call_closure(var(v), args.into_iter().map(|a| a.expr).collect());
+                Ok(TypedExpr::scalar(if mode == IoMode::Run {
+                    self.run_action(call)
+                } else {
+                    call
+                }))
+            }
             Resolved::Local(Binding::Erased(e)) => self.erased_value(nm, &clean_idr_name(nm), e),
             Resolved::Ctor { sym, .. } if self.is_nat_ctor(&sym) => {
                 let mut args = args.into_iter();
@@ -3377,6 +3739,7 @@ impl LowerCtx {
                 arity,
                 ret_float,
             } => {
+                let returns_io = self.fn_returns_io(&sym);
                 let mut a_exprs: Vec<FrontendExpr> = self.decided_dicts(nm);
                 let ndicts = a_exprs.len();
                 let arity = arity + ndicts;
@@ -3386,29 +3749,50 @@ impl LowerCtx {
                 {
                     let full: Vec<bool> = std::iter::repeat_n(false, ndicts).chain(mask).collect();
                     return Ok(TypedExpr {
-                        expr: self.masked_call(&sym, a_exprs, arity, &full),
-                        is_float: ret_float,
+                        expr: self.masked_call_io(&sym, a_exprs, arity, &full, returns_io, mode),
+                        is_float: ret_float && (mode == IoMode::Run || !returns_io),
                         is_str: false,
                     });
                 }
                 if a_exprs.len() < arity {
                     let rem = arity - a_exprs.len();
-                    return Ok(TypedExpr::scalar(self.partial_app(
+                    return Ok(TypedExpr::scalar(self.partial_app_io(
                         &sym,
                         a_exprs,
                         Vec::new(),
                         rem,
+                        returns_io,
                     )));
                 }
                 if a_exprs.len() > arity {
                     let rest = a_exprs.split_off(arity);
-                    return Ok(TypedExpr::scalar(call_closure(app(sym, a_exprs), rest)));
+                    let call = call_closure(app(sym, a_exprs), rest);
+                    return Ok(TypedExpr::scalar(if mode == IoMode::Run {
+                        self.run_action(call)
+                    } else {
+                        call
+                    }));
                 }
-                Ok(TypedExpr {
-                    expr: app(sym, a_exprs),
-                    is_float: ret_float,
-                    is_str: false,
-                })
+                if returns_io {
+                    return Ok(match mode {
+                        IoMode::Run => TypedExpr {
+                            expr: app(sym, a_exprs),
+                            is_float: ret_float,
+                            is_str: false,
+                        },
+                        IoMode::Make => TypedExpr::scalar(self.wrap_io_call(&sym, a_exprs)),
+                    });
+                }
+                let call = app(sym, a_exprs);
+                if mode == IoMode::Run {
+                    Ok(TypedExpr::scalar(self.run_action(call)))
+                } else {
+                    Ok(TypedExpr {
+                        expr: call,
+                        is_float: ret_float,
+                        is_str: false,
+                    })
+                }
             }
         }
     }
@@ -3435,7 +3819,7 @@ impl LowerCtx {
             .collect();
         full.extend(rest.iter().map(|r| TypedExpr::scalar(var(r))));
         let body = self
-            .lower_idr_call(nm, Resolved::Builtin(raw.to_owned()), full)?
+            .lower_idr_call(nm, Resolved::Builtin(raw.to_owned()), full, IoMode::Make)?
             .expr;
         let f = self.lift_closure(rest, body, &given.iter().cloned().collect());
         Ok(TypedExpr::scalar(
@@ -3452,13 +3836,14 @@ impl LowerCtx {
         ife: &CstNode,
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
+        mode: IoMode,
     ) -> Result<TypedExpr, String> {
         let cond = self
             .lower_expr(ife.child_rule("Expr").unwrap(), env, scope)?
             .expr;
         let tes = ife.child_rules("TypeExpr");
-        let t = self.lower_type_expr(tes[0], env, scope)?;
-        let e = self.lower_type_expr(tes[1], env, scope)?;
+        let t = self.lower_type_expr_in(tes[0], env, scope, mode)?;
+        let e = self.lower_type_expr_in(tes[1], env, scope, mode)?;
         Ok(TypedExpr {
             expr: if_else(cond, t.expr, e.expr),
             is_float: t.is_float || e.is_float,
@@ -3471,6 +3856,7 @@ impl LowerCtx {
         c: &CstNode,
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
+        mode: IoMode,
     ) -> Result<TypedExpr, String> {
         let scrut = self
             .lower_expr(c.child_rule("Expr").unwrap(), env, scope)?
@@ -3479,7 +3865,7 @@ impl LowerCtx {
         let mut s2 = scope.clone();
         s2.insert(sv.clone());
         let alts = c.child_rule("Block").unwrap().find_all("CaseAlt");
-        let body = self.lower_case_alts(&sv, &alts, env, &s2)?;
+        let body = self.lower_case_alts_in(&sv, &alts, env, &s2, mode)?;
         Ok(TypedExpr::scalar(let_in(sv, scrut, body)))
     }
 
@@ -3489,6 +3875,7 @@ impl LowerCtx {
         alt: &CstNode,
         env: &BTreeMap<String, Binding>,
         out: &ArmOutput,
+        mode: IoMode,
     ) -> Result<PatArm<'static>, String> {
         let pat = self.lower_pat_node(alt.child_rule("OpExpr").unwrap())?;
         let rhs_te = alt
@@ -3521,7 +3908,7 @@ impl LowerCtx {
                 let e = rhs_te
                     .as_ref()
                     .map(|te| {
-                        sub.lower_type_expr(te, &env2, p_scope)
+                        sub.lower_type_expr_in(te, &env2, p_scope, mode)
                             .map(|t| t.expr)
                             .unwrap_or_else(|err| {
                                 out.err.borrow_mut().get_or_insert(err);
@@ -3556,10 +3943,21 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<FrontendExpr, String> {
+        self.lower_case_alts_in(sv, alts, env, scope, IoMode::Make)
+    }
+
+    fn lower_case_alts_in(
+        &mut self,
+        sv: &str,
+        alts: &[&CstNode],
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+        mode: IoMode,
+    ) -> Result<FrontendExpr, String> {
         let out = ArmOutput::default();
         let mut arms: Vec<PatArm<'static>> = Vec::with_capacity(alts.len());
         for alt in alts {
-            arms.push(self.case_arm(alt, env, &out)?);
+            arms.push(self.case_arm(alt, env, &out, mode)?);
         }
         let empty = BTreeMap::new();
         let res = compile_pat_arms_or(sv, arms, match_fail(), &empty, scope, &mut self.fresh);
@@ -3576,6 +3974,7 @@ impl LowerCtx {
         rhs: TypedExpr,
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
+        alts_mode: IoMode,
         cont: F,
     ) -> Result<TypedExpr, String>
     where
@@ -3660,7 +4059,7 @@ impl LowerCtx {
                     }),
                 )];
                 for alt in alts {
-                    arms.push(self.case_arm(alt, env, &out)?);
+                    arms.push(self.case_arm(alt, env, &out, alts_mode)?);
                 }
                 self.check_arms(at, &arms)?;
                 let empty = BTreeMap::new();
@@ -3682,6 +4081,7 @@ impl LowerCtx {
         db: &CstNode,
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
+        mode: IoMode,
     ) -> Result<TypedExpr, String> {
         let blk = db.child_rule("Block").unwrap();
         let acts = blk.find_all("DoAct");
@@ -3714,7 +4114,22 @@ impl LowerCtx {
                 );
             }
         };
-        self.lower_do_acts(&acts, monad.as_ref(), env, scope)
+        if monad.is_none() {
+            return match mode {
+                IoMode::Run => self.lower_do_acts(&acts, None, env, scope),
+                IoMode::Make => {
+                    let io = self.fresh.fresh("_io");
+                    let body = self.lower_do_acts(&acts, None, env, scope)?.expr;
+                    Ok(TypedExpr::scalar(self.lift_closure(vec![io], body, scope)))
+                }
+            };
+        }
+        let e = self.lower_do_acts(&acts, monad.as_ref(), env, scope)?;
+        Ok(if mode == IoMode::Run {
+            TypedExpr::scalar(self.run_action(e.expr))
+        } else {
+            e
+        })
     }
 
     /// `rhs` before `tail`, which sees its value as `vn`: a `let` in `IO`, `>>=` in `monad`.
@@ -3758,10 +4173,15 @@ impl LowerCtx {
             let lbs = nb.find_all("LetBlock");
             return self.lower_do_lets(&lbs, rest, monad, env, scope);
         }
+        let do_mode = if monad.is_none() {
+            IoMode::Run
+        } else {
+            IoMode::Make
+        };
         if act.has_token("<-") {
             let exprs = act.child_rules("Expr");
             let rhs_e = exprs.last().unwrap();
-            let rhs = self.lower_expr(rhs_e, env, scope)?;
+            let rhs = self.lower_expr_in(rhs_e, env, scope, do_mode)?;
             if let Some(dbn) = act.child_rule("DoBindName") {
                 let bname = dbn.collect_text().trim().to_owned();
                 let vn = self.fresh.fresh(&format!("_{}", clean_sym(&bname)));
@@ -3795,6 +4215,7 @@ impl LowerCtx {
                         rhs,
                         env,
                         scope,
+                        do_mode,
                         tail,
                     );
                 }
@@ -3802,8 +4223,14 @@ impl LowerCtx {
                 let mut s2 = scope.clone();
                 s2.insert(vn.clone());
                 let value = TypedExpr::scalar(var(&vn));
-                let body =
-                    self.lower_let_pat_cont((pat, exprs[0], &alts, false), value, env, &s2, tail)?;
+                let body = self.lower_let_pat_cont(
+                    (pat, exprs[0], &alts, false),
+                    value,
+                    env,
+                    &s2,
+                    do_mode,
+                    tail,
+                )?;
                 return self.lower_bind(monad, vn, rhs, body, scope);
             }
             let vn = self.fresh.fresh("_do");
@@ -3813,7 +4240,7 @@ impl LowerCtx {
             return self.lower_bind(monad, vn, rhs, tail, scope);
         }
         if let Some(e) = act.child_rule("Expr") {
-            let head = self.lower_expr(e, env, scope)?;
+            let head = self.lower_expr_in(e, env, scope, do_mode)?;
             if rest.is_empty() {
                 return Ok(head);
             }
@@ -3872,6 +4299,7 @@ impl LowerCtx {
             }
             if let Some((head, arg_names)) = extract_let_fn_head(lhs) {
                 let env2 = self.lower_let_fn_binder(
+                    binder,
                     &head,
                     &arg_names,
                     rhs_te,
@@ -3889,11 +4317,17 @@ impl LowerCtx {
             let rest_acts_owned: Vec<CstNode> = rest_acts.iter().map(|n| (*n).clone()).collect();
             let alts = alternatives(binder);
             let inner = monad.cloned();
+            let alts_mode = if monad.is_none() {
+                IoMode::Run
+            } else {
+                IoMode::Make
+            };
             return self.lower_let_pat_cont(
                 (pat, lhs, &alts, true),
                 rhs,
                 env,
                 scope,
+                alts_mode,
                 move |sub, env2, s2| {
                     let lb_refs: Vec<&CstNode> = rest_lbs_owned.iter().collect();
                     let act_refs: Vec<&CstNode> = rest_acts_owned.iter().collect();
@@ -4095,6 +4529,7 @@ impl LowerCtx {
                 TypedExpr::scalar(var(&pv)),
                 env,
                 scope,
+                IoMode::Make,
                 move |sub, env2, s2| {
                     Ok(TypedExpr::scalar(
                         sub.lower_lam_pat_wraps(&rest, &te_owned, env2, s2)?,
@@ -4110,8 +4545,35 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
-        let e = self.lower_simple_expr_untyped(se, env, scope)?;
-        Ok(self.with_type(se, e))
+        self.lower_simple_expr_in(se, env, scope, IoMode::Make)
+    }
+
+    fn lower_simple_expr_in(
+        &mut self,
+        se: &CstNode,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+        mode: IoMode,
+    ) -> Result<TypedExpr, String> {
+        let core = check::lazy::core(se);
+        if !std::ptr::eq(core, se) && self.decisions.implied(core).is_some() {
+            return self.lower_simple_expr_untyped(se, env, scope, mode);
+        }
+        if std::ptr::eq(core, se)
+            && let Some(step) = self.decisions.implied(se)
+        {
+            let inner = self.lower_simple_expr_untyped(se, env, scope, IoMode::Make)?;
+            let e = with_prim(self.decisions.expr(se), inner);
+            let stepped = self.step(se, step, e);
+            return Ok(match (step, mode) {
+                (check::lazy::Implied::Force(_), IoMode::Run) => {
+                    TypedExpr::scalar(self.run_action(stepped.expr))
+                }
+                _ => stepped,
+            });
+        }
+        let e = self.lower_simple_expr_untyped(se, env, scope, mode)?;
+        Ok(with_prim(self.decisions.expr(se), e))
     }
 
     fn lower_simple_expr_untyped(
@@ -4119,18 +4581,24 @@ impl LowerCtx {
         se: &CstNode,
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
+        mode: IoMode,
     ) -> Result<TypedExpr, String> {
         let Some(sre) = se.child_rule("SimplerExpr") else {
             return Err(unsupported_expression(form(se)));
         };
         let projs = se.child_rules("PostfixProj");
         if projs.is_empty() {
-            return self.lower_simpler_expr(sre, env, scope);
+            return self.lower_simpler_expr(sre, env, scope, mode);
         }
-        let cur = self.lower_simpler_expr(sre, env, scope)?;
+        let cur = self.lower_simpler_expr(sre, env, scope, IoMode::Make)?;
         let mut cur = self.with_steps(sre, cur);
-        for pp in projs {
-            cur = self.lower_postfix_proj(pp, cur)?;
+        for (i, pp) in projs.iter().enumerate() {
+            let pp_mode = if i + 1 == projs.len() {
+                mode
+            } else {
+                IoMode::Make
+            };
+            cur = self.lower_postfix_proj(pp, cur, pp_mode)?;
         }
         Ok(cur)
     }
@@ -4140,6 +4608,7 @@ impl LowerCtx {
         sre: &CstNode,
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
+        mode: IoMode,
     ) -> Result<TypedExpr, String> {
         if let Some(rec) = sre.child_rule("Record") {
             let p = self.fresh.fresh("_updarg");
@@ -4156,7 +4625,9 @@ impl LowerCtx {
                     StrPart::Value(at, e) => {
                         let value = self.lower_expr(e, env, scope)?;
                         let ty = self.decisions.operands(at).0;
-                        if let Some(text) = self.lower_decided_name(at, vec![value.clone()]) {
+                        if let Some(text) =
+                            self.lower_decided_name(at, vec![value.clone()], IoMode::Make)
+                        {
                             text?.expr
                         } else if ty == Some(check::Prim::String) || (ty.is_none() && value.is_str)
                         {
@@ -4176,7 +4647,7 @@ impl LowerCtx {
                 });
             }
             let text = TypedExpr::text(whole.unwrap_or_else(|| str_lit("")));
-            if let Some(r) = self.lower_decided_name(sl, vec![text.clone()]) {
+            if let Some(r) = self.lower_decided_name(sl, vec![text.clone()], mode) {
                 return r;
             }
             return Ok(text);
@@ -4185,7 +4656,7 @@ impl LowerCtx {
             return self.lower_lam(lam, env, scope);
         }
         if let Some(be) = sre.child_rule("BracketedExpr") {
-            return self.lower_bracketed_expr(be, env, scope);
+            return self.lower_bracketed_expr(be, env, scope, mode);
         }
         if let Some(le) = sre.child_rule("SnocListExpr") {
             // `[< a, b ]` is `Lin :< a :< b`.
@@ -4214,7 +4685,7 @@ impl LowerCtx {
                 return self.lower_constant(c, false);
             }
             if let Some(nm) = a.child_rule("Name") {
-                if let Some(r) = self.lower_decided_name(nm, Vec::new()) {
+                if let Some(r) = self.lower_decided_name(nm, Vec::new(), mode) {
                     return r;
                 }
                 let raw = clean_idr_name(nm);
@@ -4223,7 +4694,7 @@ impl LowerCtx {
                 }
                 let resolved = self.resolve(nm, &raw, env)?;
                 if let Resolved::Local(b) = resolved {
-                    return self.eval_binding(nm, &b);
+                    return self.eval_binding_in(nm, &b, mode);
                 }
                 if let Resolved::Ctor {
                     sym: cname,
@@ -4261,7 +4732,7 @@ impl LowerCtx {
                     let sym = sym.clone();
                     let prefix = self.block_prefix_args(nm, &sym, env)?;
                     if !prefix.is_empty() {
-                        return self.lower_idr_call(nm, resolved, prefix);
+                        return self.lower_idr_call(nm, resolved, prefix, mode);
                     }
                 }
                 if let Resolved::Fn {
@@ -4270,6 +4741,7 @@ impl LowerCtx {
                     ret_float,
                 } = resolved
                 {
+                    let returns_io = self.fn_returns_io(&sym);
                     let dicts = self.decided_dicts(nm);
                     if let Some(mask) = self.erasure_mask(&sym)
                         && mask.contains(&true)
@@ -4279,31 +4751,59 @@ impl LowerCtx {
                             .collect();
                         let total = full.len();
                         return Ok(TypedExpr::scalar(
-                            self.masked_call(&sym, dicts, total, &full),
+                            self.masked_call_io(&sym, dicts, total, &full, returns_io, mode),
                         ));
                     }
                     if arity == 0 {
-                        return Ok(TypedExpr {
-                            expr: app(sym, dicts),
-                            is_float: ret_float,
-                            is_str: false,
+                        if returns_io {
+                            return Ok(match mode {
+                                IoMode::Run => TypedExpr {
+                                    expr: app(sym, dicts),
+                                    is_float: ret_float,
+                                    is_str: false,
+                                },
+                                IoMode::Make => TypedExpr::scalar(self.wrap_io_call(&sym, dicts)),
+                            });
+                        }
+                        let call = app(sym, dicts);
+                        return Ok(if mode == IoMode::Run {
+                            TypedExpr::scalar(self.run_action(call))
+                        } else {
+                            TypedExpr {
+                                expr: call,
+                                is_float: ret_float,
+                                is_str: false,
+                            }
                         });
                     }
                     if !dicts.is_empty() {
-                        return Ok(TypedExpr::scalar(self.partial_app(
+                        return Ok(TypedExpr::scalar(self.partial_app_io(
                             &sym,
                             dicts,
                             Vec::new(),
                             arity,
+                            returns_io,
                         )));
                     }
-                    return Ok(TypedExpr::scalar(self.eta_closure(&sym, Vec::new(), arity)));
+                    return Ok(TypedExpr::scalar(self.eta_closure_io(
+                        &sym,
+                        Vec::new(),
+                        arity,
+                        returns_io,
+                    )));
                 }
                 let Resolved::Builtin(raw) = resolved else {
                     unreachable!("every other resolution returned above")
                 };
                 if raw == "empty" {
                     return Ok(TypedExpr::scalar(make_con(TAG_NIL, "Nil", Vec::new())));
+                }
+                if raw == "unsafePerformIO" {
+                    return self.builtin_value(1, |ctx, args| {
+                        Ok(TypedExpr::scalar(
+                            ctx.run_action(args.into_iter().next().unwrap().expr),
+                        ))
+                    });
                 }
                 if matches!(raw.as_str(), "fst" | "snd") {
                     let p = self.fresh.fresh("_p");
@@ -4336,7 +4836,11 @@ impl LowerCtx {
                     }
                     let x = self.fresh.fresh("_x");
                     let body = self
-                        .lower_builtin_call(&raw, vec![TypedExpr::scalar(var(&x))])
+                        .lower_builtin_call_mode(
+                            &raw,
+                            vec![TypedExpr::scalar(var(&x))],
+                            IoMode::Make,
+                        )
                         .expect("the name has a lowering for one argument")
                         .expr;
                     let f = self.lift_closure(vec![x], body, &BTreeSet::new());
@@ -4360,13 +4864,19 @@ impl LowerCtx {
                         let (operand, _) = ctx.decisions.operands(nm);
                         let r = with_prim(operand, args.pop().expect("there are two"));
                         let l = with_prim(operand, args.pop().expect("there are two"));
-                        ctx.combine_idr_op(l, nm, &raw, r)
+                        ctx.combine_idr_op(l, nm, &raw, r, IoMode::Make)
                     });
                 }
                 return self.missing_name(nm, &raw);
             }
             if hole::is_hole(a) {
-                return self.lower_hole(a, env);
+                let h = self.lower_hole(a, env)?;
+                if mode == IoMode::Run
+                    && matches!(self.decisions.hole(a), Some(hole::HoleValue::Variable(_)))
+                {
+                    return Ok(TypedExpr::scalar(self.run_action(h.expr)));
+                }
+                return Ok(h);
             }
             if matches!(a.collect_text().trim(), "Type" | "%World" | "%MkWorld") {
                 // A type and the token of the world have no value at run time.
@@ -4402,10 +4912,11 @@ impl LowerCtx {
         be: &CstNode,
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
+        mode: IoMode,
     ) -> Result<TypedExpr, String> {
         // `(- e)` is a negation, not a section.
         if let Some(tree) = negated(be).and_then(|n| split_prefix(be, n, &self.fixities)) {
-            return self.lower_op_tree(&tree, env, scope);
+            return self.lower_op_tree(&tree, env, scope, IoMode::Make);
         }
         // Section `(+ rhs)`
         if let Some(iop) = be.child_rule("IOperator")
@@ -4418,7 +4929,7 @@ impl LowerCtx {
             let rhs = self.lower_expr(e, env, scope)?;
             let av = self.fresh.fresh("_sec");
             let body = self
-                .combine_idr_op(TypedExpr::scalar(var(&av)), iop, &op, rhs)?
+                .combine_idr_op(TypedExpr::scalar(var(&av)), iop, &op, rhs, IoMode::Make)?
                 .expr;
             return Ok(TypedExpr::scalar(self.lift_closure(vec![av], body, scope)));
         }
@@ -4447,7 +4958,7 @@ impl LowerCtx {
                 ..l.clone()
             };
             let body = self
-                .combine_idr_op(left, iop, &op, TypedExpr::scalar(var(&rv)))?
+                .combine_idr_op(left, iop, &op, TypedExpr::scalar(var(&rv)), IoMode::Make)?
                 .expr;
             let f = self.lift_closure(vec![rv], body, &BTreeSet::from([lv.clone()]));
             return Ok(TypedExpr::scalar(let_in(lv, l.expr, f)));
@@ -4458,20 +4969,21 @@ impl LowerCtx {
         {
             return Ok(TypedExpr::scalar(unit())); // ADR 0307: `()`
         }
-        let mut items = Vec::new();
+        let tuple_items = be
+            .child_rule("Tuple")
+            .and_then(|t| t.child_rule("NonEmptyTuple"))
+            .or_else(|| be.child_rule("NonEmptyTuple"))
+            .map(|net| net.child_rules("TypeExpr"))
+            .unwrap_or_default();
+        if tes.len() == 1 && tuple_items.is_empty() {
+            return self.lower_type_expr_in(tes[0], env, scope, mode);
+        }
+        let mut items = Vec::with_capacity(tes.len() + tuple_items.len());
         for te in &tes {
             items.push(self.lower_type_expr(te, env, scope)?);
         }
-        if let Some(t) = be.child_rule("Tuple")
-            && let Some(net) = t.child_rule("NonEmptyTuple")
-        {
-            for te in net.child_rules("TypeExpr") {
-                items.push(self.lower_type_expr(te, env, scope)?);
-            }
-        } else if let Some(net) = be.child_rule("NonEmptyTuple") {
-            for te in net.child_rules("TypeExpr") {
-                items.push(self.lower_type_expr(te, env, scope)?);
-            }
+        for te in &tuple_items {
+            items.push(self.lower_type_expr(te, env, scope)?);
         }
         if items.len() == 1 {
             return Ok(items.into_iter().next().unwrap());
@@ -4921,35 +5433,103 @@ impl LowerCtx {
     }
 
     fn eval_binding(&mut self, nm: &CstNode, b: &Binding) -> Result<TypedExpr, String> {
+        self.eval_binding_in(nm, b, IoMode::Make)
+    }
+
+    fn eval_binding_in(
+        &mut self,
+        nm: &CstNode,
+        b: &Binding,
+        mode: IoMode,
+    ) -> Result<TypedExpr, String> {
         Ok(match b {
-            Binding::Val { var: v, is_float } => TypedExpr {
-                expr: var(v),
-                is_float: *is_float,
-                is_str: false,
-            },
+            Binding::Val { var: v, is_float } => {
+                if mode == IoMode::Run {
+                    TypedExpr::scalar(self.run_action(var(v)))
+                } else {
+                    TypedExpr {
+                        expr: var(v),
+                        is_float: *is_float,
+                        is_str: false,
+                    }
+                }
+            }
             Binding::LocalFn {
                 sym,
                 caps,
                 arity,
                 ret_float,
+                returns_io,
             } => {
-                if *arity == 0 && caps.is_empty() {
-                    TypedExpr {
-                        expr: app(sym, Vec::new()),
-                        is_float: *ret_float,
-                        is_str: false,
+                if *arity == 0 {
+                    let cap_args: Vec<FrontendExpr> = caps.iter().map(var).collect();
+                    if *returns_io {
+                        match mode {
+                            IoMode::Run => TypedExpr {
+                                expr: app(sym, cap_args),
+                                is_float: *ret_float,
+                                is_str: false,
+                            },
+                            IoMode::Make => TypedExpr::scalar(self.wrap_io_call(sym, cap_args)),
+                        }
+                    } else {
+                        let e = app(sym, cap_args);
+                        if mode == IoMode::Run {
+                            TypedExpr::scalar(self.run_action(e))
+                        } else {
+                            TypedExpr {
+                                expr: e,
+                                is_float: *ret_float,
+                                is_str: false,
+                            }
+                        }
                     }
                 } else {
-                    TypedExpr::scalar(self.eta_closure(sym, caps.clone(), *arity))
+                    TypedExpr::scalar(self.eta_closure_io(sym, caps.clone(), *arity, *returns_io))
                 }
             }
             Binding::Erased(e) => return self.erased_value(nm, &clean_idr_name(nm), *e),
         })
     }
 
+    fn run_action(&mut self, action: FrontendExpr) -> FrontendExpr {
+        call_closure(action, vec![unit()])
+    }
+
+    fn wrap_io_call(&mut self, sym: &str, args: Vec<FrontendExpr>) -> FrontendExpr {
+        let vars: Vec<String> = (0..args.len())
+            .map(|i| self.fresh.fresh(&format!("_ia{i}")))
+            .collect();
+        let call_args: Vec<FrontendExpr> = vars.iter().map(var).collect();
+        let io = self.fresh.fresh("_io");
+        let scope: BTreeSet<String> = vars.iter().cloned().collect();
+        let mut expr = self.lift_closure(vec![io], app(sym, call_args), &scope);
+        for (v, a) in vars.into_iter().zip(args).rev() {
+            expr = let_in(v, a, expr);
+        }
+        expr
+    }
+
+    fn fn_returns_io(&self, sym: &str) -> bool {
+        self.tables
+            .fn_types
+            .get(sym)
+            .is_some_and(|f| check::declared_returns_io(&self.tables, f))
+    }
+
     fn eta_closure(&mut self, sym: &str, caps: Vec<String>, arity: usize) -> FrontendExpr {
+        self.eta_closure_io(sym, caps, arity, false)
+    }
+
+    fn eta_closure_io(
+        &mut self,
+        sym: &str,
+        caps: Vec<String>,
+        arity: usize,
+        returns_io: bool,
+    ) -> FrontendExpr {
         if caps.is_empty()
-            && let Some(cached) = self.eta_cache.get(sym)
+            && let Some(cached) = self.eta_cache.get(&(sym.to_owned(), returns_io))
         {
             return mimoid_lang_common::ir::closure(cached, Vec::new());
         }
@@ -4961,10 +5541,17 @@ impl LowerCtx {
             call_args.push(var(&ap));
             full_params.push(ap);
         }
-        self.funcs
-            .push(simple_fn(&eta, false, full_params, app(sym, call_args)));
+        let body = if returns_io {
+            let io = self.fresh.fresh("_io");
+            let scope: BTreeSet<String> = full_params.iter().cloned().collect();
+            self.lift_closure(vec![io], app(sym, call_args), &scope)
+        } else {
+            app(sym, call_args)
+        };
+        self.funcs.push(simple_fn(&eta, false, full_params, body));
         if caps.is_empty() {
-            self.eta_cache.insert(sym.to_owned(), eta.clone());
+            self.eta_cache
+                .insert((sym.to_owned(), returns_io), eta.clone());
         }
         mimoid_lang_common::ir::closure(eta, caps.into_iter().map(var).collect())
     }
@@ -4975,6 +5562,17 @@ impl LowerCtx {
         supplied: Vec<FrontendExpr>,
         caps: Vec<String>,
         rem_arity: usize,
+    ) -> FrontendExpr {
+        self.partial_app_io(sym, supplied, caps, rem_arity, false)
+    }
+
+    fn partial_app_io(
+        &mut self,
+        sym: &str,
+        supplied: Vec<FrontendExpr>,
+        caps: Vec<String>,
+        rem_arity: usize,
+        returns_io: bool,
     ) -> FrontendExpr {
         let pap = self.fresh.fresh(&format!("_pap_{sym}"));
         let mut sup_vars = Vec::with_capacity(supplied.len());
@@ -4991,8 +5589,14 @@ impl LowerCtx {
         let mut call_args: Vec<FrontendExpr> = caps.iter().map(var).collect();
         call_args.extend(sup_vars.iter().map(var));
         call_args.extend(rem_params.into_iter().map(var));
-        self.funcs
-            .push(simple_fn(&pap, false, full_params, app(sym, call_args)));
+        let body = if returns_io {
+            let io = self.fresh.fresh("_io");
+            let scope: BTreeSet<String> = full_params.iter().cloned().collect();
+            self.lift_closure(vec![io], app(sym, call_args), &scope)
+        } else {
+            app(sym, call_args)
+        };
+        self.funcs.push(simple_fn(&pap, false, full_params, body));
         let mut clo_caps: Vec<FrontendExpr> = caps.into_iter().map(var).collect();
         clo_caps.extend(sup_vars.iter().map(var));
         let mut res = mimoid_lang_common::ir::closure(pap, clo_caps);
@@ -6473,6 +7077,29 @@ fn unread_bracket(be: &CstNode) -> Option<&CstNode> {
     (given < commas || be.child_rule("TypeExpr").is_none()).then_some(net)
 }
 
+fn is_io_builtin(raw: &str) -> bool {
+    matches!(
+        raw,
+        "putStrLn"
+            | "putStr"
+            | "printLn"
+            | "print"
+            | "pure"
+            | "primIO"
+            | "fromPrim"
+            | "newIORef"
+            | "readIORef"
+            | "writeIORef"
+            | "modifyIORef"
+            | "newArray"
+            | "readArray"
+            | "writeArray"
+            | "newBuffer"
+            | "setBits8"
+            | "getBits8"
+    )
+}
+
 /// The number of arguments of a name of the prelude whose lowering is the same for every type.
 fn plain_arity(raw: &str) -> Option<usize> {
     Some(match raw {
@@ -6504,13 +7131,17 @@ fn plain_arity(raw: &str) -> Option<usize> {
         | "fromPrim"
         | "fromList"
         | "fst"
-        | "snd" => 1,
+        | "snd"
+        | "newIORef"
+        | "readIORef"
+        | "newArray"
+        | "newBuffer" => 1,
         "abs" | "negate" | "interpolate" | "delay" | "force" | "finToNat" | "finToInteger"
         | "integerToNat" => 1,
         "the" | "const" | "cong" | "minus" | "showParens" | "intersperse" | "elemIndex" | "map"
-        | "pow" | "prim__doublePow" => 2,
+        | "pow" | "prim__doublePow" | "writeIORef" | "modifyIORef" | "readArray" | "getBits8" => 2,
         op if BUILTIN_OPS.contains(&op) => 2,
-        "foldl" | "showCon" => 3,
+        "foldl" | "showCon" | "writeArray" | "setBits8" => 3,
         "on" => 4,
         _ => return text::arity(raw),
     })
