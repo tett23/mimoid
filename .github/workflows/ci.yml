@@ -434,7 +434,13 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
       - name: Set up Rust
-        run: rustup toolchain install stable --profile minimal
+        shell: bash
+        run: |
+          if [ "${{ matrix.os }}" = "ubuntu-latest" ]; then
+            rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          else
+            rustup toolchain install stable --profile minimal
+          fi
       - name: Cache Rust build
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -517,6 +523,20 @@ jobs:
       - name: Build and pack language test executables
         shell: bash
         run: sh scripts/ci/pack-lang-tests.sh "${{ matrix.lang }}" "$RUNNER_TEMP/lang-tests.tar.zst"
+      - name: Check language formatting and Clippy
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          cargo +stable fmt --manifest-path "languages/${{ matrix.lang }}/Cargo.toml" -- --check
+          LIBPEGHS_DIR="$PWD/languages/.libpeghs/b4d5179" CARGO_INCREMENTAL=0 \
+            cargo +stable clippy --manifest-path "languages/${{ matrix.lang }}/Cargo.toml" --all-targets -- -D warnings
+      # emet builds this frontend for wasm32-wasip1, where `usize` has 32 bits.
+      - name: Check the Haskell frontend for a 32-bit target
+        if: matrix.os == 'ubuntu-latest' && matrix.lang == 'haskell'
+        shell: bash
+        run: |
+          rustup target add --toolchain stable wasm32-wasip1
+          cargo +stable check --locked --lib --target wasm32-wasip1 --manifest-path languages/haskell/Cargo.toml
       - name: Upload compiled language tests
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -576,18 +596,7 @@ jobs:
         with:
           node-version: 'lts/*'
       - name: Set up Rust
-        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
-      - name: Cache Rust build
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          prefix-key: v1-rust
-          key: languages-${{ matrix.os }}-${{ matrix.lang }}
-          workspaces: languages/${{ matrix.lang }}
-          cache-workspace-crates: 'true'
-          cache-targets: 'true'
-          add-rust-environment-hash-key: 'true'
-          env-vars: 'CARGO RUST'
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+        run: rustup toolchain install stable --profile minimal
       - name: Cache libpeghs
         id: cache-libpeghs
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -656,20 +665,6 @@ jobs:
       - name: Fetch Idris 2 stdlib
         if: matrix.lang == 'idris2'
         run: sh scripts/fetch-lang-libs.sh idris2-std
-      - name: Check language formatting and Clippy
-        if: matrix.os == 'ubuntu-latest'
-        shell: bash
-        run: |
-          cargo +stable fmt --manifest-path "languages/${{ matrix.lang }}/Cargo.toml" -- --check
-          LIBPEGHS_DIR="$PWD/languages/.libpeghs/b4d5179" CARGO_INCREMENTAL=0 \
-            cargo +stable clippy --manifest-path "languages/${{ matrix.lang }}/Cargo.toml" --all-targets -- -D warnings
-      # emet builds this frontend for wasm32-wasip1, where `usize` has 32 bits.
-      - name: Check the Haskell frontend for a 32-bit target
-        if: matrix.os == 'ubuntu-latest' && matrix.lang == 'haskell'
-        shell: bash
-        run: |
-          rustup target add --toolchain stable wasm32-wasip1
-          cargo +stable check --locked --lib --target wasm32-wasip1 --manifest-path languages/haskell/Cargo.toml
       - name: Download compiled language tests
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

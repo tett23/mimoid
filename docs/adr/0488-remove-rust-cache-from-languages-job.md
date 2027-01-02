@@ -1,6 +1,6 @@
 # ADR 0488: `languages` ジョブの `Swatinem/rust-cache` 廃止と静的検査の `build-languages` 集約
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

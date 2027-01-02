@@ -767,7 +767,6 @@ expected = {
   'targets' => '.',
   'rc-balance' => '.',
   'small-first-arena' => '.',
-  'languages' => 'languages/${{ matrix.lang }}',
   'build-languages' => 'languages/${{ matrix.lang }}'
 }
 expected.each do |jname, ws|
@@ -794,6 +793,44 @@ adr0481_i4_docs_only_still_skips_cached_jobs() {
   printf 'PASS adr0481_i4_docs_only_still_skips_cached_jobs\n'
 }
 
+adr0488_i1_i2_languages_no_rust_cache_and_build_languages_lints() {
+  ruby -ryaml - "$repo_root/.github/workflows/ci.yml" <<'RB'
+require 'yaml'
+data = YAML.safe_load(File.read(ARGV[0]), aliases: true)
+jobs = data['jobs'] || {}
+
+lang_job = jobs['languages'] || abort('FAIL adr0488_i1_i2: missing languages job')
+lang_steps = lang_job['steps'] || []
+if lang_steps.any? { |s| (s['uses'] || '').start_with?('Swatinem/rust-cache@') }
+  abort 'FAIL adr0488_i1_i2: languages must not use Swatinem/rust-cache'
+end
+lang_runs = lang_steps.map { |s| s['run'].to_s }.join("\n")
+if lang_runs.include?('cargo +stable fmt') || lang_runs.include?('cargo +stable clippy') || lang_runs.include?('wasm32-wasip1')
+  abort 'FAIL adr0488_i1_i2: languages must not run fmt, clippy, or wasm32-wasip1 check'
+end
+
+build_job = jobs['build-languages'] || abort('FAIL adr0488_i1_i2: missing build-languages job')
+build_steps = build_job['steps'] || []
+lint_step = build_steps.find { |s| s['name'] == 'Check language formatting and Clippy' }
+abort 'FAIL adr0488_i1_i2: build-languages missing Check language formatting and Clippy' unless lint_step
+abort "FAIL adr0488_i1_i2: lint_step if=#{lint_step['if'].inspect}" unless lint_step['if'] == "matrix.os == 'ubuntu-latest'"
+lint_run = lint_step['run'].to_s
+abort 'FAIL adr0488_i1_i2: build-languages lint_step missing cargo +stable fmt' unless lint_run.include?('cargo +stable fmt')
+abort 'FAIL adr0488_i1_i2: build-languages lint_step missing cargo +stable clippy' unless lint_run.include?('cargo +stable clippy')
+
+wasm_step = build_steps.find { |s| s['name'] == 'Check the Haskell frontend for a 32-bit target' }
+abort 'FAIL adr0488_i1_i2: build-languages missing 32-bit Haskell check' unless wasm_step
+abort "FAIL adr0488_i1_i2: wasm_step if=#{wasm_step['if'].inspect}" unless wasm_step['if'] == "matrix.os == 'ubuntu-latest' && matrix.lang == 'haskell'"
+abort 'FAIL adr0488_i1_i2: wasm_step missing wasm32-wasip1' unless wasm_step['run'].to_s.include?('wasm32-wasip1')
+
+setup_rust = build_steps.find { |s| s['name'] == 'Set up Rust' }
+abort 'FAIL adr0488_i1_i2: build-languages missing Set up Rust' unless setup_rust
+abort 'FAIL adr0488_i1_i2: build-languages Set up Rust missing rustfmt,clippy for ubuntu-latest' unless setup_rust['run'].to_s.include?('--component rustfmt,clippy')
+
+puts 'PASS adr0488_i1_i2_languages_no_rust_cache_and_build_languages_lints'
+RB
+}
+
 adr0479_i1_shard_runner_executes_without_cargo_rebuild
 adr0479_i2_archive_rejects_commit_mismatch
 adr0479_i3_libpeghs_env_and_missing_shared_dir
@@ -804,3 +841,4 @@ adr0480_i4_official_smoke_skips_redundant_cargo_build
 adr0481_i1_ci_workflow_pins_actions_cache_v6
 adr0481_i2_i3_rust_cache_workspaces_and_save_if
 adr0481_i4_docs_only_still_skips_cached_jobs
+adr0488_i1_i2_languages_no_rust_cache_and_build_languages_lints
