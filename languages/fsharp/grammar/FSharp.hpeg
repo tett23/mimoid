@@ -752,8 +752,8 @@ CommentItem <- BlockComment
              / '\'' '"' '\''
              / !'*)' .
 
-# #if, #else and #endif lines are read as spaces, and all branches are parsed
+# #nowarn, #warnon, #line and line number directives are read as spaces
 Directive <- '#' DirectiveName (![\n] .)*
 
-DirectiveName <- ('if' / 'else' / 'endif' / 'nowarn' / 'warnon' / 'line') !IdChar
+DirectiveName <- ('nowarn' / 'warnon' / 'line') !IdChar
                / [ \t]* [0-9]
