@@ -2080,14 +2080,16 @@ Koka の `with e` は、同じ塊の残りを関数にし、`e` の最後の引�
 `Unwind` は、ハンドラーを置くたびに新しく作る印を持ち、同じ印のハンドラーが受け取る。
 印は、プログラムの入口が置くハンドラーが数える。
 
+通常の `ctl` 節にある直接の `resume` が同じ節内で逐次実行される場合は、再呼出し可能な閉包として保持し、各再開を同じ操作直後から実行する（[ADR 0408](adr/0408-allow-sequential-koka-resumption-in-ordinary-clauses.md)）。
+外側の共有セルは自動で巻き戻さず、再開前の経路で再開せずに終了または例外を送出する場合は途中の `finally` を実行する。
+
 次の節は、`<行>:<列>` の付いたエラーにする。
 
-- 関数の値（`fn`、局所の関数、引数の `{ … }`、`with` の後の部分）の中の `resume`。
-- 一つの枝で、`resume` の後にもう一度 `resume` を書いた `ctl` の節。
+- 関数の値（`fn`、局所の関数、引数の `{ … }`、`with` の後の部分）の中の `resume`（`finally` 節のない節の末尾で返す閉包の中を除く）。
 - `fun` か `val` で宣言した操作の、`resume` で終わらない枝を持つ節と、`final ctl` の節。
 
-埋め込んだ標準のライブラリの節は、エラーにせず、走らせた所で同じ文面を書いて止まる（`std/text/parse` の `parse` と `parse-eof` の中で `||` を使うときなど）。
-`std/text/parse` の `starts-with` は、`pick` を二度再開せずに、前の答えを覚えて構文解析器を初めからやり直すので、`||`、`choose`、`optional`、`many` と、これを使う `std/os/path` の `path` は動く（[ADR 0327](adr/0327-read-remaining-koka-expression-forms.md)）。
+埋め込んだ標準のライブラリの節のうち未対応のものは、エラーにせず、走らせた所で同じ文面を書いて止まる。
+`std/text/parse` の `parse` は `ctl pick` による逐次再開で動き、`starts-with`、`||`、`choose`、`optional`、`many` と、これを使う `std/os/path` の `path` も動く（[ADR 0327](adr/0327-read-remaining-koka-expression-forms.md)、[ADR 0408](adr/0408-allow-sequential-koka-resumption-in-ordinary-clauses.md)）。
 
 `std/core/exn` の `throw-exn` は mimoid の例外を投げ、`final ctl throw-exn` の節はそれを捕まえる。
 捕まえない例外は、`uncaught exception: <文面>` と改行を標準出力に書き、終了コード `1` で終わる（[ADR 0308](adr/0308-stop-when-no-pattern-matches.md)）。

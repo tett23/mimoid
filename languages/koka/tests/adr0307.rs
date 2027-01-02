@@ -4,9 +4,7 @@
 use mimoid::frontend_ir::FrontendCoreModule;
 use mimoid_koka::lower::FRONTEND;
 use mimoid_lang_common::cli::compile_program;
-use mimoid_lang_common::harness::{
-    assert_e2e_stops_after, assert_e2e_without_and_with_optimization,
-};
+use mimoid_lang_common::harness::assert_e2e_without_and_with_optimization;
 use std::path::Path;
 
 fn compile(source: &str) -> Result<Vec<FrontendCoreModule>, String> {
@@ -156,8 +154,6 @@ fun main()
 "#,
     )
     .expect("compile");
-    assert_e2e_stops_after(
-        &used,
-        "a\nstd/text/parse.kk:82:5: a clause with a `resume` after another `resume` is not supported\n",
-    );
+    // `std/text/parse.kk` `ctl pick()` now runs via ADR 0408 sequential resumption.
+    assert_e2e_without_and_with_optimization(&used, "a\n'a'\n");
 }

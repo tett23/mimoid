@@ -1,6 +1,6 @@
 # ADR 0408: Koka の通常 ctl 節で限定継続を逐次再開する
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
