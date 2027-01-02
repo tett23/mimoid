@@ -1,6 +1,6 @@
 # ADR 0480: macOS 5 並列上限に合わせた CI shard 適正化と Linux オフロード境界
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

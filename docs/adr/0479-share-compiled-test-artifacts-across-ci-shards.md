@@ -1,6 +1,6 @@
 # ADR 0479: テストバイナリの OS 別単一ビルドと CI shard 間の共有
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

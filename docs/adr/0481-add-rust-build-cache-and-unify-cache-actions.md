@@ -1,6 +1,6 @@
 # ADR 0481: Rust ビルドキャッシュの導入と `actions/cache` v6 への統一
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
