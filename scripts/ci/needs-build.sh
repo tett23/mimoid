@@ -3,7 +3,9 @@
 #   default: print "true" if root Rust build/tests are needed, "false" otherwise
 #   --languages: print JSON array of independent languages/ crates affected
 #   --formal: print "true" if formal/ or lean-toolchain changed (ADR 0151), or what
-#     scripts/ci/check-mcore-proofs.sh checks (ADR 0471)
+#     scripts/ci/check-mcore-proofs.sh checks (ADR 0471), or --threads-model is "true"
+#   --threads-model: print "true" if scripts/ci/check-threads-model.sh checks what changed
+#     (ADR 0475, ADR 0476)
 #   --list: print BUILD_DOCS paths (ADR 0005, ADR 0025)
 set -eu
 
@@ -20,6 +22,8 @@ if [ "${1-}" = "--languages" ]; then
   mode=languages
 elif [ "${1-}" = "--formal" ]; then
   mode=formal
+elif [ "${1-}" = "--threads-model" ]; then
+  mode=threads-model
 fi
 
 is_build_input() {
@@ -32,6 +36,7 @@ is_build_input() {
 files=0
 need_root=false
 need_formal=false
+need_threads_model=false
 need_common=false
 need_haskell=false
 need_scala3=false
@@ -64,10 +69,21 @@ while IFS= read -r path || [ -n "$path" ]; do
   case "$path" in
     crates/mimoid-proof/?* | crates/mimoid-ir/src/frontend_ir.rs | crates/mimoid-ir/src/expr.rs | \
     crates/mimoid-ir/src/mcore/ir.rs | languages/common/src/cli.rs | languages/common/tests/adr0471_lean.rs | \
-    languages/common/tests/support/?* | languages/haskell/tests/adr0471_lean.rs | \
-    languages/koka/tests/adr0471_lean.rs | \
+    languages/common/tests/support/?* | languages/*/tests/lean/?* | \
     scripts/ci/check-mcore-proofs.sh)
       need_formal=true
+      ;;
+  esac
+
+  case "$path" in
+    languages/common/src/threads.c | languages/haskell/lib/GHC/Internal/Conc.hs | \
+    languages/common/src/sleep.c | languages/common/src/cli.rs | formal/HaskellThreads* | \
+    languages/haskell/tests/adr0475/?* | languages/haskell/tests/adr0475.rs | \
+    languages/haskell/tests/lean/adr0475_tla.rs | languages/haskell/tests/adr0216/?* | \
+    scripts/ci/check-threads-model.sh | scripts/ci/needs-build.sh | \
+    .github/workflows/ci.yml | .github/workflows/nightly.yml)
+      need_formal=true
+      need_threads_model=true
       ;;
   esac
 
@@ -130,6 +146,11 @@ fi
 
 if [ "$mode" = "formal" ]; then
   printf '%s\n' "$need_formal"
+  exit 0
+fi
+
+if [ "$mode" = "threads-model" ]; then
+  printf '%s\n' "$need_threads_model"
   exit 0
 fi
 

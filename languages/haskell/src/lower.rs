@@ -315,6 +315,12 @@ fn lower_used(
         collect_expr_refs(&f.body, &mut found);
     }
     let mut lowered = Vec::new();
+    // The functions with a mask, by the name of the function without it that they replace.
+    let mut masked = BTreeMap::new();
+    for m in mods.iter().filter(|m| m.env.is_some()) {
+        let pairs = m.lower(prog, out, m.info, |lw| Ok(lw.masked_functions(m.root)))?;
+        masked.extend(pairs);
+    }
     loop {
         for name in std::mem::take(&mut found) {
             if !seen.contains(&name) {
@@ -323,7 +329,25 @@ fn lower_used(
             }
         }
         let Some(name) = queue.pop_front() else {
-            return Ok(lowered);
+            let next = masked
+                .keys()
+                .find(|name| has_other_threads(out) && index.contains_key(*name))
+                .cloned();
+            let Some((name, by)) = next.and_then(|name| masked.remove_entry(&name)) else {
+                return Ok(lowered);
+            };
+            let (m, f) = waiting
+                .remove(&by)
+                .ok_or("internal: no function with a mask")?;
+            lowered.push(by.clone());
+            lower_library_function(prog, m, out, &f)?;
+            put_in_place(out, &name, &by, index[&name], indexed);
+            for (i, f) in out.funcs.iter().enumerate().skip(indexed) {
+                index.insert(f.name.clone(), i);
+                collect_expr_refs(&f.body, &mut found);
+            }
+            indexed = out.funcs.len();
+            continue;
         };
         if let Some((m, f)) = waiting.remove(&name) {
             lowered.push(name.clone());
@@ -337,6 +361,32 @@ fn lower_used(
             collect_expr_refs(&out.funcs[i].body, &mut found);
         }
     }
+}
+
+/// Whether the functions of `out` can start a thread or throw an exception to one. The safepoints
+/// of [`needs_safepoints`] need this.
+fn has_other_threads(out: &Out) -> bool {
+    HOST_IO.iter().any(|e| {
+        matches!(e.op, "rt_thread_fork" | "rt_thread_throw_to") && out.host_io.contains(e.helper)
+    })
+}
+
+/// Gives the function `by` the name `name`. The functions from `start` on were made for `by`, and
+/// what they call `name` is the function at `plain`, which gets another name (ADR 0250).
+fn put_in_place(out: &mut Out, name: &str, by: &str, plain: usize, start: usize) {
+    let other = format!("{name}_plain");
+    let renames = BTreeMap::from([
+        (name.to_owned(), other.clone()),
+        (by.to_owned(), name.to_owned()),
+    ]);
+    for f in &mut out.funcs[start..] {
+        rename_func_refs_map(&mut f.body, &renames);
+        if f.name == by {
+            name.clone_into(&mut f.name);
+        }
+    }
+    out.lib_funcs.insert(other.clone());
+    out.funcs[plain].name = other;
 }
 
 /// The type information of `f`, whose body may wait for its inference.
@@ -589,6 +639,8 @@ pub(crate) fn lower_used_program(
     if needs_safepoints(&core.host_effects) {
         core.funcs.push(thread_entry());
         out.user_funcs.insert(THREAD_ENTRY.to_owned());
+    } else {
+        run_without_holding_turn(&mut core);
     }
     let kept_dictionaries: BTreeSet<&str> = if keep_all_instances {
         prog.instances.iter().map(|i| i.sym.as_str()).collect()
@@ -2552,6 +2604,16 @@ pub fn needs_safepoints(host_effects: &[mimoid::FrontendHostEffect]) -> bool {
     host_effects
         .iter()
         .any(|h| matches!(h.op.as_str(), "rt_thread_fork" | "rt_thread_throw_to"))
+}
+
+/// Makes `prim'holdTurn` the action itself, in a program where no other thread can get the turn
+/// (ADR 0250).
+fn run_without_holding_turn(core: &mut FrontendCoreModule) {
+    let name = exception_sym("0prim_qholdTurn");
+    if let Some(f) = core.funcs.iter_mut().find(|f| f.name == name) {
+        f.body = var(&f.params[0]);
+        f.inline_hint = InlineHint::Always;
+    }
 }
 
 /// The function that `threads.c` calls to run the action of a thread. The action handles every
@@ -6719,6 +6781,16 @@ impl Lw<'_> {
         self.field_selectors(&decls)?;
         self.lower_pat_syns()?;
         self.waiting_functions(root)
+    }
+
+    /// The functions `f'masked` of the library, as the symbols of `f` and of them (ADR 0250).
+    fn masked_functions(&self, root: &CstNode) -> Vec<(String, String)> {
+        let funs = top_bindings(root).funs;
+        let pair = |(n, _): &(String, _)| {
+            let plain = n.strip_suffix("'masked")?;
+            Some((self.top_sym(plain), self.top_sym(n)))
+        };
+        funs.iter().filter_map(pair).collect()
     }
 
     fn waiting_functions<'a>(&self, root: &'a CstNode) -> R<Vec<(String, LibFn<'a>)>> {

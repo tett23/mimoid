@@ -1160,8 +1160,8 @@ where
 }
 
 const PROOFS_HELP: &str = "  \
-  --proofs <file>                       check the Lean proofs listed in this file against the
-                                        program
+  --proofs <file>                       check the Lean proofs and TLA+ specifications listed in
+                                        this file against the program
   --proof-check <changed|full|off>      check what changed since the last success (default),
                                         check everything again, or check nothing and warn
 ";

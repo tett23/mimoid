@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 pub(crate) const OWN_SOURCE: &[(&str, &str)] = &[
     ("cache.rs", include_str!("cache.rs")),
     ("check.rs", include_str!("check.rs")),
+    ("config.rs", include_str!("config.rs")),
     ("export.rs", include_str!("export.rs")),
     ("json.rs", include_str!("json.rs")),
     ("lean.rs", include_str!("lean.rs")),
@@ -28,6 +29,8 @@ pub(crate) const OWN_SOURCE: &[(&str, &str)] = &[
     ("program.rs", include_str!("program.rs")),
     ("sha256.rs", include_str!("sha256.rs")),
     ("sources.rs", include_str!("sources.rs")),
+    ("spec.rs", include_str!("spec.rs")),
+    ("tlc.rs", include_str!("tlc.rs")),
 ];
 
 /// What the keys of all theorems contain.
@@ -519,7 +522,7 @@ mod tests {
         let mut files: Vec<String> = fs::read_dir(dir)
             .unwrap()
             .map(|f| f.unwrap().file_name().into_string().unwrap())
-            .filter(|f| f != "main.rs" && f != "formal.rs")
+            .filter(|f| !["main.rs", "formal.rs", "trace.rs"].contains(&f.as_str()))
             .collect();
         files.sort();
         let listed: Vec<&str> = OWN_SOURCE.iter().map(|(f, _)| *f).collect();

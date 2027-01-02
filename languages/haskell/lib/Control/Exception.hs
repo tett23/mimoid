@@ -97,6 +97,9 @@ maskWith level io = do
   _ <- prim'threadSetMask prev
   if prev == 0 then prim'threadRaisePending 0 >> return r else return r
 
+maskWith'masked :: Int -> ((forall a. IO a -> IO a) -> IO b) -> IO b
+maskWith'masked level io = prim'maskWith level (\prev -> io (prim'restoreMask prev))
+
 mask, uninterruptibleMask :: ((forall a. IO a -> IO a) -> IO b) -> IO b
 mask = maskWith 1
 uninterruptibleMask = maskWith 2
@@ -145,3 +148,7 @@ bracketOnError :: IO a -> (a -> IO b) -> (a -> IO c) -> IO c
 bracketOnError before after thing = do
   a <- before
   thing a `onException` after a
+
+bracketOnError'masked :: IO a -> (a -> IO b) -> (a -> IO c) -> IO c
+bracketOnError'masked before after thing =
+  mask $ \restore -> bracketOnError before after (\a -> restore (thing a))

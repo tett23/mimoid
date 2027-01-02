@@ -1,3 +1,4 @@
+{-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE MagicHash #-}
 -- Foreign.ForeignPtr (ADR 0184). A finalizer runs when `finalizeForeignPtr` asks for it, or
 -- at the end of the program.
@@ -23,6 +24,7 @@ import Foreign.Marshal.Alloc (allocaBytes)
 import Foreign.Ptr (FunPtr, Ptr (..), plusPtr)
 import Foreign.Storable (Storable (..))
 import GHC.ForeignPtr
+import GHC.Internal.Exception (prim'holdTurn)
 
 type FinalizerPtr a = FunPtr (Ptr a -> IO ())
 
@@ -41,16 +43,15 @@ newForeignPtr_ (Ptr a) = newIORef [] >>= \r -> pure (ForeignPtr a (FinalizedFore
 
 addForeignPtrFinalizer f (ForeignPtr a c) = case c of
   PlainForeignPtr -> error "addForeignPtrFinalizer: the memory belongs to a ByteString"
-  FinalizedForeignPtr r -> do
+  FinalizedForeignPtr !r -> do
     h <- c_add f (Ptr a)
-    hs <- readIORef r
-    writeIORef r (h : hs)
+    prim'holdTurn (readIORef r >>= \hs -> writeIORef r (h : hs))
 
 finalizeForeignPtr (ForeignPtr _ c) = case c of
   PlainForeignPtr -> pure ()
-  FinalizedForeignPtr r -> do
-    hs <- readIORef r
-    writeIORef r []
+  FinalizedForeignPtr !r -> do
+    -- Each finalizer runs once, in the thread that took it out of the list.
+    hs <- prim'holdTurn (readIORef r >>= \hs -> writeIORef r [] >> return hs)
     mapM_ c_run hs
 
 touchForeignPtr (ForeignPtr a _) = touchAddr# a

@@ -1,10 +1,11 @@
-//! ADR 0471: `--proofs` and `--proof-check`, without Lean. `adr0471_lean.rs` has the rest.
+//! ADR 0471: `--proofs` and `--proof-check`, without Lean and TLC. `adr0471_lean.rs` and
+//! `lean/adr0471_tla.rs` have the rest.
 
 #[path = "support/adr0471/mod.rs"]
 mod support;
 
 use std::fs;
-use support::{Dir, OUTPUTS, assert_no_names};
+use support::{Dir, OUTPUTS, assert_no_names, write_spec};
 
 /// Compiles to `out` on a machine without Lean: whether it worked, and the messages.
 fn compile(d: &Dir, out: &str, flags: &[&str]) -> (bool, String) {
@@ -66,6 +67,30 @@ fn adr0471_i9_missing_lean_leaves_no_output() {
             assert!(!d.0.join(out).exists(), "{out}");
         }
     }
+}
+
+#[test]
+fn adr0471_i9_missing_tlc_leaves_no_output() {
+    let d = Dir::new("no-tlc-run");
+    write_spec(&d);
+    for mode in [&[][..], &["--proof-check", "full"]] {
+        for (out, flags) in OUTPUTS {
+            let flags = [flags, &["--proofs", "proofs.tsv"], mode].concat();
+            let none = d.0.join("no-tlc.jar");
+            let (ok, text) = d.run(d.compiler(out, &flags).env("TLA2TOOLS_JAR", none));
+            assert!(
+                !ok && text.contains("1 specification not checked: TLC 2.19 is not installed"),
+                "{out}: {text}"
+            );
+            assert!(!d.0.join(out).exists(), "{out}");
+        }
+    }
+    let off = ["--proofs", "proofs.tsv", "--proof-check", "off"];
+    let (ok, text) = compile(&d, "main", &off);
+    assert!(
+        ok && text.contains("warning: proofs: 1 specification not checked"),
+        "{text}"
+    );
 }
 
 #[test]

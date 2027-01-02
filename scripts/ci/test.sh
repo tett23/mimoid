@@ -74,8 +74,9 @@ actual_formal_no=$(printf 'docs/roadmap.md\n' | sh "$ci_dir/needs-build.sh" --fo
 assert_eq "ADR 0151: --formal false on docs change" "false" "$actual_formal_no"
 for path in crates/mimoid-proof/src/lib.rs formal/mcore/Mimoid/Eval.lean crates/mimoid-ir/src/frontend_ir.rs \
   crates/mimoid-ir/src/expr.rs crates/mimoid-ir/src/mcore/ir.rs languages/common/src/cli.rs \
-  languages/common/tests/adr0471_lean.rs languages/haskell/tests/adr0471_lean.rs \
-  languages/koka/tests/adr0471_lean.rs \
+  languages/common/tests/adr0471_lean.rs languages/common/tests/lean/adr0471_tla.rs \
+  languages/haskell/tests/lean/adr0471_lean.rs languages/haskell/tests/lean/adr0471_tla.rs \
+  languages/koka/tests/lean/adr0471_lean.rs \
   scripts/ci/check-mcore-proofs.sh; do
   actual_formal_0471=$(printf '%s\n' "$path" | sh "$ci_dir/needs-build.sh" --formal)
   assert_eq "ADR 0471: --formal true on $path" "true" "$actual_formal_0471"
@@ -84,6 +85,22 @@ for path in crates/mimoid-ir/src/mcore/inline.rs crates/mimoid-native/src/lib.rs
   actual_formal_0471=$(printf '%s\n' "$path" | sh "$ci_dir/needs-build.sh" --formal)
   assert_eq "ADR 0471: --formal false on $path" "false" "$actual_formal_0471"
 done
+# ADR 0475 I9, ADR 0476 I1. languages/haskell/tests/adr0475.rs tries every path.
+for path in languages/common/src/threads.c languages/haskell/lib/GHC/Internal/Conc.hs \
+  formal/HaskellThreads.tla languages/common/src/sleep.c formal/HaskellThreadsTrace.tla \
+  scripts/ci/check-threads-model.sh .github/workflows/ci.yml; do
+  actual_threads_0475=$(printf '%s\n' "$path" | sh "$ci_dir/needs-build.sh" --threads-model)
+  assert_eq "ADR 0475: --threads-model on $path" "true" "$actual_threads_0475"
+  actual_formal_0475=$(printf '%s\n' "$path" | sh "$ci_dir/needs-build.sh" --formal)
+  assert_eq "ADR 0475: --formal true on $path" "true" "$actual_formal_0475"
+done
+for path in docs/roadmap.md crates/mimoid-native/src/lib.rs formal/MultithreadedSafety.lean; do
+  actual_threads_0475=$(printf '%s\n' "$path" | sh "$ci_dir/needs-build.sh" --threads-model)
+  assert_eq "ADR 0475: --threads-model false on $path" "false" "$actual_threads_0475"
+done
+assert_fail "ADR 0475: check-threads-model.sh refuses four threads" sh "$ci_dir/check-threads-model.sh" --threads 4
+assert_fail "ADR 0475 I8: check-threads-model.sh without TLC fails" \
+  env TLA2TOOLS_JAR=/nowhere/tla2tools.jar sh "$ci_dir/check-threads-model.sh"
 # mimoid-proof embeds these files.
 check_needs_build "ADR 0471: formal/mcore returns build=true" "true" "formal/mcore/Mimoid/Eval.lean
 "
@@ -283,8 +300,8 @@ for count in 18 22; do
   LC_ALL=C sort "$tmp/e2e-selected" > "$tmp/e2e-sorted"
   assert_eq "haskell-e2e shards: each test is in exactly one of $count shards" "$(cat "$tmp/e2e-all")" "$(cat "$tmp/e2e-sorted")"
 done
-slowest=$(printf 'e2e::a\nadr0182::adr0182_i1_i2_i3_native_run_stack\nadr0139::adr0139_i2_text_utf8_boundaries_and_operations\n' | sh "$shard_script" 0 2)
-assert_eq "haskell-e2e shards: the slowest test does not share a shard with the next" "adr0182::adr0182_i1_i2_i3_native_run_stack" "$slowest"
+slowest=$(printf 'e2e::a\nadr0197::adr0197_i10_trees_decode_to_what_the_grammar_reads\nadr0139::adr0139_i2_text_utf8_boundaries_and_operations\n' | sh "$shard_script" 0 2)
+assert_eq "haskell-e2e shards: the slowest test does not share a shard with the next" "adr0197::adr0197_i10_trees_decode_to_what_the_grammar_reads" "$slowest"
 
 # language-tests: every test file, a new one too, runs in exactly one of the jobs of its language.
 for list in "$repo_root"/languages/*/test-seconds.txt; do

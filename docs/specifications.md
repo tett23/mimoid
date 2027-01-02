@@ -1753,7 +1753,7 @@ CLI と、`compile_program`、`compile_program_to_output`、`compile_program_wit
 
 GHC と違う所は次のとおりである。
 
-- ほかのスレッドから例外が届かないので、`mask` の類は、渡された動作をそのまま実行する。
+- スレッドを作らないプログラムには、ほかのスレッドから例外が届かないので、`mask` の類は、渡された動作をそのまま実行する。`getMaskingState` は、いつも `Unmasked` を返す。スレッドを作るプログラムでは、[ADR 0250](adr/0250-stop-haskell-computation-at-safepoints.md) の決まりに従う。
 - `UserInterrupt` を捕まえないと、終了コードは `130` ではなく `1` になる。
 - `show` した `TypeRep` に、種の引数が出ない。`Proxy Int` は、GHC では `Proxy * Int` である。引数の足りない `->` も `->` と書く。
 - `Data.Typeable` の `eqT` は無い。型の等しさの値を作るのに `GADTs` が要るからである。
@@ -3254,7 +3254,7 @@ mimoid のコードを動かし、ヒープに触れるのは、「順番」を�
 [ADR 0095](adr/0095-multithreaded-concurrent-runtime.md) の `MultiThread` は使わない。
 
 順番は `languages/common/src/threads.c` の錠と待ち行列が管理し、並んだ順に渡す。
-順番を渡すのは、次のときだけである。計算だけを続けるスレッドは、ほかのスレッドに替わらない。
+順番を渡すのは、次のときだけである。
 
 | 操作 | 渡しかた |
 | --- | --- |
@@ -3264,6 +3264,7 @@ mimoid のコードを動かし、ヒープに触れるのは、「順番」を�
 | `takeMVar`、`putMVar`、`readMVar` が待つとき | ほかのスレッドが起こすまで並ばない |
 | ほかのスレッドが使っている `Handle` への読み書きと `hClose` | 先の操作が終わるまで並ばない |
 | ほかのスレッドが評価しているサンクを使うとき | 評価が終わったかを、ほかのスレッドが順番を放すたびに調べ直す |
+| 安全点（[ADR 0250](adr/0250-stop-haskell-computation-at-safepoints.md)） | 20 ミリ秒待ったスレッドが要求の印を立てていれば、並んで渡す。「譲らない区間」の中では渡さない |
 | スレッドの終わり | 放す |
 
 `main` が終わると、ほかのスレッドは後始末を動かさずに消える。
@@ -3276,7 +3277,67 @@ mimoid のコードを動かし、ヒープに触れるのは、「順番」を�
 
 `MVar` の値は、待ち始めた順に、一つのスレッドだけに届く。
 `readMVar` で待つスレッドは、先に待つ `takeMVar` より前に、全てが値を受ける。
-`MVar` の関数と `atomicModifyIORef'` は、読んでから書くまでの間に利用者の値を評価しないので、その間にほかのスレッドは入らない。
+
+安全点は、再帰する関数とループのほかに、`IO` の動作を表す閉包の入口にもありうる。
+このため、`IORef` を読んでから書く関数は、間に評価やループが無くても、`GHC.Internal.Exception` の `prim'holdTurn` で囲んで「譲らない区間」にする。
+区間の中では、順番も非同期の例外も渡らない。
+区間では、利用者の値を評価せず、待つ操作を呼ばない。引数の参照は、区間に入る前に評価する。
+例外で抜けるときも、区間の深さは元に戻る。
+スレッドを作らないプログラムでは、下ろしが `prim'holdTurn` を、渡された動作そのものに置き換える（`languages/haskell/src/lower.rs` の `run_without_holding_turn`）。
+
+標準のライブラリのうち、共有する値を読んでから書く関数は、次のとおりである。
+
+| 関数 | 読んでから書くもの | 扱い |
+| --- | --- | --- |
+| `takeMVar`、`putMVar`、`readMVar` が待つとき | `MVar` の値と、待つスレッドの並び | 区間。状態を見ることと並ぶことを、一つの区間で行う |
+| `tryTakeMVar`、`tryPutMVar` と、待たない `takeMVar`、`putMVar` | 同じ。値を渡して、待つスレッドを起こすことも含む | 区間 |
+| `MVar` を待つのをやめるとき | 待つスレッドの並び | 区間。値が渡っていないことを見て、並びから外す |
+| `tryReadMVar`、`isEmptyMVar`、待たない `readMVar` | 読むだけ | 囲まない |
+| `atomicModifyIORef`、`atomicModifyIORef'` | `IORef` | 区間。`'` の付く関数は、結果の評価を区間の後で行う |
+| `modifyIORef`、`modifyIORef'`、`STRef` の関数 | `IORef`、`STRef` | 囲まない。GHC でも、ほかのスレッドが間に入る |
+| `hClose`、`hGetContents` | 遅延して読む `Handle` の一覧 | 区間。`hGetContents` は、一覧に無いことを見て足すまでを一つの区間で行い、二つのスレッドのうち一つだけが成功する |
+| `Handle` の読み書き | `handles.c` の表 | 囲まない。C の中に安全点は無い。Haskell の側に緩衝は無い |
+| `getProcessExitCode`、`waitForProcess` | 子の終了コード | 区間。OS から受け取ることと書くことを、一つの区間で行う。`waitForProcess` が待つのは区間の前 |
+| `addForeignPtrFinalizer`、`finalizeForeignPtr` | 後始末の一覧 | 区間。後始末は、一覧から外した後に動かす |
+| `atomically`、`newTVar` の類 | `TVar`、時計、番号、待つスレッドの並び、実行中のスレッドの一覧 | 区間（[ADR 0251](adr/0251-add-haskell-stm.md)）。一覧は、終わりまで評価してから書く |
+| `TVar` の読み書き、`TMVar`、`TQueue`、`TChan` | スレッドごとの記録 | 囲まない。共有する値に触れるのは `atomically` と `readTVar` の区間だけである |
+| `ByteString`、`Text`、それらの `Builder` の確保と書き込み | 新しく作ったバイト列 | 囲まない。書き終えるまで、ほかのスレッドに渡らない |
+| `fixIO`、`fixST` | 新しく作った参照 | 囲まない。書くのは一度だけである |
+
+`MVar` を待つスレッドは、並んでから待ち終わるまで、`MASK` を `1` 以上にする。
+非同期の例外は、安全点ではなく待ちの中だけで届くので、例外で終わるスレッドは必ず並びから外れる。
+例外が届く前に値を受け取っていれば、値を返し、例外は次に届く場所で届く。
+例外を投げた側が取り消していれば、並んだ場所のまま待ち続ける。
+
+後始末のある関数は、GHC の `base` と同じく、非同期の例外をマスクして書く。
+利用者の動作だけを、呼ばれたときの `MASK` に戻して実行する。
+
+| 関数 | マスクする範囲 | 利用者の動作の `MASK` |
+| --- | --- | --- |
+| `bracket`、`bracket_`、`bracketOnError` | 確保と後始末 | 呼ばれたときの値。確保と後始末は `1` 以上 |
+| `finally` | 後始末 | 呼ばれたときの値。後始末は `1` 以上 |
+| `onException` | `mask` を使わない。後始末は `catch` の決まりで `1` 以上になる | 呼ばれたときの値 |
+| `withMVar`、`modifyMVar_`、`modifyMVar` | 値を取ってから戻すまで | 呼ばれたときの値 |
+| `withMVarMasked`、`modifyMVarMasked_`、`modifyMVarMasked`、`swapMVar` | 同じ | `1` 以上 |
+| `forkFinally` | 子を作ってから、終わりの動作を終えるまで | 呼ばれたときの値。終わりの動作は `1` 以上 |
+| `withFile`、`withBinaryFile` | 開いてから閉じるまで | 呼ばれたときの値 |
+| `atomically` | 取引の始めから、書き終えるか、並びから外れるまで | 呼ばれたときの値 |
+| `timeout`、`withCreateProcess`、`callProcess`、`callCommand`、`readProcess` の類、`System.Directory` の `withCurrentDirectory` | `bracket` か `bracketOnError` の上に書く | 同じ |
+
+この表の関数と `mask` の類は、安全点を置くプログラムだけで変わる。
+標準のライブラリは、マスクしない関数 `f` と、マスクする関数 `f'masked` を持つ（`mask` の類と、`MVar` の待ちを含む）。
+プログラムがスレッドを作る関数か `throwTo` に届くときだけ、下ろしが `f` を `f'masked` に置き換える（`languages/haskell/src/lower.rs` の `put_in_place`）。
+`f'masked` の中の `f` は、マスクしない関数を指す。
+ほかのプログラムでは、`f'masked` を下ろさないので、成果物は変わらない。
+`forkFinally` は、いつもスレッドを作るので、一つだけである。
+
+非同期の例外を投げるとき、`MASK` が `0` なら `1` にする。
+`mask` の類の中から例外が出るときも、`MASK` を下げない。
+どちらも、例外を捕まえた `catch` が、覚えた値から決め直す。
+このため、続けて届いた二つ目の例外が、後始末より先に届くことは無い。
+
+`languages/common/src/threads.c` を `T_YIELD_ALWAYS` を付けてコンパイルすると、区間の外の全ての安全点で順番を渡す。
+囲み忘れた関数を、時間に頼らずに見つけるための、検査用の設定である。
 
 ランタイムのデータ領域のうち、次の 11 個の語はスレッドごとに持ち、順番を渡すときに `__mimoid_swap_thread_state(save, load)` で入れ替える（`crates/mimoid-native/src/lib.rs` の `THREAD_STATE_WORDS`）。
 
@@ -3303,7 +3364,7 @@ GHC と違う所は次のとおりである。
 
 - 複数のコアを使わない。`getNumCapabilities` は `1`、`rtsSupportsBoundThreads` は `False` を返し、`runInBoundThread` は例外にする。
 - `foreign import` の C の関数が待つ間、ほかのスレッドは動かない。
-- `killThread`、`throwTo`、`mkWeakThreadId`、`forkOS`、`forkOn` は無い。
+- `mkWeakThreadId`、`forkOS`、`forkOn` は無い。
 
 ### Haskell の子プロセス
 
@@ -3386,12 +3447,26 @@ macOS と Linux のアーカイブの `licenses/` には、libpeghs と peg-runt
 `formal/` 配下の Lean 4 証明（停止性 4 モジュール、マルチスレッド安全性 1 モジュール、および循環の回収 1 モジュール、`lean-toolchain` は `leanprover/lean4:v4.7.0`）は、`sorry`・`admit`・`sorryAx` 依存 0 件で実証明を完了済みである（[ADR 0102](adr/0102-lean-compiler-termination-proofs.md)、[ADR 0103](adr/0103-multithreaded-safety-proofs.md)、[lean-dependencies-termination.md](lean-dependencies-termination.md)、[lean-dependencies-multithreaded.md](lean-dependencies-multithreaded.md)、[ADR 0209](adr/0209-reclaim-cyclic-lazy-values.md)、[lean-dependencies-cycle-collection.md](lean-dependencies-cycle-collection.md)）。
 また、並行プロトコル `formal/MultithreadedRcAndThunk.tla`（`formal/MultithreadedRcAndThunk.cfg`）の TLC 2.19 モデル検査結果も [lean-dependencies-multithreaded.md](lean-dependencies-multithreaded.md) に記録済みである。
 `formal/HaskellThreads.tla` は、Haskell のスレッドが待つ規則と起こす規則を調べる（[ADR 0216](adr/0216-run-haskell-threads-and-processes.md)）。値がちょうど一つの `takeMVar` に順に届くこと、報告する循環が本物であること、プログラムが必ず終わることを、3 スレッド、`MVar` 1 個、サンク 2 個、操作 2 回ずつの範囲で確かめる。
+安全点で順番が渡る動作（[ADR 0250](adr/0250-stop-haskell-computation-at-safepoints.md)）も持ち、一つの実行で 1 回まで起こる。
+`MVar` の操作は、`prim'holdTurn` で順番を保持する間だけを一つの動作とし、起こすスレッドごとにも動作を分ける。
+
+`scripts/ci/check-threads-model.sh` は、このモデルを `languages/common/src/threads.c` と `GHC.Internal.Conc` に両方の向きで照らす（[ADR 0475](adr/0475-check-the-thread-model-against-the-runtime.md)）。
+モデルからコードへは、TLC 2.19 が書き出す状態の図の全ての遷移を本物の実装で再生し、一歩ごとに状態を比べる。
+ふだんは 2 スレッドのモデルと、操作の数かサンクを減らした 3 スレッドのモデル二つを再生する。
+PR は `--threads 2` で、毎晩は `--threads 3` で動かす（[ADR 0476](adr/0476-replay-three-threads-only-at-night.md)）。
+`--threads 3` を付けると、減らさない 3 スレッドのモデルも再生し、実装に入れて見つかることを確かめる誤りを 6 個から 24 個に増やす。
+コードからモデルへは、乱数で操作を選ぶプログラムの 12 本の記録と、`languages/haskell/tests/adr0216/` の `thunks.hs` と `order.hs` の記録の先頭の 3,000 行が、モデルの動作の列かを `formal/HaskellThreadsTrace.tla` で調べる。
+土台は `languages/haskell/tests/adr0475/` にあり、C コンパイラに渡る `shim.c` の前後に足すので、製品のコードは変わらない。
+
+`formal/HaskellThreads.map.tsv` は、`threads.c` のロックを取る関数、スレッドの場所、スレッドの欄、ファイルの `static` の変数が、モデルの何に当たるかを書く。
+`cargo test` の `adr0475` は、`threads.c` にあって一覧に無い名前と、その逆を、名前を示して失敗にする。
+モデルに無いもの（ハンドルの待ち、ほかのスレッドからの例外）は、理由の ADR とともに `-` と書き、記録の照合はそこで止める。
 `scripts/ci/check-formal.sh` は全 6 `.lean` ファイルの型検査とコード内 `sorry`/`admit`/`sorryAx` ゼロ検査（および `--tla` 指定時の TLC 検査）を実行する（[ADR 0151](adr/0151-ci-issue-reporting-formal-checks-and-conformance-fixes.md)）。
 
 ## mCore の関数についての証明の検査（`crates/mimoid-proof`、`formal/mcore/`）
 
-各言語のコンパイラは、`--proofs <file>` を渡すと、mCore の関数についての Lean の証明を検査してから出力を置く（[ADR 0471](adr/0471-check-lean-proofs-about-mcore-at-compile-time.md)）。
-検査するのは、リンクと、出力の種類に応じたエフェクトの除去を終えた、最適化の直前の `FrontendCoreModule` である。
+各言語のコンパイラは、`--proofs <file>` を渡すと、mCore の関数についての Lean の証明と、TLA+ の仕様を検査してから出力を置く（[ADR 0471](adr/0471-check-lean-proofs-about-mcore-at-compile-time.md)）。
+Lean の証明の対象は、リンクと、出力の種類に応じたエフェクトの除去を終えた、最適化の直前の `FrontendCoreModule` である。
 検査はコード生成と並行に進み、失敗すれば、出力を置かずに 0 でない値で終わる。
 検査の結果は `ProofTable` に入り、`FrontendCoreModule` には入らないので、出力は `--proofs` の有無によらずバイト単位で同じである。
 
@@ -3403,12 +3478,14 @@ macOS と Linux のアーカイブの `licenses/` には、libpeghs と peg-runt
 | --- | --- | --- | --- |
 | `lean` | リンクした後の関数の名前。二つ以上なら `,` で区切る | 命題の名前 | 証明の名前 |
 | `require` | 証明を必ず要する関数の名前 | `-` | `-` |
+| `tla` | `-` | 仕様のファイル（`<モジュール>.tla`） | TLC の設定のファイル |
 
 命題と証明の名前は `<モジュール>.<名前>` と書く。
 モジュールのファイルは一覧と同じディレクトリから探し、名前の先頭から最も長く一致するファイルを使う。
+仕様と設定のファイルは、一覧のディレクトリからのパスで書く。
 次のものは、ファイルの名前と行番号を示すエラーにする。
 
-- 列の数や種類が違う行と、2 回目の同じ行。`tla` の行は、まだ対応していないというエラーにする。
+- 列の数や種類が違う行と、2 回目の同じ行。一つの仕様に、設定の違う行をいくつ書いてもよい。
 - プログラムに無い関数と、証明の行が無い `require` の関数。
 - 命題のファイルが、証明のファイルか `Prog` を読み込むもの。Lean のモジュール（`Lean` で始まるもの）を読み込むもの。
 - 命題のファイルのうち、`implemented_by`、`extern`、`unsafe`、`partial` を使うものと、`include_str`、`initialize`、`run_cmd`、`#eval` など、控えの鍵に入らないものを読みうる書きかたをするもの。命題のファイルが読み込むファイルも同じである。
@@ -3441,14 +3518,71 @@ macOS と Linux のアーカイブの `licenses/` には、libpeghs と peg-runt
 Lean は、`MIMOID_LEAN_BIN` のディレクトリ、`elan` が置いた場所、`PATH` の順に探す。
 検査の要る行があるのに Lean が無ければ失敗とする。
 
+### TLA+ の仕様の検査
+
+`tla` の行は、設定の定数の範囲で仕様が性質を守ることを、TLC 2.19（TLA+ v1.7.4）で調べる。
+検査は、Lean の検査と並行に進む。
+合格は証明ではないので定理に数えず、報告には調べた定数を必ず出す。
+
+```text
+proofs: 2 theorems checked (1 from the cache), 1 specification checked within T = {1, 2}
+proofs: a checked specification is no proof: it says nothing about other constants, or about whether the program follows it
+```
+
+仕様が二つ以上なら、一つ目の行は `within the constants below` とし、仕様ごとに定数の行を出す。
+定数の無い設定は `within no constants` と出す。
+
+TLC は、環境変数 `TLA2TOOLS_JAR` の `tla2tools.jar`（`PATH` の `java` で動かす）、`PATH` の `tlc` の順に探す。
+`TLA2TOOLS_JAR` があるのにそのファイルが無ければ、`tlc` は使わずに失敗とする。
+検査の要る行があるのに TLC が無い場合と、TLC が出力に書く版とリビジョンが 2.19 のものでない場合も、失敗とする。
+
+TLC の「No error has been found」と終了コード 0 だけでは、合格としない。
+初期状態が一つも無いときも、仕様が探索を途中で止めたときも、TLC はこの二つを返すからである。
+合格とするのは、次の全てがそろったときである。
+
+- 終了コードが 0 で、エラーのメッセージが無い。
+- 探索の完了、状態の数、探索の深さのメッセージが、一つずつある。
+- 見つけた状態が一つ以上あり、調べていない状態が残っていない。
+
+#### 設定のファイル
+
+mimoid は設定を読み、読み取ったものを書き直して TLC に渡す。
+両者の読みかたが食い違い、報告に無い制限が効くことを防ぐためである。
+使えるのは `CONSTANT`、`SPECIFICATION`、`INIT` と `NEXT`、`INVARIANT`、`PROPERTY`、`CHECK_DEADLOCK TRUE` だけである。
+定数の値は、数、文字列、`TRUE` と `FALSE`、モデル値、それらの集合とする。
+調べる範囲や性質を減らすのに報告の定数には現れないものは、次のとおり、行番号を示すエラーにする。
+
+| 拒否するもの | 理由 | 代わりの書きかた |
+| --- | --- | --- |
+| `CONSTRAINT`、`ACTION_CONSTRAINT`、`SYMMETRY`、`VIEW`、`TYPE`、`TYPE_CONSTRAINT` | 一部の状態を調べなくなる | 仕様の定数で範囲を決める |
+| `CHECK_DEADLOCK FALSE` | 途中で止まる動作を見逃す | 正常な終わりを、状態の変わらない一歩として仕様に書く |
+| `T <- Small` の形の定数 | 値が報告に出ない | `=` で値を書く |
+
+仕様のファイルでは、`TLCSet`、`TLCGet`、`RandomElement`、`JavaTime`、`Randomization` を使えない。
+これらは、調べる状態を、仕様ではなく探索の進みかたや乱数で変える。
+特に `TLCSet("exit", TRUE)` は、不変条件の違反があっても、全ての状態を調べたという出力のまま探索を終わらせる。
+この検査はコメントの中の語も区別しない。
+
+仕様が定数を使わずに自分で範囲を狭めていること（`x < 3` を動作の条件に書くなど）は検出しない。
+状態が無限にある仕様では、TLC が終わらない。
+
+#### 仕様が読み込むファイル
+
+TLC は、仕様と、名前の現れる `.tla` だけを写した一時ディレクトリで動く。
+写すのは、仕様と同じディレクトリにあり、仕様か、写した `.tla` の中にモジュールの名前が現れるファイルである。
+`EXTENDS` や `INSTANCE` を構文として読まないので、使わないファイルを写すことはある。
+必要なファイルを写し損ねたときは TLC が失敗するので、控えの鍵に入らないファイルを読んで合格することはない。
+同じ理由で、`JAVA_TOOL_OPTIONS` などの環境変数は TLC に渡さない。
+
 ### 控え
 
 `--proof-check` は、既定の `changed` なら変わった行だけを、`full` なら全ての行を検査する。
-`off` は検査せず、検査しなかった定理の数を警告に出す。
+`off` は検査せず、検査しなかった定理と仕様の数を警告に出す。
 合格した行は、一覧と同じディレクトリの `.mimoid-proofs/` に、鍵の SHA-256 を名前とするファイルで残す。
-鍵は、行の欄と命題、届く関数の名前と `Prog` での番号、変数の番号を付け直した mCore と注釈、使うコンストラクタと組み込み関数と CAF の宣言、`formal/mcore/` の中身、読み込む `.lean` のファイル、Lean の版、`mimoid-proof` のソース、許す公理から作る。
+`lean` の行の鍵は、行の欄と命題、届く関数の名前と `Prog` での番号、変数の番号を付け直した mCore と注釈、使うコンストラクタと組み込み関数と CAF の宣言、`formal/mcore/` の中身、読み込む `.lean` のファイル、Lean の版、`mimoid-proof` のソース、許す公理から作る。
 関数の番号は到達した順に付くので、一覧の途中に行を足すか、ある関数が呼ぶ関数が増減すると、後の番号がずれ、ほかの行も検査し直すことがある。
 循環のエラーが示すソースの位置は鍵に入れないので、コメントの変更では検査し直さない。
+`tla` の行の鍵は、行の欄、仕様と共に写す全ての `.tla`、読み取った設定、TLC の版、`mimoid-proof` のソースから作る。
 
 ### 合格が意味しないこと
 
@@ -3468,16 +3602,68 @@ Lean は、`MIMOID_LEAN_BIN` のディレクトリ、`elan` が置いた場所�
 文字を Lean の `Char` で表す命題（`IsChar`）は、Haskell の `Char` にあるサロゲート（U+D800 から U+DFFF）を含まない。
 `shortKagi` の命題もこれに当たり、サロゲートを含む文字の列については何も述べない。
 
+仕様の合格は、ほかの定数での動作と、プログラムが仕様に従うことを示さない。
+記録の照合の合格は、ほかの実行について何も示さない。
+
 ### `mimoid-proof`
 
 `mimoid-proof` は、`.mcor` のファイルについて、関数の名前の一覧（`names`）、Lean のファイルの書き出し（`export`）、ビルドなしの検査（`check`）を行う。
-Lean を動かす試験は `cargo test` に入れず、`scripts/ci/check-mcore-proofs.sh` が CI の `formal` ジョブで動かす。
+`trace` は、プログラムの実行の記録を仕様と照らす。
+
+#### 記録の照合（`trace`）
+
+```text
+mimoid-proof trace <spec.tla> --config <file> <log>
+```
+
+記録が仕様の動作の一つであれば合格し、そうでなければ、進めなくなった行を示して失敗する。
+記録は、テスト用のプログラムが一行に一つの動作を書いたファイルである。
+
+```text
+Enter 1
+Leave 1
+```
+
+一行は空白で区切り、最初の語が動作の名前、残りが引数である。
+`Enter 1` は、仕様の定義 `Log_Enter` に 1 を渡したものと読む。
+仕様には、次の定義を置く。
+
+```text
+vars == <<holder, done>>
+Log_Enter(t) == Enter(t)
+Log_Leave(t) == Leave(t)
+```
+
+- `Log_<名前>` は、動作の名前ごとの定義である。記録は `Log_` で始まる定義だけを指せるので、`Next` のような、どの一歩にも当てはまる定義を記録から使うことはできない。
+- `vars` は、全ての変数の組である。漏れた変数があると、合うはずの記録が合わないことがある。
+
+引数は、数字だけの語（先頭に `-` があってもよい）なら整数、ほかは文字列の値になる。
+モデル値を使う設定では、`Log_` の定義の中で文字列から直す。
+一行は、設定の `SPECIFICATION` か `NEXT` が許す一歩で、かつ `Log_` の定義も満たさなければならない。
+設定からは定数と動作だけを使い、不変条件と時相の性質は調べない。
+
+次の記録は、仕様と照らす前にエラーにする。
+
+- 空の記録。記録の出し忘れと区別できない。
+- 改行で終わらない記録。書いている途中で切れた行は、別の動作に見えることがある。
+- 動作の無い行、名前に英数字と `_` のほかの文字がある行、`"`、`\`、制御文字、ASCII の外の文字がある行、TLC の整数の範囲（32 ビット）を超える数がある行。
+
+行の切れ目で終わる記録は、プログラムが途中で止まったものでも合格する。
+
+記録の照合は、仕様の n 番目の一歩を記録の n 行目で絞った探索で行う。
+探索の深さが、進めた行の数を示す。
+深さを使うのは、「全ての状態を調べた」という上の条件がそろった結果だけなので、TLC が途中で落ちても合格にも「合わない」にもならない。
+
+#### 試験
+
+Lean か TLC を動かす試験は `cargo test` に入れず、`scripts/ci/check-mcore-proofs.sh` と `scripts/ci/check-threads-model.sh` が CI の `formal` ジョブで動かす。
 このスクリプトは `formal/mcore/` も検査し、次のことを確かめる。
 
 - 意味の定義と付属の補題に、`sorry` や `axiom` などの禁止した語が無い。主な定理は `con-leche` に受理され、許した公理だけを使う。禁止した語の検査は `cargo test -p mimoid-proof` でも動く。
 - `formal/mcore/examples/` の `proofs.tsv` が、`mimoid-hs` でコンパイルした `Totals.hs` で合格する。足し算を引き算に変えると失敗する。
 - golem の関数 `shortKagi` についての証明が、`formal/mcore/examples/golem/` に写した `NestedKagi.hs` を使うプログラムで合格する。同じ検査の 2 回目は控えを使い、かぎ括弧の対を変えると失敗して出力を残さない。20 個の入力で、解釈器と、最適化ありとなしの生成物が同じ値を出す。
 - Koka の `int` の関数についての証明が、`mimoid-koka` で合格する。
+- `formal/mcore/examples/lock/` の、`MVar` のロックを使う `Threads.hs` を `mimoid-hs` でコンパイルして動かした記録が、`Lock.tla` に合う。ロックの 2 行を外したプログラムの記録と、空の記録は失敗する。
 - `Int` と `Integer` を混ぜて自動で作った関数と、リストをたどる関数で、解釈器 `callN` が値を返す入力では、最適化ありとなしの生成物が同じ値を出す。意味の無い式に当たった入力は数えて表示し、1 割を超えれば失敗とする。
 
 ## CI 運用、実行時間予算、および独立ファジング（`fuzz/`、`scripts/fuzz.sh`）
@@ -3485,8 +3671,8 @@ Lean を動かす試験は `cargo test` に入れず、`scripts/ci/check-mcore-p
 CI は [ADR 0001](adr/0001-ci-docs-only-and-time-budget.md)、[ADR 0005](adr/0005-golem-style-docs-ci-skip.md)、[ADR 0025](adr/0025-per-language-independent-ci-filtering.md)、[ADR 0026](adr/0026-independent-coverage-fuzzing-and-input-hardening.md)、および [ADR 0151](adr/0151-ci-issue-reporting-formal-checks-and-conformance-fixes.md) に基づき、`.github/workflows/` の 8 ワークフローで構成する。
 
 - `docs.yml`: `adr` ジョブによる `adr-guard v0.18.0` の検査（[ADR 0033](adr/0033-update-adr-guard-to-v0.14.0.md)、[ADR 0151](adr/0151-ci-issue-reporting-formal-checks-and-conformance-fixes.md)）。
-- `ci.yml`: `changes`、`rust`、`targets`（対応するターゲットごとの `cargo check`）、`formal`（`formal/**`、`lean-toolchain`、および `scripts/ci/check-mcore-proofs.sh` の対象の変更時のみ起動）、`languages`、`haskell-e2e`、`language-tests` の各ジョブと `ci` ゲート。`languages/<言語>/test-seconds.txt` を持つ言語（Scala 3、OCaml、F#、Koka）の試験ファイルは、`scripts/ci/language-tests.sh` が、このファイルの秒数を使って、`languages` と、その言語の `language-tests` のどれか一つに割り当てる。ファイルを持たない言語の試験は、Haskell のほかは `languages` が全て動かす。`changes` ジョブは `scripts/test-release-assets.sh`、`scripts/test-lang-libs.sh`、および `scripts/test-adr0151.sh` も実行し、予算計測結果を `budget-results-*` アーティファクトとして出力する。
-- `nightly.yml`: 毎晩の `warm-libpeghs-cache`、`windows-nightly`、`peg-hs-head`、`popular-libs-nightly`、`ocaml-compare-bench`（[ADR 0286](adr/0286-compare-ocaml-values-by-structure.md) の実装の前と今の速さの比較。合否にしない）、`formal-nightly`（Lean 4、TLC 2.19、および `scripts/ci/check-mcore-proofs.sh`）、および `nightly-budgets`（[docs/scala3/budgets.md](scala3/budgets.md)、[docs/budgets-nightly.md](budgets-nightly.md)）。実機でしか数えられない macOS の命令数の予算（[docs/budgets-manual-macos.md](budgets-manual-macos.md)）は、CI では計らず、手で計る。
+- `ci.yml`: `changes`、`rust`、`targets`（対応するターゲットごとの `cargo check`）、`formal`（`formal/**`、`lean-toolchain`、`scripts/ci/check-mcore-proofs.sh` の対象、および `scripts/ci/check-threads-model.sh` の対象の変更時のみ起動。後者は、`--threads 2` で動かす）、`languages`、`haskell-e2e`、`language-tests` の各ジョブと `ci` ゲート。`languages/<言語>/test-seconds.txt` を持つ言語（Scala 3、OCaml、F#、Koka）の試験ファイルは、`scripts/ci/language-tests.sh` が、このファイルの秒数を使って、`languages` と、その言語の `language-tests` のどれか一つに割り当てる。ファイルを持たない言語の試験は、Haskell のほかは `languages` が全て動かす。`changes` ジョブは `scripts/test-release-assets.sh`、`scripts/test-lang-libs.sh`、および `scripts/test-adr0151.sh` も実行し、予算計測結果を `budget-results-*` アーティファクトとして出力する。
+- `nightly.yml`: 毎晩の `warm-libpeghs-cache`、`windows-nightly`、`peg-hs-head`、`popular-libs-nightly`、`ocaml-compare-bench`（[ADR 0286](adr/0286-compare-ocaml-values-by-structure.md) の実装の前と今の速さの比較。合否にしない）、`formal-nightly`（Lean 4、TLC 2.19、`scripts/ci/check-mcore-proofs.sh`、および 3 スレッドの `scripts/ci/check-threads-model.sh`）、および `nightly-budgets`（[docs/scala3/budgets.md](scala3/budgets.md)、[docs/budgets-nightly.md](budgets-nightly.md)）。実機でしか数えられない macOS の命令数の予算（[docs/budgets-manual-macos.md](budgets-manual-macos.md)）は、CI では計らず、手で計る。
 - `official-tests.yml`: 週次および手動実行による 6 言語公式テストスイートの全量実行。
 - `compiler-release.yml`: タグプッシュ等での 3 ホスト配布バンドル生成、添付、および失敗時の `report-ci-failure release` 報告ジョブ。
 - `budget-report.yml`: `CI` と `Nightly verification` の完了時に `--report-from` で `budget-violation` issue を更新する分離報告ワークフロー（最小権限 `contents: read`、`issues: write`、`actions: read`）。
