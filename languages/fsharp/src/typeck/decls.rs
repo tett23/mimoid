@@ -4,8 +4,8 @@ use super::patterns::split_path;
 use super::syntax::constant;
 use super::{EXN, Expected, INT, Infer, Kind, TypeDef, UNIT, names_of, tuple};
 use crate::lower::{
-    ActiveKind, ParsedMemberHead, binding_head, collect_type_member_defns, declared_key,
-    exception_name, extract_member_param_specs, extract_primary_ctor_param_specs,
+    ActiveKind, ParsedMemberHead, binding_active_pattern, binding_head, collect_type_member_defns,
+    declared_key, exception_name, extract_member_param_specs, extract_primary_ctor_param_specs,
     find_first_token_kind, getter_of, is_rec_module, module_abbrev, nested_module, only_child_rule,
     parse_member_binding_head, plain_name, setter_of, type_parameter_names, type_parameters,
 };
@@ -237,9 +237,17 @@ impl Infer<'_> {
         self.shared.truncate(shared);
         for (b, sym, t) in functions {
             let written = self.file.written.remove(&sym).unwrap_or_default();
-            let (scheme, written) = self.generalize_written(&t, &written, b.has_token("inline"));
+            let is_inline = b.has_token("inline");
+            let (scheme, written) = self.generalize_written(&t, &written, is_inline);
             if !written.is_empty() {
                 self.file.written.insert(sym.clone(), written);
+            }
+            if is_inline
+                && binding_head(b).is_some_and(|h| !h.params.is_empty())
+                && binding_active_pattern(b).is_none()
+                && b.child_rule("Block").is_some()
+            {
+                self.file.inline_fns.insert(sym.clone());
             }
             self.define(sym, scheme);
         }
