@@ -2354,7 +2354,7 @@ impl LowerCtx {
                         OpTree::Atom(_) => false,
                     };
                     let l = if no_l {
-                        TypedExpr::scalar(unit())
+                        TypedExpr::scalar(unit()) // ADR 0307: an erased argument
                     } else if lhs_has_force {
                         let e = self.lower_op_tree(lhs, env, scope, IoMode::Make)?;
                         let e = self.operand_steps(lhs, e);
@@ -2363,7 +2363,7 @@ impl LowerCtx {
                         self.lower_op_tree(lhs, env, scope, IoMode::Run)?
                     };
                     let r = if no_r {
-                        TypedExpr::scalar(unit())
+                        TypedExpr::scalar(unit()) // ADR 0307: an erased argument
                     } else {
                         let e = self.lower_op_tree(rhs, env, scope, IoMode::Make)?;
                         self.operand_steps(rhs, e)
