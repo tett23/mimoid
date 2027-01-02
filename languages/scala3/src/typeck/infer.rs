@@ -212,6 +212,15 @@ fn infer_files(
     }
 }
 
+fn ty_mentions_var(ty: &Ty, name: &str) -> bool {
+    match ty {
+        Ty::Var(v) => v == name,
+        Ty::App(f, a) => ty_mentions_var(f, name) || ty_mentions_var(a, name),
+        Ty::Pi { dom, cod, .. } => ty_mentions_var(dom, name) || ty_mentions_var(cod, name),
+        _ => false,
+    }
+}
+
 fn con(name: &str) -> Ty {
     Ty::con(name)
 }
@@ -759,7 +768,9 @@ impl Infer {
 
     fn class_type(&self, name: &str) -> Ty {
         let parts: Vec<String> = name.split('.').map(|p| p.trim().to_owned()).collect();
-        let class = self.ctx.parent_class(&parts);
+        let class = self
+            .path_class_type(&parts)
+            .or_else(|| self.ctx.parent_class(&parts));
         if let Some(class) = &class
             && !class.starts_with("scala__")
         {
@@ -770,6 +781,79 @@ impl Infer {
             Some(name) if of_library => con(name),
             _ => class.map_or(Ty::Undetermined, Ty::Con),
         }
+    }
+
+    /// Resolve `r.Inner` or `a.b.Inner` where the prefix is a value of a class type (ADR 0485).
+    fn path_class_type(&self, parts: &[String]) -> Option<String> {
+        if parts.len() < 2 {
+            return None;
+        }
+        let (mut cur_ty, rest) = if parts[0] == "this" {
+            (self.this_type(None), &parts[1..])
+        } else if parts.get(1).map(String::as_str) == Some("this") {
+            (self.this_type(Some(&parts[0])), &parts[2..])
+        } else {
+            let head_ty = self.value_head_type(&parts[0])?;
+            (head_ty, &parts[1..])
+        };
+        let (inner, fields) = rest.split_last()?;
+        for field in fields {
+            let sig = self.member(&cur_ty, field)?;
+            cur_ty = self.value_of(&sig);
+        }
+        let _ = cur_ty.head_con()?;
+        let mut chain = vec![cur_ty.clone()];
+        chain.extend(self.ancestors(&cur_ty));
+        for ty in &chain {
+            if let Some(anc_sym) = ty.head_con() {
+                if let Some(meta) = self.ctx.class_metas.get(anc_sym)
+                    && let Some(hit) = crate::classes::exact_nested_class(
+                        meta,
+                        std::slice::from_ref(inner),
+                        &self.ctx.class_metas,
+                    )
+                {
+                    return Some(hit);
+                }
+                let base = anc_sym.strip_suffix('$').unwrap_or(anc_sym);
+                let cand = format!("{base}__{inner}");
+                if self.decls.classes.contains_key(&cand)
+                    || self.ctx.class_metas.contains_key(&cand)
+                {
+                    return Some(cand);
+                }
+            }
+        }
+        None
+    }
+
+    fn value_head_type(&self, name: &str) -> Option<Ty> {
+        for frame in self.frames.iter().rev() {
+            match frame {
+                Frame::Locals(locals) => match locals.get(name) {
+                    Some(Local::Value(ty)) => return Some(ty.clone()),
+                    Some(Local::Def(sig)) => return Some(self.value_of(sig)),
+                    None => {}
+                },
+                Frame::Class(class) => {
+                    if let Some(sig) = self.class_member(class, name) {
+                        return Some(self.value_of(&sig));
+                    }
+                }
+            }
+        }
+        for s in self.ctx.scopes.iter().rev() {
+            if let Some(n) = self
+                .ctx
+                .find_in(&s.path, name, false, crate::lower::is_value_kind)
+                && !n.symbol.ends_with("__new")
+                && !self.ctx.class_metas.contains_key(&n.symbol)
+                && let Some(sig) = self.defined(&n.symbol)
+            {
+                return Some(self.value_of(&sig));
+            }
+        }
+        None
     }
 
     // ---- Subtypes ------------------------------------------------------------------
@@ -897,11 +981,48 @@ impl Infer {
                     .head_con()
                     .and_then(|target| self.base_type(from, target));
                 base.is_some_and(|base| {
+                    let target = to.head_con().unwrap_or_default();
+                    let params = self
+                        .decls
+                        .classes
+                        .get(target)
+                        .map(|c| c.params.as_slice())
+                        .unwrap_or(&[]);
                     let (from, to) = (base.spine().1, to.spine().1);
-                    from.into_iter().zip(to).any(|(a, b)| self.changes(a, b))
+                    from.into_iter().zip(to).enumerate().any(|(i, (a, b))| {
+                        let used = params
+                            .get(i)
+                            .is_none_or(|p| self.uses_type_param(target, p));
+                        used && self.changes(a, b)
+                    })
                 })
             }
         }
+    }
+
+    fn uses_type_param(&self, target: &str, param: &str) -> bool {
+        let Some(class) = self.decls.classes.get(target) else {
+            return true;
+        };
+        if !matches!(class.kind, ClassKind::Class | ClassKind::Trait) {
+            return true;
+        }
+        if self
+            .needs
+            .get(&maker_of(target))
+            .is_some_and(|n| n.iter().any(|(_, p)| p == param))
+        {
+            return true;
+        }
+        let ctor_uses = |s: &Sig| s.lists.iter().flatten().any(|t| ty_mentions_var(t, param));
+        let member_uses = |s: &Sig| {
+            s.lists.iter().flatten().any(|t| ty_mentions_var(t, param))
+                || ty_mentions_var(&self.result_of(s), param)
+        };
+        class.parents.iter().any(|t| ty_mentions_var(t, param))
+            || ctor_uses(&class.ctor)
+            || class.auxiliary.iter().any(ctor_uses)
+            || class.members.values().flatten().any(member_uses)
     }
 
     /// The types that `ty` extends, each once, with a class before those that it extends.
@@ -1668,7 +1789,13 @@ impl Infer {
                 };
             }
             let targs: Vec<Ty> = args.into_iter().cloned().collect();
-            return if lists.is_empty() && sig.lists.iter().all(Vec::is_empty) {
+            return if lists.is_empty()
+                && (sig.lists.iter().all(Vec::is_empty)
+                    || class
+                        .auxiliary
+                        .iter()
+                        .any(|a| a.lists.iter().all(Vec::is_empty)))
+            {
                 Ty::apps(head.clone(), targs)
             } else {
                 self.apply(&sig, &targs, lists, want)

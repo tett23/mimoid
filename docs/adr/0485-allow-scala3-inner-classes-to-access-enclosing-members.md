@@ -1,6 +1,6 @@
 # ADR 0485: Scala 3 の内部クラスが外側のクラスのメンバーへアクセスできるようにする
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

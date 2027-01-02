@@ -86,6 +86,7 @@ impl LowerCtx {
                 is_float: false,
                 is_array: false,
                 is_str: false,
+                outer_depth: 0,
             };
             env.insert(name, field);
         }
