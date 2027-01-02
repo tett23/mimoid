@@ -3050,12 +3050,8 @@ fn load_included_module(
     crate::lower::check_reserved_names(&root).map_err(|e| with_source_path(&src.path, &e))?;
     crate::sugar::rewrite(&mut root, &prepared.extensions)
         .map_err(|e| with_source_path(&src.path, &e))?;
-    let root = crate::derive::add_derived_instances(
-        root,
-        prepared.extensions.is_on("StrictData"),
-        parse_fn,
-    )
-    .map_err(|e| with_source_path(&src.path, &e))?;
+    let root = crate::derive::add_derived_instances(root, &prepared.extensions, parse_fn)
+        .map_err(|e| with_source_path(&src.path, &e))?;
     let declared = module_name(&root);
     if declared != module {
         let e = format!("module name mismatch: file declares '{declared}' instead of '{module}'");
