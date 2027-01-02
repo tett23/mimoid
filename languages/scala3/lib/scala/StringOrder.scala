@@ -42,5 +42,45 @@ package scala.runtime {
     def compare(a: String, b: String): Int = compareFrom(a, b, 0)
     def toUpperCase(s: String): String = upperFrom(s, 0, 0, "")
     def toLowerCase(s: String): String = lowerFrom(s, 0, 0, "")
+    private def fromCharsLoop(chars: Array[Char], i: Int, n: Int, acc: String): String =
+      if i >= n then acc
+      else fromCharsLoop(chars, i + 1, n, acc + chars(i).toString)
+
+    def fromChars(chars: Array[Char]): String =
+      fromCharsLoop(chars, 0, chars.length, "")
+
+    private def skipSpaces(s: String, i: Int, n: Int): Int =
+      if i < n && __mimoid_scala_byte(s, i) <= 32 then skipSpaces(s, i + 1, n) else i
+
+    private def dropSpaces(s: String, start: Int, n: Int): Int =
+      if n > start && __mimoid_scala_byte(s, n - 1) <= 32 then dropSpaces(s, start, n - 1) else n
+
+    def trim(s: String): String = {
+      val start = skipSpaces(s, 0, s.length)
+      __mimoid_scala_slice(s, start, dropSpaces(s, start, s.length) - start)
+    }
+
+    private def stripMarginLine(s: String, lineStart: Int, n: Int, marginChar: Int, acc: String): String = {
+      if lineStart >= n then acc
+      else {
+        var lineEnd = lineStart
+        while lineEnd < n && __mimoid_scala_byte(s, lineEnd) != 10 do {
+          lineEnd = lineEnd + 1
+        }
+        val nextLine = if lineEnd < n then lineEnd + 1 else n
+        var ws = lineStart
+        while ws < lineEnd && __mimoid_scala_byte(s, ws) <= 32 do {
+          ws = ws + 1
+        }
+        val contentStart =
+          if ws < lineEnd && __mimoid_scala_byte(s, ws) == marginChar then ws + 1
+          else lineStart
+        val chunk = __mimoid_scala_slice(s, contentStart, nextLine - contentStart)
+        stripMarginLine(s, nextLine, n, marginChar, acc + chunk)
+      }
+    }
+
+    def stripMargin(s: String): String =
+      stripMarginLine(s, 0, s.length, 124, "")
   }
 }

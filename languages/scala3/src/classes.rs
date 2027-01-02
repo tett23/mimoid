@@ -1172,6 +1172,7 @@ pub fn register_used_host_effects(module: &mut FrontendCoreModule) {
             "rt_read_file_into" | "rt_env_into" | "rt_realpath_into" => {
                 rt_host_effect(op, &[P, P, I])
             }
+            "rt_arg_into" => rt_host_effect(op, &[I, P, I]),
             "rt_cwd_into" | "rt_home_into" => rt_host_effect(op, &[P, I]),
             _ => continue,
         };

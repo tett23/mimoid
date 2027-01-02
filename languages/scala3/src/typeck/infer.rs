@@ -465,6 +465,7 @@ fn literal_type(lit: &CstNode) -> Option<Ty> {
 /// What a name or a path means.
 enum Callee {
     Sig(Sig),
+    Overload(Vec<Sig>),
     /// A function that the lowering knows by its name.
     Builtin(String),
 }
@@ -943,7 +944,11 @@ impl Infer {
         let (head, args) = ty.spine();
         let class = self.decls.classes.get(head.head_con()?)?;
         let own = match &class.module {
-            Some(module) => self.decls.defs.get(&qualified_symbol(module, name)),
+            Some(module) => self
+                .decls
+                .defs
+                .get(&qualified_symbol(module, name))
+                .and_then(|sigs| (sigs.len() == 1).then(|| &sigs[0])),
             None => match class.members.get(name) {
                 Some(None) => return Some(Sig::value(String::new(), Some(Ty::Undetermined))),
                 Some(own) => own.as_ref(),
@@ -1001,7 +1006,16 @@ impl Infer {
             ("String", "compareTo") => {
                 return Some(Sig::function(vec![con("String")], con("Int")));
             }
-            ("String", "toUpperCase" | "toLowerCase") => return value(con("String")),
+            ("String", "toUpperCase" | "toLowerCase" | "trim" | "stripMargin") => {
+                return value(con("String"));
+            }
+            ("String", "r") => return value(con("scala__util__matching__Regex")),
+            ("String", "replaceAll") => {
+                return Some(Sig::function(
+                    vec![con("String"), con("String")],
+                    con("String"),
+                ));
+            }
             ("String", "startsWith" | "endsWith") => {
                 return Some(Sig::function(vec![con("String")], con("Boolean")));
             }
@@ -1219,10 +1233,14 @@ impl Infer {
                 Callee::Builtin("Vector".to_owned())
             }
             Some(name) => Callee::Builtin(format!("math.{name}")),
-            None => match self.decls.defs.get(symbol) {
-                Some(sig) => Callee::Sig(sig.clone()),
-                None => Callee::value(Ty::Undetermined),
-            },
+            None => {
+                let base = LowerCtx::overload_base(symbol);
+                match self.decls.defs.get(base) {
+                    Some(sigs) if sigs.len() == 1 => Callee::Sig(sigs[0].clone()),
+                    Some(sigs) if !sigs.is_empty() => Callee::Overload(sigs.clone()),
+                    _ => Callee::value(Ty::Undetermined),
+                }
+            }
         };
         if parts.len() == 1
             && let Ok(Some(n)) = self.ctx.resolve_name(&parts[0], any_kind, node)
@@ -2370,6 +2388,30 @@ impl Infer {
             parts.extend(tails.iter().map_while(|t| member_name(t)));
             let (callee, used) = self.path(&parts, start);
             i = used - 1;
+            let callee = if let Callee::Overload(sigs) = callee {
+                let first_len = argument_lists(&tails[i..])
+                    .next()
+                    .map_or(0, |l| arguments(l).len());
+                let matching: Vec<Sig> = sigs
+                    .into_iter()
+                    .filter(|s| s.lists.first().map_or(0, Vec::len) == first_len)
+                    .collect();
+                if matching.len() == 1 {
+                    Callee::Sig(matching.into_iter().next().unwrap())
+                } else {
+                    if matching.iter().any(Sig::has_by_name) {
+                        self.unknown_callee(&parts[used - 1], argument_lists(&tails[i..]));
+                    }
+                    Callee::value(
+                        matching
+                            .first()
+                            .and_then(|s| s.ret.clone())
+                            .unwrap_or(Ty::Undetermined),
+                    )
+                }
+            } else {
+                callee
+            };
             if let Callee::Sig(sig) = &callee
                 && self.is_unknown(sig)
                 && !self.is_local_value(&parts[0])
@@ -2401,7 +2443,7 @@ impl Infer {
             let expected = match &callee {
                 Callee::Sig(sig) if sig.lists.is_empty() => self.apply_lists(&self.value_of(sig)),
                 Callee::Sig(sig) => sig.lists.len(),
-                Callee::Builtin(_) => 1,
+                Callee::Overload(_) | Callee::Builtin(_) => 1,
             };
             let lists: Vec<&CstNode> = tails[i.min(tails.len())..]
                 .iter()
@@ -2445,6 +2487,7 @@ impl Infer {
                 }
                 Callee::Sig(_) if java_member.is_some() => java_member.unwrap_or(Ty::Undetermined),
                 Callee::Sig(sig) => self.apply(&sig.clone(), &targs, &lists, want),
+                Callee::Overload(_) => Ty::Undetermined,
                 Callee::Builtin(name) => {
                     let name = name.clone();
                     let ty = self.builtin(&name, start, &targs, &lists, want);
@@ -2894,6 +2937,10 @@ impl Infer {
                     Some(name) if !name.is_empty() && !name.starts_with(['$', '"']) => {
                         match self.path(&[name.to_owned()], escape).0 {
                             Callee::Sig(sig) => self.value_of(&sig),
+                            Callee::Overload(sigs) => sigs
+                                .iter()
+                                .find(|s| s.lists.is_empty())
+                                .map_or(Ty::Undetermined, |s| self.value_of(s)),
                             Callee::Builtin(name) => self.builtin(&name, escape, &[], &[], None),
                         }
                     }
@@ -3047,12 +3094,13 @@ impl Infer {
         let Some(items) = arguments.and_then(|a| a.child_rule("Patterns")) else {
             return;
         };
+        let item_nodes = nested(items, "PatternItem");
         let fields = if parts.is_empty() {
             Vec::new()
         } else {
-            self.fields_of_pattern(&parts, value, node)
+            self.fields_of_pattern(&parts, value, item_nodes.len(), node)
         };
-        for (i, item) in nested(items, "PatternItem").iter().enumerate() {
+        for (i, item) in item_nodes.iter().enumerate() {
             if let Some(item) = item {
                 let ty = fields.get(i).cloned().unwrap_or(Ty::Undetermined);
                 self.pattern(item, &ty, vars);
@@ -3079,7 +3127,7 @@ impl Infer {
         match self.path(parts, node) {
             (Callee::Builtin(name), _) => match name.as_str() {
                 "Some" | "None" => Ty::app(con("Option"), con("Any")),
-                "Nil" => Ty::app(con("List"), con("Any")),
+                "List" | "Nil" => Ty::app(con("List"), con("Any")),
                 _ => Ty::Undetermined,
             },
             (Callee::Sig(sig), used) if used == parts.len() => {
@@ -3091,8 +3139,41 @@ impl Infer {
     }
 
     /// The types of the fields of a constructor in a pattern for a value of the type `value`.
-    fn fields_of_pattern(&self, parts: &[String], value: &Ty, node: &CstNode) -> Vec<Ty> {
+    fn fields_of_pattern(
+        &self,
+        parts: &[String],
+        value: &Ty,
+        count: usize,
+        node: &CstNode,
+    ) -> Vec<Ty> {
         let sig = match self.path(parts, node) {
+            (Callee::Sig(sig), used) if used == parts.len() && sig.lists.is_empty() => {
+                let recv_ty = self.value_of(&sig);
+                if let Some(unapply_seq) = self.member(&recv_ty, "unapplySeq")
+                    && let Some(ret) = unapply_seq.ret
+                {
+                    let (oh, oargs) = ret.spine();
+                    if oh.head_con() == Some("Option") && oargs.len() == 1 {
+                        let (lh, largs) = oargs[0].spine();
+                        if lh.head_con() == Some("List") && largs.len() == 1 {
+                            return vec![largs[0].clone(); count];
+                        }
+                    }
+                }
+                if let Some(unapply) = self.member(&recv_ty, "unapply")
+                    && let Some(ret) = unapply.ret
+                {
+                    let (oh, oargs) = ret.spine();
+                    if oh.head_con() == Some("Option") && oargs.len() == 1 {
+                        let (th, targs) = oargs[0].spine();
+                        if th.head_con().is_some_and(|h| h.starts_with("_Tuple")) {
+                            return targs.into_iter().cloned().collect();
+                        }
+                        return vec![oargs[0].clone()];
+                    }
+                }
+                return Vec::new();
+            }
             (Callee::Sig(sig), used) if used == parts.len() && sig.ret.is_some() => sig,
             (Callee::Builtin(name), _) if name == "Some" => {
                 let (head, args) = value.spine();
@@ -3101,6 +3182,15 @@ impl Infer {
                 } else {
                     Vec::new()
                 };
+            }
+            (Callee::Builtin(name), _) if name == "List" => {
+                let (head, args) = value.spine();
+                let elem = if head.head_con() == Some("List") && args.len() == 1 {
+                    args[0].clone()
+                } else {
+                    Ty::Undetermined
+                };
+                return vec![elem; count];
             }
             _ => return Vec::new(),
         };

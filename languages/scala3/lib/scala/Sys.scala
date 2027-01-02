@@ -87,3 +87,15 @@ package scala.sys {
     def contains(key: String): Boolean = get(key).isDefined
   }
 }
+
+package scala.runtime {
+  object CliArgs {
+    private def readFrom(i: Int, acc: List[String]): List[String] =
+      __mimoid_scala_arg_into(i) match {
+        case Some(arg) => readFrom(i + 1, arg :: acc)
+        case None => acc.reverse
+      }
+
+    def cliArgs(): Array[String] = readFrom(1, Nil).toArray
+  }
+}
