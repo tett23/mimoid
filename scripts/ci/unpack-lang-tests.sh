@@ -99,7 +99,7 @@ if [ -n "$e2e_executables" ]; then
   while IFS='	' read -r kind name rel; do
     [ "$kind" = "test" ] || continue
     case "$name" in
-      e2e|adr012[4-9]*|adr013*|adr014*|adr015*|adr016*|adr017*|adr018*|adr019*|adr02*|adr03*)
+      e2e|main_type|adr012[4-9]*|adr013*|adr014*|adr015*|adr016*|adr017*|adr018*|adr019*|adr02*|adr03*|adr04*)
         printf '%s\t%s/%s\n' "$name" "$dest_debug" "$rel" >> "$e2e_executables"
         ;;
     esac

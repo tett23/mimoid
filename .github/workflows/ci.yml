@@ -469,6 +469,51 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: sh scripts/fetch-libpeghs.sh
+      - name: Cache Koka stdlib
+        if: matrix.lang == 'koka'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            languages/koka/lib/std
+            languages/koka/lib/LICENSE
+            languages/koka/lib/.fetched-rev
+          key: ${{ runner.os }}-koka-lib-6ae3355
+      - name: Cache OCaml stdlib
+        if: matrix.lang == 'ocaml'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            languages/ocaml/lib/stdlib
+            languages/ocaml/lib/LICENSE
+            languages/ocaml/lib/.fetched-rev
+          key: ${{ runner.os }}-ocaml-lib-5.5.2-mli
+      - name: Cache Emet stdlib
+        if: matrix.lang == 'emet'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            languages/emet/lib/stdlib
+            languages/emet/lib/src
+            languages/emet/lib/grammar
+            languages/emet/lib/Cargo.toml
+            languages/emet/lib/Cargo.lock
+            languages/emet/lib/build.rs
+            languages/emet/lib/LICENSE
+            languages/emet/lib/.fetched-rev
+          key: ${{ runner.os }}-emet-lib-8df6521
+      - name: Fetch language stdlib
+        # Also after a cache hit: the script replaces an older sys.ml, which it writes itself.
+        if: matrix.lang == 'koka' || matrix.lang == 'ocaml' || matrix.lang == 'emet'
+        run: sh scripts/fetch-lang-libs.sh "${{ matrix.lang }}"
+      - name: Cache Idris 2 stdlib
+        if: matrix.lang == 'idris2'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: languages/idris2/.std-libs
+          key: ${{ runner.os }}-idris2-std-cecc1d5
+      - name: Fetch Idris 2 stdlib
+        if: matrix.lang == 'idris2'
+        run: sh scripts/fetch-lang-libs.sh idris2-std
       - name: Build and pack language test executables
         shell: bash
         run: sh scripts/ci/pack-lang-tests.sh "${{ matrix.lang }}" "$RUNNER_TEMP/lang-tests.tar.zst"
@@ -639,12 +684,12 @@ jobs:
           if [ -z "$RUST_TEST_THREADS" ]; then unset RUST_TEST_THREADS; fi
           sh scripts/ci/unpack-lang-tests.sh "${{ matrix.lang }}" "$RUNNER_TEMP/lang-tests/lang-tests.tar.zst"
           if [ "${{ matrix.lang }}" = "haskell" ]; then
-            # Run adr0124+ (adr012[4-9]*, adr013*-adr019*, adr02*, adr03*) and e2e.rs in parallel shards in haskell-e2e to stay within the 300s CI budget.
+            # Run main_type, adr0124+ (adr012[4-9]*, adr013*-adr019*, adr02*, adr03*, adr04*), and e2e.rs in parallel shards in haskell-e2e to stay within the 300s CI budget.
             targets=""
             for f in languages/haskell/tests/*.rs; do
               name=$(basename "$f" .rs)
               case "$name" in
-                e2e|adr012[4-9]*|adr013*|adr014*|adr015*|adr016*|adr017*|adr018*|adr019*|adr02*|adr03*) continue ;;
+                e2e|main_type|adr012[4-9]*|adr013*|adr014*|adr015*|adr016*|adr017*|adr018*|adr019*|adr02*|adr03*|adr04*) continue ;;
               esac
               targets="$targets $name"
             done
