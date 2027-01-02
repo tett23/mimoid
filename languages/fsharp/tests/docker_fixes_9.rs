@@ -110,3 +110,47 @@ fn undelimited_block_after_semicolon_still_respects_offside() {
         "undelimited ';' sequence item left of block column must still be rejected"
     );
 }
+
+#[test]
+fn array_forall2_and_tuple_pipes() {
+    assert_prints(
+        r#"module Main
+
+let show name f =
+    try printfn "%s: OK %b" name (f ())
+    with :? System.ArgumentException as e ->
+        printfn "%s: EXN %s" name e.Message
+
+let allClose (relTol: float) (absTol: float) (a1: float[]) (a2: float[]) =
+    if a1.Length <> a2.Length then false
+    else (a1, a2) ||> Array.forall2 (fun a b -> abs (a - b) <= absTol + relTol * abs b)
+
+[<EntryPoint>]
+let main _ =
+    show "empty" (fun () -> Array.forall2 (fun _ _ -> false) [||] [||])
+    show "all_true" (fun () -> Array.forall2 (<) [| 1; 2; 3 |] [| 2; 3; 4 |])
+    show "short_false" (fun () ->
+        let mutable count = 0
+        let ok =
+            Array.forall2
+                (fun a b ->
+                    count <- count + 1
+                    a = b)
+                [| 10; 20; 30 |]
+                [| 10; 99; 30 |]
+        printfn "short_count=%d" count
+        ok)
+    show "false_before_mismatch" (fun () -> Array.forall2 (<) [| 5; 6 |] [| 2 |])
+    show "shorter_right" (fun () -> Array.forall2 (=) [| 1; 2 |] [| 1 |])
+    show "shorter_left" (fun () -> Array.forall2 (=) [| 1 |] [| 1; 2; 3 |])
+    printfn "allClose=%b:%b"
+        (allClose 1e-5 1e-8 [| 1.0; -2.0 |] [| 1.0; -2.0 |])
+        (allClose 1e-5 1e-8 [| 1.0; 2.0 |] [| 1.0; 2.1 |])
+    printfn "pipe2=%d:%d"
+        ((10, 3) ||> (-))
+        (([| 1; 2 |], [| 2; 3 |]) ||> Array.forall2 (<) |> fun ok -> if ok then 1 else 0)
+    0
+"#,
+        "empty: OK true\nall_true: OK true\nshort_count=2\nshort_false: OK false\nfalse_before_mismatch: EXN The arrays have different lengths.\narray1.Length = 2, array2.Length = 1 (Parameter 'array1')\nshorter_right: EXN The arrays have different lengths.\narray1.Length = 2, array2.Length = 1 (Parameter 'array1')\nshorter_left: EXN The arrays have different lengths.\narray1.Length = 1, array2.Length = 3 (Parameter 'array1')\nallClose=true:false\npipe2=7:1\n",
+    );
+}

@@ -514,6 +514,7 @@ module Operators =
                 go (count - 1)
 
     let (|>) x f = f x
+    let (||>) (x, y) f = f x y
     let (<|) f x = f x
     let (>>) f g x = g (f x)
     let (<<) f g x = f (g x)
@@ -1351,12 +1352,15 @@ module Array =
     let copy arr = __init (__mimoid_array_len arr) (fun i -> __mimoid_array_get arr i)
     let map f arr = __init (__mimoid_array_len arr) (fun i -> f (__mimoid_array_get arr i))
     let mapi f arr = __init (__mimoid_array_len arr) (fun i -> f i (__mimoid_array_get arr i))
-    let map2 f a b =
+    let __sameLength a b =
         let n = __mimoid_array_len a
         let m = __mimoid_array_len b
         if n <> m then
             let head = __withNumber "The arrays have different lengths.\narray1.Length = " n ", array2.Length = "
             __argument "array1" (__withNumber head m "")
+        n
+    let map2 f a b =
+        let n = __sameLength a b
         __init n (fun i -> f (__mimoid_array_get a i) (__mimoid_array_get b i))
     let iter f arr =
         let n = __mimoid_array_len arr
@@ -1412,6 +1416,13 @@ module Array =
         let rec go i =
             if i >= n then true
             else if pred (__mimoid_array_get arr i) then go (i + 1)
+            else false
+        go 0
+    let forall2 pred a b =
+        let n = __sameLength a b
+        let rec go i =
+            if i >= n then true
+            else if pred (__mimoid_array_get a i) (__mimoid_array_get b i) then go (i + 1)
             else false
         go 0
     let tryFind pred arr =
