@@ -320,6 +320,7 @@ jobs:
         run: |
           curl -sSfL -o "$RUNNER_TEMP/tla2tools.jar" \
             https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
+          echo "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  $RUNNER_TEMP/tla2tools.jar" | sha256sum -c -
       - name: Run Lean 4 proof checks and TLC model check
         env:
           TLA2TOOLS_JAR: ${{ runner.temp }}/tla2tools.jar
@@ -364,10 +365,19 @@ jobs:
       - name: Check proofs about mCore (root ADR 0471)
         env:
           LIBPEGHS_DIR: ${{ github.workspace }}/languages/.libpeghs/b4d5179
+          TLA2TOOLS_JAR: ${{ runner.temp }}/tla2tools.jar
           CARGO_PROFILE_TEST_DEBUG: '0'
           RUSTUP_TOOLCHAIN: stable
           CARGO_INCREMENTAL: '0'
         run: sh scripts/ci/check-mcore-proofs.sh
+      - name: Check the model of the threads against the runtime (root ADR 0475)
+        env:
+          LIBPEGHS_DIR: ${{ github.workspace }}/languages/.libpeghs/b4d5179
+          TLA2TOOLS_JAR: ${{ runner.temp }}/tla2tools.jar
+          CARGO_PROFILE_TEST_DEBUG: '0'
+          RUSTUP_TOOLCHAIN: stable
+          CARGO_INCREMENTAL: '0'
+        run: sh scripts/ci/check-threads-model.sh --threads 3
 
   nightly-budgets:
     if: ${{ !inputs.only_cache }}
@@ -428,3 +438,126 @@ jobs:
           name: budget-results-nightly
           path: ${{ runner.temp }}/nightly-budgets/*
           if-no-files-found: ignore
+
+  # Full macOS language-tests coverage offloaded from PR CI (root ADR 0480).
+  macos-language-tests-nightly:
+    if: ${{ !inputs.only_cache }}
+    needs: warm-libpeghs-cache
+    strategy:
+      fail-fast: false
+      matrix:
+        lang: [fsharp, koka, ocaml, scala3]
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 'lts/*'
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Cache libpeghs
+        id: cache-libpeghs
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: languages/.libpeghs/b4d5179
+          key: ${{ runner.os }}-libpeghs-b4d5179
+      - name: Fetch libpeghs
+        if: steps.cache-libpeghs.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sh scripts/fetch-libpeghs.sh
+      - name: Cache Koka stdlib
+        if: matrix.lang == 'koka'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            languages/koka/lib/std
+            languages/koka/lib/LICENSE
+            languages/koka/lib/.fetched-rev
+          key: ${{ runner.os }}-koka-lib-6ae3355
+      - name: Cache OCaml stdlib
+        if: matrix.lang == 'ocaml'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            languages/ocaml/lib/stdlib
+            languages/ocaml/lib/LICENSE
+            languages/ocaml/lib/.fetched-rev
+          key: ${{ runner.os }}-ocaml-lib-5.5.2-mli
+      - name: Fetch language stdlib
+        if: matrix.lang == 'koka' || matrix.lang == 'ocaml'
+        run: sh scripts/fetch-lang-libs.sh "${{ matrix.lang }}"
+      - name: Run full language-tests on macOS
+        env:
+          LIBPEGHS_DIR: ${{ github.workspace }}/languages/.libpeghs/b4d5179
+          CARGO_INCREMENTAL: '0'
+          CARGO_PROFILE_TEST_DEBUG: '0'
+        run: cargo +stable test --manifest-path "languages/${{ matrix.lang }}/Cargo.toml" --locked --all-targets
+
+  # Full macOS haskell-e2e coverage offloaded from PR CI (root ADR 0480).
+  macos-haskell-e2e-nightly:
+    if: ${{ !inputs.only_cache }}
+    needs: warm-libpeghs-cache
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 'lts/*'
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Cache libpeghs
+        id: cache-libpeghs
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: languages/.libpeghs/b4d5179
+          key: ${{ runner.os }}-libpeghs-b4d5179
+      - name: Fetch libpeghs
+        if: steps.cache-libpeghs.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sh scripts/fetch-libpeghs.sh
+      - name: Run full Haskell e2e shard on macOS
+        shell: bash
+        env:
+          RUST_TEST_THREADS: '1'
+          CARGO_PROFILE_TEST_DEBUG: '0'
+        run: |
+          args=()
+          for f in languages/haskell/tests/*.rs; do
+            name=$(basename "$f" .rs)
+            case "$name" in
+              e2e|adr012[4-9]*|adr013*|adr014*|adr015*|adr016*|adr017*|adr018*|adr019*|adr02*|adr03*) args+=(--test "$name") ;;
+            esac
+          done
+          LIBPEGHS_DIR="$PWD/languages/.libpeghs/b4d5179" CARGO_INCREMENTAL=0 \
+            cargo +stable test --manifest-path "languages/haskell/Cargo.toml" "${args[@]}" --no-run \
+              --message-format=json-render-diagnostics \
+            | jq -r 'select(.reason == "compiler-artifact" and .executable != null and (.target.kind | index("test"))) | [.target.name, .executable] | @tsv' \
+            > "$RUNNER_TEMP/haskell-e2e-executables"
+          items=()
+          while IFS=$'\t' read -r name executable; do
+            listed=$("$executable" --list --format=terse | sed -n 's/: test$//p')
+            while IFS= read -r t; do
+              [ -n "$t" ] || continue
+              items+=("${name}::${t}")
+            done <<< "$listed"
+          done < "$RUNNER_TEMP/haskell-e2e-executables"
+          selected=$(printf '%s\n' "${items[@]}" | sh languages/haskell/e2e-shard.sh "${{ matrix.shard }}" 4)
+          if [ -z "$selected" ]; then
+            echo "error: empty nightly haskell-e2e shard ${{ matrix.shard }}" >&2
+            exit 1
+          fi
+          printf '%s\n' "$selected" \
+            | LIBPEGHS_DIR="$PWD/languages/.libpeghs/b4d5179" \
+              bash languages/haskell/e2e-run.sh "$RUNNER_TEMP/haskell-e2e-executables"

@@ -1,11 +1,12 @@
-//! Checks Lean proofs about the functions of a linked program, before mCore is optimized (root
-//! ADR 0471).
+//! Checks Lean proofs about the functions of a linked program, before mCore is optimized, and TLA+
+//! specifications (root ADR 0471).
 //!
 //! Nothing here goes into the output. A [`ProofTable`] is not a part of the program, and no mCore
 //! expression can hold a [`Proof`].
 
 mod cache;
 mod check;
+mod config;
 mod export;
 #[cfg(test)]
 mod formal;
@@ -17,12 +18,17 @@ mod list;
 mod program;
 mod sha256;
 mod sources;
+mod spec;
+mod tlc;
+mod trace;
 
 pub use list::ProofList;
+pub use trace::check_trace;
 
 use check::Plan;
 use export::Form;
 use mimoid_ir::frontend_ir::FrontendCoreModule;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 
@@ -58,38 +64,62 @@ pub enum Outcome {
     Checked {
         partial: bool,
     },
+    /// TLC found no error in the specification for these constants. This is no proof.
+    CheckedWithin {
+        constants: String,
+    },
     /// The same as when this passed earlier.
     Cached(Box<Outcome>),
     NotChecked,
 }
 
 impl Outcome {
-    fn is_partial(&self) -> bool {
+    /// The result without where it is from.
+    fn result(&self) -> &Self {
         match self {
-            Self::Checked { partial } => *partial,
-            Self::Cached(earlier) => earlier.is_partial(),
-            Self::NotChecked => false,
+            Self::Cached(earlier) => earlier.result(),
+            other => other,
         }
     }
+}
+
+/// What a line of the list names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Entry {
+    Lean {
+        funcs: Vec<String>,
+        statement: String,
+    },
+    Tla {
+        spec: String,
+        config: String,
+    },
 }
 
 /// The result of a check. Only [`check_proofs`] makes one, and it does not hold the proof.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Proof {
-    funcs: Vec<String>,
-    statement: String,
+    entry: Entry,
     outcome: Outcome,
 }
 
 impl Proof {
+    /// The name of the statement, or the file of the specification.
     #[must_use]
     pub fn statement(&self) -> &str {
-        &self.statement
+        match &self.entry {
+            Entry::Lean { statement, .. } => statement,
+            Entry::Tla { spec, .. } => spec,
+        }
     }
 
     #[must_use]
     pub fn outcome(&self) -> &Outcome {
         &self.outcome
+    }
+
+    fn is_spec(&self) -> bool {
+        matches!(self.entry, Entry::Tla { .. })
     }
 }
 
@@ -108,28 +138,74 @@ impl ProofTable {
     /// The lines to show to the user.
     #[must_use]
     pub fn report(&self) -> String {
-        let count_of =
-            |f: fn(&Outcome) -> bool| self.proofs.iter().filter(|p| f(&p.outcome)).count();
-        let skipped = count_of(|o| *o == Outcome::NotChecked);
-        if skipped > 0 {
-            let n = count(skipped, "theorem");
+        let (specs, theorems): (Vec<&Proof>, Vec<&Proof>) =
+            self.proofs.iter().partition(|p| p.is_spec());
+        if self.proofs.iter().any(|p| p.outcome == Outcome::NotChecked) {
+            let counts = [(theorems.len(), "theorem"), (specs.len(), "specification")];
+            let counts: Vec<String> = (counts.iter().filter(|(n, _)| *n > 0))
+                .map(|(n, what)| count(*n, what))
+                .collect();
+            let n = counts.join(" and ");
             return format!("warning: proofs: {n} not checked (--proof-check off)");
         }
-        let cached = match count_of(|o| matches!(o, Outcome::Cached(_))) {
-            0 => String::new(),
-            n => format!(" ({n} from the cache)"),
+        let checked = |proofs: &[&Proof], what: &str| {
+            let cached = (proofs.iter()).filter(|p| matches!(p.outcome, Outcome::Cached(_)));
+            let cached = match cached.count() {
+                0 => String::new(),
+                n => format!(" ({n} from the cache)"),
+            };
+            (count(proofs.len(), what), cached)
         };
-        let n = count(self.proofs.len(), "theorem");
+        let (n, cached) = checked(&theorems, "theorem");
         let mut lines = vec![format!("proofs: {n} checked{cached}")];
-        lines.extend(self.proofs.iter().filter(|p| p.outcome.is_partial()).map(|p| {
-            format!(
-                "proofs: {} for {} is partial: it does not show that the function stops, or that \
-                 the function uses only expressions with a meaning",
-                p.statement,
-                p.funcs.join(",")
-            )
-        }));
+        let (n, cached) = checked(&specs, "specification");
+        match &specs[..] {
+            [] => {}
+            [spec] => lines[0] += &format!(", {n} checked{cached} {}", spec.bounds()),
+            _ => lines[0] += &format!(", {n} checked{cached} within the constants below"),
+        }
+        lines.extend(theorems.iter().filter_map(|p| p.partial_note()));
+        if specs.len() > 1 {
+            lines.extend((specs.iter()).map(|p| format!("proofs: {} {}", p.name(), p.bounds())));
+        }
+        if !specs.is_empty() {
+            lines.push(
+                "proofs: a checked specification is no proof: it says nothing about other \
+                 constants, or about whether the program follows it"
+                    .to_owned(),
+            );
+        }
         lines.join("\n")
+    }
+}
+
+impl Proof {
+    /// What the line names, for the user.
+    fn name(&self) -> String {
+        match &self.entry {
+            Entry::Lean { funcs, statement } => format!("{statement} for {}", funcs.join(",")),
+            Entry::Tla { spec, config } => format!("{spec} with {config}"),
+        }
+    }
+
+    /// For which constants TLC checked a specification.
+    fn bounds(&self) -> String {
+        match self.outcome.result() {
+            Outcome::CheckedWithin { constants } if !constants.is_empty() => {
+                format!("within {constants}")
+            }
+            _ => "within no constants".to_owned(),
+        }
+    }
+
+    fn partial_note(&self) -> Option<String> {
+        (*self.outcome.result() == Outcome::Checked { partial: true }).then(|| {
+            format!(
+                "proofs: {} is partial: it does not show that the function stops, or that the \
+                 function uses only expressions with a meaning",
+                self.name()
+            )
+        })
     }
 }
 
@@ -174,29 +250,60 @@ pub fn check_proofs(
     list: &ProofList,
     mode: ProofMode,
 ) -> Result<ProofTable, ProofError> {
-    let outcomes: Vec<Outcome> = match mode {
-        ProofMode::Off => vec![Outcome::NotChecked; list.len()],
-        _ => on_large_stack(|| Plan::new(module, list)?.run(mode))?
-            .into_iter()
-            .map(|(form, cached)| {
-                let checked = Outcome::Checked {
-                    partial: form == Form::Partial,
-                };
-                match cached {
-                    true => Outcome::Cached(Box::new(checked)),
-                    false => checked,
+    let (theorems, specs) = match mode {
+        ProofMode::Off => (
+            vec![Outcome::NotChecked; list.proofs.len()],
+            vec![Outcome::NotChecked; list.specs.len()],
+        ),
+        _ => std::thread::scope(|scope| {
+            let specs = scope.spawn(|| spec::check(list, mode));
+            let theorems = check_theorems(module, list, mode);
+            let specs = (specs.join()).unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            match (theorems, specs) {
+                (Ok(theorems), Ok(specs)) => Ok((theorems, specs)),
+                (theorems, specs) => {
+                    let errors = [theorems.err(), specs.err()].into_iter().flatten();
+                    Err(ProofError::new(errors.flat_map(|e| e.messages).collect()))
                 }
-            })
-            .collect(),
+            }
+        })?,
     };
-    let proofs = (list.proofs.iter().zip(outcomes))
-        .map(|(row, outcome)| Proof {
+    let theorems = list.proofs.iter().zip(theorems).map(|(row, outcome)| {
+        let entry = Entry::Lean {
             funcs: row.funcs.clone(),
             statement: row.statement.clone(),
-            outcome,
-        })
-        .collect();
-    Ok(ProofTable { proofs })
+        };
+        (row.line, Proof { entry, outcome })
+    });
+    let specs = list.specs.iter().zip(specs).map(|(row, outcome)| {
+        let entry = Entry::Tla {
+            spec: row.spec.clone(),
+            config: row.config.clone(),
+        };
+        (row.line, Proof { entry, outcome })
+    });
+    let proofs: BTreeMap<usize, Proof> = theorems.chain(specs).collect();
+    Ok(ProofTable {
+        proofs: proofs.into_values().collect(),
+    })
+}
+
+fn check_theorems(
+    module: &FrontendCoreModule,
+    list: &ProofList,
+    mode: ProofMode,
+) -> Result<Vec<Outcome>, ProofError> {
+    let forms = on_large_stack(|| Plan::new(module, list)?.run(mode))?;
+    let outcome = |(form, cached)| {
+        let checked = Outcome::Checked {
+            partial: form == Form::Partial,
+        };
+        match cached {
+            true => Outcome::Cached(Box::new(checked)),
+            false => checked,
+        }
+    };
+    Ok(forms.into_iter().map(outcome).collect())
 }
 
 /// The Lean files that a check of `list` reads besides the files of the user, for an editor: the

@@ -137,6 +137,14 @@ pub(super) fn collect_expr_ctors_iter<'a>(
 }
 
 pub(super) fn prune_unreachable_funcs(program: &mut CoreProgram) {
+    prune_unreachable_funcs_except(program, |_| false);
+}
+
+/// The same, but a function that `keep` accepts stays.
+pub(super) fn prune_unreachable_funcs_except(
+    program: &mut CoreProgram,
+    keep: impl Fn(&CoreFunc) -> bool,
+) {
     if program.funcs.is_empty() {
         return;
     }
@@ -163,7 +171,9 @@ pub(super) fn prune_unreachable_funcs(program: &mut CoreProgram) {
         );
     }
     let mut keep_iter = reachable.into_iter();
-    program.funcs.retain(|_| keep_iter.next().unwrap_or(false));
+    program
+        .funcs
+        .retain(|f| keep_iter.next().unwrap_or(false) || keep(f));
     program.rebuild_func_index();
 }
 

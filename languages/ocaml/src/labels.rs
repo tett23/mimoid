@@ -30,6 +30,13 @@ pub(crate) trait Names {
     fn record_callback_type(&self, _labels: &[Vec<String>], _slot: usize) -> Option<LabelType> {
         None
     }
+    fn record_optional_callback_type(
+        &self,
+        _labels: &[Vec<String>],
+        _slot: usize,
+    ) -> Option<LabelType> {
+        None
+    }
     fn type_named(&self, path: &[String]) -> LabelType;
     fn field(&self, path: &[String]) -> LabelType;
     fn projected_field(&self, path: &[String], _receiver: LabelType) -> LabelType {
@@ -725,48 +732,65 @@ impl<'a> Reader<'a> {
         }
         let vars: Vars = params.iter().flat_map(|p| p.vars.clone()).collect();
         for (slot, (spp, param)) in patterns.into_iter().zip(&mut params).enumerate() {
-            if param.ty != LabelType::Unknown || matches!(param.label, ParamLabel::Optional(_)) {
+            if param.ty != LabelType::Unknown {
+                continue;
+            }
+            let is_optional_without_default = matches!(param.label, ParamLabel::Optional(_))
+                && spp.child_rule("SeqExpr").is_none();
+            if matches!(param.label, ParamLabel::Optional(_)) && !is_optional_without_default {
                 continue;
             }
             let Some(name) = only_name(spp) else { continue };
-            let recursive = calls
-                .recursive_name
-                .as_deref()
-                .zip(self_signature.as_ref())
-                .map(|(name, signature)| RecursiveSlot {
-                    name,
-                    signature,
-                    slot,
-                });
-            let direct = if recursive.is_none() {
-                labels_of_calls(&name, calls.body)
-            } else {
-                None
-            };
-            let inferred = direct.map(|labels| (labels, false)).or_else(|| {
+            let inferred = if is_optional_without_default {
+                if !calls.allow_earlier {
+                    continue;
+                }
                 self.within(Layer::Vars(vars.clone()), |r| {
-                    let forwarded = r
-                        .forwarded_labels(
-                            &name,
-                            calls.body,
-                            recursive.as_ref(),
-                            calls.allow_earlier,
-                        )
-                        .map(|labels| (labels, true));
-                    forwarded.or_else(|| {
-                        if recursive.is_some() || !calls.allow_earlier {
-                            return None;
-                        }
-                        r.stored_callback_labels(&name, calls.body)
-                            .map(|labels| (labels, false))
+                    r.stored_callback_labels(&name, calls.body, true)
+                        .map(|labels| (labels, false))
+                })
+            } else {
+                let recursive = calls
+                    .recursive_name
+                    .as_deref()
+                    .zip(self_signature.as_ref())
+                    .map(|(name, signature)| RecursiveSlot {
+                        name,
+                        signature,
+                        slot,
+                    });
+                let direct = if recursive.is_none() {
+                    labels_of_calls(&name, calls.body)
+                } else {
+                    None
+                };
+                direct.map(|labels| (labels, false)).or_else(|| {
+                    self.within(Layer::Vars(vars.clone()), |r| {
+                        let forwarded = r
+                            .forwarded_labels(
+                                &name,
+                                calls.body,
+                                recursive.as_ref(),
+                                calls.allow_earlier,
+                            )
+                            .map(|labels| (labels, true));
+                        forwarded.or_else(|| {
+                            if recursive.is_some() || !calls.allow_earlier {
+                                return None;
+                            }
+                            r.stored_callback_labels(&name, calls.body, false)
+                                .map(|labels| (labels, false))
+                        })
                     })
                 })
-            });
+            };
             if let Some((labels, has_callback_evidence)) = inferred {
                 param.has_callback_evidence = has_callback_evidence;
                 let params = labels.into_iter().map(|l| (l, LabelType::Unknown));
                 param.ty = LabelType::Fn(params.collect(), Box::new(LabelType::Unknown));
-                param.vars.insert(name, param.ty.clone());
+                if !is_optional_without_default {
+                    param.vars.insert(name, param.ty.clone());
+                }
             }
         }
         params
@@ -789,9 +813,15 @@ impl<'a> Reader<'a> {
         None
     }
 
-    fn stored_callback_labels(&mut self, name: &str, body: &CstNode) -> Option<Vec<ParamLabel>> {
+    fn stored_callback_labels(
+        &mut self,
+        name: &str,
+        body: &CstNode,
+        optional_param: bool,
+    ) -> Option<Vec<ParamLabel>> {
         let mut labels = ForwardedLabels {
             record_only: true,
+            optional_param,
             ..ForwardedLabels::default()
         };
         if self.read_forwarding_uses(name, body, &mut labels, None) {
@@ -833,7 +863,12 @@ impl<'a> Reader<'a> {
                 }
                 continue;
             }
-            let Some(ty) = self.names.record_callback_type(&paths, slot) else {
+            let ty = if labels.optional_param {
+                self.names.record_optional_callback_type(&paths, slot)
+            } else {
+                self.names.record_callback_type(&paths, slot)
+            };
+            let Some(ty) = ty else {
                 return false;
             };
             let expected = Signature::of(&ty, self.names);
@@ -1421,7 +1456,7 @@ fn annotation_of(pattern: &CstNode) -> Option<&CstNode> {
 }
 
 /// `t` of the type `t option`.
-fn option_content(ty: &CstNode) -> Option<&CstNode> {
+pub(crate) fn option_content(ty: &CstNode) -> Option<&CstNode> {
     let atomic = std::iter::successors(Some(ty), |t| only_rule(t))
         .find(|t| t.kind == "AtomicType" && t.child_rule("AtomicType").is_some())?;
     text_of(atomic, "TypeLongident").filter(|name| name == "option")?;
@@ -1448,6 +1483,7 @@ pub(crate) struct ParamCalls<'a> {
 struct ForwardedLabels {
     allow_earlier: bool,
     record_only: bool,
+    optional_param: bool,
     order: Option<Vec<ParamLabel>>,
     anchored: bool,
 }
@@ -1459,9 +1495,14 @@ impl ForwardedLabels {
             .into_iter()
             .map(|(label, _)| label)
             .collect();
-        if !order
-            .iter()
-            .any(|label| matches!(label, ParamLabel::Labelled(_)))
+        let has_required_shape = if self.optional_param {
+            !order.is_empty()
+        } else {
+            order
+                .iter()
+                .any(|label| matches!(label, ParamLabel::Labelled(_)))
+        };
+        if !has_required_shape
             || order
                 .iter()
                 .any(|label| matches!(label, ParamLabel::Optional(_)))

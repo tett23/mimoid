@@ -10,6 +10,8 @@ build = "build.rs"
 [features]
 # The tests that run Lean v4.36.0, which scripts/ci/check-mcore-proofs.sh turns on.
 lean-tests = []
+# The tests that run TLC 2.19, which the same script turns on.
+tla-tests = []
 
 [dependencies]
 mimoid-ir = { path = "../mimoid-ir" }
@@ -17,3 +19,7 @@ mimoid-ir = { path = "../mimoid-ir" }
 [[test]]
 name = "adr0471_lean"
 required-features = ["lean-tests"]
+
+[[test]]
+name = "adr0471_tla"
+required-features = ["tla-tests"]

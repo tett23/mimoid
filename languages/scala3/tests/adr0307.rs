@@ -270,7 +270,6 @@ fn adr0307_i1_a_call_without_an_argument_that_has_a_default_is_an_error() {
         ("extension (a: Int) def d(x: Int = 5): Int = x", "3.d()"),
         ("object O { def d(x: Int = 5): Int = x }", "O.d()"),
         ("class M { def d(x: Int = 5): Int = x }", "(new M).d()"),
-        ("class M(val x: Int = 5)", "(new M()).x"),
         ("case class C(a: Int, x: Int = 5)", "C(1).x"),
         ("enum E { case A(x: Int = 5) }", "E.A()"),
         ("trait T(val x: Int = 5)\nclass M extends T", "(new M).x"),
@@ -296,9 +295,9 @@ case class C(a: Int, x: Int = 5)
 object Main:
   def main(args: Array[String]): Unit =
     println(d(1, 2))
-    println((new M(3)).x + (new M(3)).d(4))
+    println((new M()).x + (new M(3)).x + (new M(3)).d(4))
     println(C(1, 6))
 "#,
-        "3\n7\nC(1,6)\n",
+        "3\n12\nC(1,6)\n",
     );
 }

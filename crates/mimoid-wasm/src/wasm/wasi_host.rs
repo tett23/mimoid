@@ -67,6 +67,7 @@ enum WasiHostFn {
     HClose,
     HCheck,
     HWait,
+    MonotonicNow,
     HandleEncoding,
     HandleSetEncoding,
     ArgInto,
@@ -87,6 +88,7 @@ fn wasi_host_fn(name: &str) -> Option<(WasiHostFn, usize)> {
         "rt_hclose" => (WasiHostFn::HClose, 1),
         "rt_hcheck" => (WasiHostFn::HCheck, 2),
         "rt_hwait" => (WasiHostFn::HWait, 2),
+        "rt_monotonic_now" => (WasiHostFn::MonotonicNow, 0),
         "rt_handle_encoding" => (WasiHostFn::HandleEncoding, 1),
         "rt_handle_set_encoding" => (WasiHostFn::HandleSetEncoding, 2),
         "rt_arg_into" => (WasiHostFn::ArgInto, 3),
@@ -110,6 +112,11 @@ const I64: u8 = VALTYPE_I64;
 /// The functions of WASI with their parameter types (all return `i32`), and the effects that use
 /// them.
 const WASI_IMPORTS: &[(&str, &[u8], &[WasiHostFn])] = &[
+    (
+        "clock_time_get",
+        &[I32, I64, I32],
+        &[WasiHostFn::MonotonicNow],
+    ),
     (
         "fd_read",
         &[I32, I32, I32, I32],
@@ -266,6 +273,7 @@ impl WasiHostFns {
                 WasiHostFn::HGetSomeInto => {
                     build_hget_some_into(import("fd_read"), scratch, state, has_files)
                 }
+                WasiHostFn::MonotonicNow => build_monotonic_now(import("clock_time_get"), scratch),
                 WasiHostFn::HOpen => build_hopen(
                     import("fd_prestat_get"),
                     import("fd_prestat_dir_name"),
@@ -297,6 +305,21 @@ impl WasiHostFns {
             })
             .collect()
     }
+}
+
+fn build_monotonic_now(clock_time_get: u32, scratch: i32) -> Vec<u8> {
+    let mut b = vec![0]; // No locals.
+    i32_const(&mut b, 1); // CLOCK_MONOTONIC
+    i64_const(&mut b, 1); // Nanosecond precision.
+    i32_const(&mut b, scratch);
+    b.push(0x10); // call
+    write_u32_leb(&mut b, clock_time_get);
+    b.extend([0x45, 0x04, 0x7e]); // i32.eqz; if (result i64)
+    i32_const(&mut b, scratch);
+    b.extend([0x29, 3, 0, 0x05]); // i64.load; else
+    i64_const(&mut b, i64::MIN);
+    b.extend([0x0b, 0x0b]); // end if; end function
+    b
 }
 
 fn i32_const(b: &mut Vec<u8>, v: i32) {

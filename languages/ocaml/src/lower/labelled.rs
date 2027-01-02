@@ -33,6 +33,10 @@ pub(super) struct LabelTable {
     locals: BTreeMap<String, LabelType>,
     /// Explicitly grounded callback order by function symbol and parameter slot.
     callback_evidence: BTreeMap<String, Vec<bool>>,
+    /// Inner type `T` of record fields declared as `T option`.
+    option_fields: BTreeMap<String, LabelType>,
+    /// Package signature slots for parameters written `(module M : S ...)`, by function symbol.
+    param_packages: BTreeMap<String, Vec<Option<Vec<super::packages::Slot>>>>,
     /// By the keys of [`Space::Symbol`] and [`Space::Field`].
     entries: BTreeMap<String, LabelType>,
     types: BTreeMap<(ModulePath, String), LabelType>,
@@ -231,6 +235,26 @@ impl Names for Here<'_> {
             self.ctx
                 .field_type_in(&labels[slot], std::slice::from_ref(record)),
         )
+    }
+
+    fn record_optional_callback_type(
+        &self,
+        labels: &[Vec<String>],
+        slot: usize,
+    ) -> Option<LabelType> {
+        let names: Vec<_> = labels
+            .iter()
+            .filter_map(|label| label.last().cloned())
+            .collect();
+        let records = self.ctx.record_types(labels);
+        let mut exact = records.iter().filter(|record| record.has_exactly(&names));
+        let record = exact.next()?;
+        if exact.next().is_some() {
+            return None;
+        }
+        let name = labels[slot].last()?;
+        let key = format!("{}.{name}", record.decl);
+        self.ctx.labels.borrow().option_fields.get(&key).cloned()
     }
 
     fn type_named(&self, path: &[String]) -> LabelType {
@@ -604,6 +628,33 @@ impl LowerCtx {
         }
     }
 
+    pub(super) fn note_param_packages(&self, sym: &str, sb: &CstNode) {
+        if let Some(pkgs) = self.extract_param_packages(sb) {
+            self.labels
+                .borrow_mut()
+                .param_packages
+                .insert(sym.to_owned(), pkgs);
+        }
+    }
+
+    pub(super) fn callee_param_packages(
+        &self,
+        fn_se: &CstNode,
+        env: &Env,
+    ) -> Option<Vec<Option<Vec<super::packages::Slot>>>> {
+        let path = super::simple_expr_path(fn_se)?;
+        let sym = if let [name] = path.as_slice()
+            && let Some(Binding::LocalFn { sym, .. }) = env.get(name)
+        {
+            sym.clone()
+        } else if path.len() > 1 || !env.contains_key(&path[0]) {
+            self.resolve_value(&path)?.0
+        } else {
+            return None;
+        };
+        self.labels.borrow().param_packages.get(&sym).cloned()
+    }
+
     /// Keep the types of the variables of a pattern, which `bound` maps to those of the IR.
     pub(super) fn note_pattern(&self, types: &Vars, bound: &BTreeMap<String, String>) {
         for (name, key) in bound {
@@ -634,6 +685,16 @@ impl LowerCtx {
                 return self.lost(start, Some(&name), &self.signature(ty));
             }
             self.note_callback_evidence(&sym, evidence.get(&name).map(Vec::as_slice));
+            if let Some(sb) = super::let_binding_bodies(lbn)
+                .into_iter()
+                .find(|b| {
+                    b.child_rule("ValIdent")
+                        .is_some_and(|v| v.span.start.offset == at)
+                })
+                .and_then(|b| b.child_rule("StrictBinding"))
+            {
+                self.note_param_packages(&sym, sb);
+            }
             let mut table = self.labels.borrow_mut();
             table.entries.insert(Space::Symbol.key(&sym), ty.clone());
         }
@@ -713,9 +774,14 @@ impl LowerCtx {
                 ) else {
                     continue;
                 };
+                let opt_inner = crate::labels::option_content(ty)
+                    .map(|inner| self.read_labels(&Env::new(), |r| r.type_of(inner)));
                 let ty = self.read_labels(&Env::new(), |r| r.type_of(ty));
                 let key = format!("{}.{}", record.decl, label.collect_text().trim());
                 let mut table = self.labels.borrow_mut();
+                if let Some(inner) = opt_inner {
+                    table.option_fields.insert(key.clone(), inner);
+                }
                 table.entries.insert(Space::Field.key(&key), ty);
             }
         }

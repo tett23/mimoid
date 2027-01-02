@@ -74,8 +74,9 @@ actual_formal_no=$(printf 'docs/roadmap.md\n' | sh "$ci_dir/needs-build.sh" --fo
 assert_eq "ADR 0151: --formal false on docs change" "false" "$actual_formal_no"
 for path in crates/mimoid-proof/src/lib.rs formal/mcore/Mimoid/Eval.lean crates/mimoid-ir/src/frontend_ir.rs \
   crates/mimoid-ir/src/expr.rs crates/mimoid-ir/src/mcore/ir.rs languages/common/src/cli.rs \
-  languages/common/tests/adr0471_lean.rs languages/haskell/tests/adr0471_lean.rs \
-  languages/koka/tests/adr0471_lean.rs \
+  languages/common/tests/adr0471_lean.rs languages/common/tests/lean/adr0471_tla.rs \
+  languages/haskell/tests/lean/adr0471_lean.rs languages/haskell/tests/lean/adr0471_tla.rs \
+  languages/koka/tests/lean/adr0471_lean.rs \
   scripts/ci/check-mcore-proofs.sh; do
   actual_formal_0471=$(printf '%s\n' "$path" | sh "$ci_dir/needs-build.sh" --formal)
   assert_eq "ADR 0471: --formal true on $path" "true" "$actual_formal_0471"
@@ -84,6 +85,22 @@ for path in crates/mimoid-ir/src/mcore/inline.rs crates/mimoid-native/src/lib.rs
   actual_formal_0471=$(printf '%s\n' "$path" | sh "$ci_dir/needs-build.sh" --formal)
   assert_eq "ADR 0471: --formal false on $path" "false" "$actual_formal_0471"
 done
+# ADR 0475 I9, ADR 0476 I1. languages/haskell/tests/adr0475.rs tries every path.
+for path in languages/common/src/threads.c languages/haskell/lib/GHC/Internal/Conc.hs \
+  formal/HaskellThreads.tla languages/common/src/sleep.c formal/HaskellThreadsTrace.tla \
+  scripts/ci/check-threads-model.sh .github/workflows/ci.yml; do
+  actual_threads_0475=$(printf '%s\n' "$path" | sh "$ci_dir/needs-build.sh" --threads-model)
+  assert_eq "ADR 0475: --threads-model on $path" "true" "$actual_threads_0475"
+  actual_formal_0475=$(printf '%s\n' "$path" | sh "$ci_dir/needs-build.sh" --formal)
+  assert_eq "ADR 0475: --formal true on $path" "true" "$actual_formal_0475"
+done
+for path in docs/roadmap.md crates/mimoid-native/src/lib.rs formal/MultithreadedSafety.lean; do
+  actual_threads_0475=$(printf '%s\n' "$path" | sh "$ci_dir/needs-build.sh" --threads-model)
+  assert_eq "ADR 0475: --threads-model false on $path" "false" "$actual_threads_0475"
+done
+assert_fail "ADR 0475: check-threads-model.sh refuses four threads" sh "$ci_dir/check-threads-model.sh" --threads 4
+assert_fail "ADR 0475 I8: check-threads-model.sh without TLC fails" \
+  env TLA2TOOLS_JAR=/nowhere/tla2tools.jar sh "$ci_dir/check-threads-model.sh"
 # mimoid-proof embeds these files.
 check_needs_build "ADR 0471: formal/mcore returns build=true" "true" "formal/mcore/Mimoid/Eval.lean
 "
@@ -283,8 +300,8 @@ for count in 18 22; do
   LC_ALL=C sort "$tmp/e2e-selected" > "$tmp/e2e-sorted"
   assert_eq "haskell-e2e shards: each test is in exactly one of $count shards" "$(cat "$tmp/e2e-all")" "$(cat "$tmp/e2e-sorted")"
 done
-slowest=$(printf 'e2e::a\nadr0182::adr0182_i1_i2_i3_native_run_stack\nadr0139::adr0139_i2_text_utf8_boundaries_and_operations\n' | sh "$shard_script" 0 2)
-assert_eq "haskell-e2e shards: the slowest test does not share a shard with the next" "adr0182::adr0182_i1_i2_i3_native_run_stack" "$slowest"
+slowest=$(printf 'e2e::a\nadr0197::adr0197_i10_trees_decode_to_what_the_grammar_reads\nadr0139::adr0139_i2_text_utf8_boundaries_and_operations\n' | sh "$shard_script" 0 2)
+assert_eq "haskell-e2e shards: the slowest test does not share a shard with the next" "adr0197::adr0197_i10_trees_decode_to_what_the_grammar_reads" "$slowest"
 
 # language-tests: every test file, a new one too, runs in exactly one of the jobs of its language.
 for list in "$repo_root"/languages/*/test-seconds.txt; do
@@ -372,3 +389,408 @@ echo '            _ => Ok(Pat::Wild), // ADR 0307: a test' > "$tmp/fallbacks/lan
 sh "$ci_dir/check-lowering-fallbacks.sh" "$tmp/fallbacks"
 echo '            _ => Ok(Pat::Wild),' > "$tmp/fallbacks/languages/idris2/src/lower.rs"
 assert_fail "lowering fallbacks: an unmarked fallback" sh "$ci_dir/check-lowering-fallbacks.sh" "$tmp/fallbacks"
+
+# ADR 0482: CI run compute and macOS queue metrics
+sh "$repo_root/scripts/test-ci-run-metrics.sh"
+
+# ADR 0478: cancel superseded main CI runs without cancelling nightly/release or reporting cancelled runs
+workflow_concurrency_field() {
+  wf_file=$1
+  wf_field=$2
+  awk -v key="$wf_field" '
+    /^concurrency:[[:space:]]*$/ { in_block = 1; next }
+    in_block && /^[^[:space:]]/ { in_block = 0 }
+    in_block && $0 ~ "^[[:space:]]+" key ":[[:space:]]*" {
+      sub("^[[:space:]]+" key ":[[:space:]]*", "")
+      sub(/[[:space:]]+$/, "")
+      print
+      exit
+    }
+  ' "$wf_file"
+}
+
+adr0478_i1_i2_ci_concurrency_cancels_superseded_pr_and_main() {
+  ci_yml="$repo_root/.github/workflows/ci.yml"
+  actual_group=$(workflow_concurrency_field "$ci_yml" "group")
+  actual_cancel=$(workflow_concurrency_field "$ci_yml" "cancel-in-progress")
+  assert_eq "adr0478_i1_i2_ci_concurrency_cancels_superseded_pr_and_main (group)" \
+    "\${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || format('ci-push-{0}', github.ref) }}" \
+    "$actual_group"
+  assert_eq "adr0478_i1_i2_ci_concurrency_cancels_superseded_pr_and_main (cancel-in-progress)" \
+    "\${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}" \
+    "$actual_cancel"
+}
+
+adr0478_i3_nightly_and_release_keep_no_cancel() {
+  nightly_yml="$repo_root/.github/workflows/nightly.yml"
+  release_yml="$repo_root/.github/workflows/compiler-release.yml"
+  docs_yml="$repo_root/.github/workflows/docs.yml"
+  assert_eq "adr0478_i3_nightly_and_release_keep_no_cancel (nightly group)" \
+    "nightly-\${{ github.ref }}" \
+    "$(workflow_concurrency_field "$nightly_yml" "group")"
+  assert_eq "adr0478_i3_nightly_and_release_keep_no_cancel (nightly cancel-in-progress)" \
+    "false" \
+    "$(workflow_concurrency_field "$nightly_yml" "cancel-in-progress")"
+  assert_eq "adr0478_i3_nightly_and_release_keep_no_cancel (compiler-release group)" \
+    "compiler-release-\${{ github.ref }}" \
+    "$(workflow_concurrency_field "$release_yml" "group")"
+  assert_eq "adr0478_i3_nightly_and_release_keep_no_cancel (compiler-release cancel-in-progress)" \
+    "\${{ github.event_name == 'pull_request' }}" \
+    "$(workflow_concurrency_field "$release_yml" "cancel-in-progress")"
+  assert_eq "adr0478_i3_nightly_and_release_keep_no_cancel (docs group)" \
+    "\${{ github.event_name == 'pull_request' && format('docs-pr-{0}', github.event.pull_request.number) || format('docs-run-{0}', github.run_id) }}" \
+    "$(workflow_concurrency_field "$docs_yml" "group")"
+  assert_eq "adr0478_i3_nightly_and_release_keep_no_cancel (docs cancel-in-progress)" \
+    "\${{ github.event_name == 'pull_request' }}" \
+    "$(workflow_concurrency_field "$docs_yml" "cancel-in-progress")"
+}
+
+adr0478_i4_a3_budget_report_skips_cancelled_runs() {
+  budget_yml="$repo_root/.github/workflows/budget-report.yml"
+  watches_ci=$(awk '
+    /^  workflow_run:[[:space:]]*$/ { in_wr = 1; next }
+    in_wr && /^  [^[:space:]]/ { in_wr = 0 }
+    in_wr && /^[[:space:]]+-[[:space:]]+CI[[:space:]]*$/ { print "yes"; exit }
+  ' "$budget_yml")
+  assert_eq "adr0478_i4_a3_budget_report_skips_cancelled_runs (workflow_run CI)" "yes" "$watches_ci"
+  has_cancel_guard=$(awk '
+    /^  report:[[:space:]]*$/ { in_report = 1; next }
+    in_report && /^  [^[:space:]]/ { in_report = 0 }
+    in_report && /^[[:space:]]+if:/ { in_if = 1 }
+    in_if && /^[[:space:]]+runs-on:/ { in_if = 0 }
+    in_if && /github\.event\.workflow_run\.conclusion != '\''cancelled'\''/ { print "yes"; exit }
+  ' "$budget_yml")
+  assert_eq "adr0478_i4_a3_budget_report_skips_cancelled_runs (conclusion != cancelled)" "yes" "$has_cancel_guard"
+}
+
+adr0478_i1_i2_ci_concurrency_cancels_superseded_pr_and_main
+adr0478_i3_nightly_and_release_keep_no_cancel
+adr0478_i4_a3_budget_report_skips_cancelled_runs
+
+# ADR 0479, ADR 0480, ADR 0481: CI build sharing, macOS right-sizing, and Rust cache
+make_test_archive() {
+  src_dir=$1
+  out_file=$2
+  if command -v zstd >/dev/null 2>&1; then
+    tar -cf - -C "$src_dir" . | zstd -q -o "$out_file"
+  else
+    tar -czf "$out_file" -C "$src_dir" .
+  fi
+}
+
+adr0479_i1_shard_runner_executes_without_cargo_rebuild() {
+  work="$tmp/adr0479-i1"
+  mkdir -p "$work/repo/languages/haskell/target/debug/deps" \
+           "$work/repo/languages/.libpeghs/b4d5179/lib/shared" \
+           "$work/stage/files/deps" \
+           "$work/mockbin"
+  head_sha=$(git -C "$repo_root" rev-parse HEAD)
+
+  cat > "$work/mockbin/cargo" <<'EOF'
+#!/bin/sh
+echo "unexpected cargo invocation: $*" >&2
+exit 99
+EOF
+  chmod +x "$work/mockbin/cargo"
+
+  cat > "$work/stage/files/mimoid-hs" <<'EOF'
+#!/bin/sh
+echo "mimoid-hs ok"
+EOF
+  chmod +x "$work/stage/files/mimoid-hs"
+
+  cat > "$work/stage/files/deps/fake_e2e-1234" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "--list" ]; then
+  echo "adr0048_i5_existing_haskell_e2e_unchanged: test"
+  exit 0
+fi
+echo "test adr0048_i5_existing_haskell_e2e_unchanged ... ok"
+EOF
+  chmod +x "$work/stage/files/deps/fake_e2e-1234"
+
+  cat > "$work/stage/files/deps/fake_unit-5678" <<'EOF'
+#!/bin/sh
+echo "unit test ok"
+EOF
+  chmod +x "$work/stage/files/deps/fake_unit-5678"
+
+  printf '%s\n' "$head_sha" > "$work/stage/COMMIT_SHA"
+  {
+    printf 'bin\tmimoid-hs\tmimoid-hs\n'
+    printf 'lib_test\tmimoid_hs\tdeps/fake_unit-5678\n'
+    printf 'test\te2e\tdeps/fake_e2e-1234\n'
+  } > "$work/stage/executables.tsv"
+  make_test_archive "$work/stage" "$work/archive.tar.zst"
+
+  MIMOID_REPO_ROOT="$work/repo" MIMOID_EXPECTED_SHA="$head_sha" \
+    LIBPEGHS_DIR="$work/repo/languages/.libpeghs/b4d5179" \
+    PATH="$work/mockbin:$PATH" \
+    sh "$ci_dir/unpack-lang-tests.sh" haskell "$work/archive.tar.zst" --e2e-executables "$work/e2e-exes.tsv"
+
+  [ -x "$work/repo/languages/haskell/target/debug/mimoid-hs" ] || {
+    printf 'FAIL adr0479_i1: mimoid-hs not extracted\n' >&2
+    exit 1
+  }
+  MIMOID_REPO_ROOT="$work/repo" LIBPEGHS_DIR="$work/repo/languages/.libpeghs/b4d5179" \
+    PATH="$work/mockbin:$PATH" \
+    sh "$ci_dir/run-lang-test-binaries.sh" haskell --unit --targets ""
+  printf 'e2e::adr0048_i5_existing_haskell_e2e_unchanged\n' \
+    | LIBPEGHS_DIR="$work/repo/languages/.libpeghs/b4d5179" PATH="$work/mockbin:$PATH" \
+      bash "$repo_root/languages/haskell/e2e-run.sh" "$work/e2e-exes.tsv" >/dev/null
+  printf 'PASS adr0479_i1_shard_runner_executes_without_cargo_rebuild\n'
+}
+
+adr0479_i2_archive_rejects_commit_mismatch() {
+  work="$tmp/adr0479-i2"
+  mkdir -p "$work/repo/languages/haskell" "$work/repo/languages/.libpeghs/b4d5179/lib/shared" "$work/stage/files"
+  printf 'deadbeef00000000000000000000000000000000\n' > "$work/stage/COMMIT_SHA"
+  printf 'bin\tmimoid-hs\tmimoid-hs\n' > "$work/stage/executables.tsv"
+  printf '#!/bin/sh\necho bad\n' > "$work/stage/files/mimoid-hs"
+  chmod +x "$work/stage/files/mimoid-hs"
+  make_test_archive "$work/stage" "$work/bad-sha.tar.zst"
+
+  assert_fail "adr0479_i2_archive_rejects_commit_mismatch" \
+    env MIMOID_REPO_ROOT="$work/repo" MIMOID_EXPECTED_SHA="cafebabe11111111111111111111111111111111" \
+      LIBPEGHS_DIR="$work/repo/languages/.libpeghs/b4d5179" \
+      sh "$ci_dir/unpack-lang-tests.sh" haskell "$work/bad-sha.tar.zst"
+}
+
+adr0479_i3_libpeghs_env_and_missing_shared_dir() {
+  work="$tmp/adr0479-i3"
+  mkdir -p "$work/present/lib/shared" "$work/missing/lib"
+  assert_fail "adr0479_i3 (unset LIBPEGHS_DIR)" \
+    env -u LIBPEGHS_DIR sh "$ci_dir/libpeghs-env.sh" --print
+  assert_fail "adr0479_i3 (missing lib/shared)" \
+    env LIBPEGHS_DIR="$work/missing" sh "$ci_dir/libpeghs-env.sh" --print
+  env_out=$(LIBPEGHS_DIR="$work/present" sh "$ci_dir/libpeghs-env.sh" --print)
+  case "$env_out" in
+    *"LD_LIBRARY_PATH=$work/present/lib/shared"*"DYLD_FALLBACK_LIBRARY_PATH=$work/present/lib/shared"*) ;;
+    *)
+      printf 'FAIL adr0479_i3: unexpected env output: %s\n' "$env_out" >&2
+      exit 1
+      ;;
+  esac
+  printf 'PASS adr0479_i3_libpeghs_env_and_missing_shared_dir\n'
+}
+
+adr0479_i4_ci_workflow_retention_and_gate() {
+  ruby -ryaml - "$repo_root/.github/workflows/ci.yml" <<'RB'
+require 'yaml'
+data = YAML.safe_load(File.read(ARGV[0]), aliases: true)
+jobs = data['jobs'] || {}
+build_lang = jobs['build-languages'] || abort('FAIL adr0479_i4: missing build-languages job')
+upload = (build_lang['steps'] || []).find { |s| (s['uses'] || '').start_with?('actions/upload-artifact@') && (s.dig('with', 'name') || '').include?('lang-tests') }
+abort 'FAIL adr0479_i4: missing lang-tests upload-artifact' unless upload
+ret = upload.dig('with', 'retention-days')
+abort "FAIL adr0479_i4: retention-days expected 1, got #{ret.inspect}" unless ret == 1
+%w[build-languages languages haskell-e2e language-tests].each do |jname|
+  j = jobs[jname] || abort("FAIL adr0479_i4: missing job #{jname}")
+  co = (j['steps'] || []).find { |s| (s['uses'] || '').start_with?('actions/checkout@') }
+  ref = co&.dig('with', 'ref')
+  abort "FAIL adr0479_i4: #{jname} checkout ref expected \${{ github.sha }}, got #{ref.inspect}" unless ref == '${{ github.sha }}'
+  if jname != 'build-languages'
+    needs = Array(j['needs'])
+    abort "FAIL adr0479_i4: #{jname} must need build-languages" unless needs.include?('build-languages')
+    dl = (j['steps'] || []).find { |s| (s['uses'] || '').start_with?('actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333') }
+    abort "FAIL adr0479_i4: #{jname} missing pinned download-artifact" unless dl
+  end
+end
+gate = jobs['ci'] || abort('FAIL adr0479_i4: missing ci gate job')
+abort 'FAIL adr0479_i4: ci gate needs missing build-languages' unless Array(gate['needs']).include?('build-languages')
+gate_step = (gate['steps'] || []).find { |s| s.dig('env', 'GATE_NAMES') }
+gate_names = gate_step&.dig('env', 'GATE_NAMES') || ''
+abort "FAIL adr0479_i4: GATE_NAMES missing build-languages: #{gate_names}" unless gate_names.split.include?('build-languages')
+puts 'PASS adr0479_i4_ci_workflow_retention_and_gate'
+RB
+}
+
+adr0480_i1_i2_macos_job_budget_and_boundary() {
+  ruby -ryaml - "$repo_root/.github/workflows/ci.yml" "$repo_root/.github/workflows/nightly.yml" <<'RB'
+require 'yaml'
+ci_text = File.read(ARGV[0])
+abort 'FAIL adr0480_i1_i2: reversed comment still present in ci.yml' if ci_text.include?('Ubuntu runners are slower here')
+ci = YAML.safe_load(ci_text, aliases: true)
+jobs = ci['jobs'] || {}
+lt_os = Array(jobs.dig('language-tests', 'strategy', 'matrix', 'os'))
+abort "FAIL adr0480_i1_i2: language-tests os must be [ubuntu-latest], got #{lt_os.inspect}" unless lt_os == ['ubuntu-latest']
+%w[rust rc-balance small-first-arena languages build-languages].each do |j|
+  os_list = Array(jobs.dig(j, 'strategy', 'matrix', 'os'))
+  abort "FAIL adr0480_i1_i2: #{j} must include macos-15" unless os_list.include?('macos-15')
+end
+hs_matrix = jobs.dig('haskell-e2e', 'strategy', 'matrix') || {}
+hs_os = Array(hs_matrix['os'])
+hs_shards = Array(hs_matrix['shard'])
+hs_include = Array(hs_matrix['include'])
+hs_exclude = Array(hs_matrix['exclude'])
+# Compute effective macos-15 shard count for haskell-e2e.
+macos_shards = if hs_os.include?('macos-15')
+  excluded = hs_exclude.select { |e| e['os'] == 'macos-15' }.map { |e| e['shard'] }
+  hs_shards - excluded
+else
+  []
+end
+macos_shards += hs_include.select { |e| e['os'] == 'macos-15' }.map { |e| e['shard'] }
+macos_shards.uniq!
+abort "FAIL adr0480_i1_i2: macos-15 haskell-e2e shards must be 1..2, got #{macos_shards.inspect}" if macos_shards.empty? || macos_shards.length > 2
+ubuntu_shards = if hs_os.include?('ubuntu-latest')
+  excluded = hs_exclude.select { |e| e['os'] == 'ubuntu-latest' }.map { |e| e['shard'] }
+  hs_shards - excluded
+else
+  []
+end
+abort "FAIL adr0480_i1_i2: ubuntu-latest haskell-e2e must have 32 shards, got #{ubuntu_shards.length}" unless ubuntu_shards.length == 32
+
+nightly = YAML.safe_load(File.read(ARGV[1]), aliases: true)
+njobs = nightly['jobs'] || {}
+has_lt_macos = njobs.values.any? { |j| j['runs-on'] == 'macos-15' && YAML.dump(j).include?('language-tests') || (j.dig('strategy', 'matrix', 'os') == 'macos-15') || (YAML.dump(j).include?('macos-15') && YAML.dump(j).include?('cargo +stable test')) }
+has_hs_macos = njobs.any? { |k, j| k.include?('haskell') && YAML.dump(j).include?('macos-15') && YAML.dump(j).include?('e2e-shard.sh') }
+abort 'FAIL adr0480_i1_i2: nightly.yml missing macos-15 language-tests coverage' unless has_lt_macos
+abort 'FAIL adr0480_i1_i2: nightly.yml missing macos-15 haskell-e2e coverage' unless has_hs_macos
+puts 'PASS adr0480_i1_i2_macos_job_budget_and_boundary'
+RB
+}
+
+adr0480_i3_e2e_shard_partition_completeness() {
+  work="$tmp/adr0480-i3"
+  mkdir -p "$work"
+  : > "$work/selected"
+  i=0
+  while [ "$i" -lt 32 ]; do
+    sh "$shard_script" "$i" 32 < "$tmp/e2e-all" > "$work/s-$i"
+    [ -s "$work/s-$i" ] || { printf 'FAIL adr0480_i3: ubuntu shard %s empty\n' "$i" >&2; exit 1; }
+    cat "$work/s-$i" >> "$work/selected"
+    i=$((i + 1))
+  done
+  assert_eq "adr0480_i3: 32 ubuntu shards union matches all tests" \
+    "$(cat "$tmp/e2e-all")" "$(LC_ALL=C sort "$work/selected")"
+  sh "$shard_script" darwin < "$tmp/e2e-all" > "$work/darwin-all"
+  [ -s "$work/darwin-all" ] || { printf 'FAIL adr0480_i3: darwin subset is empty\n' >&2; exit 1; }
+  for expected_target in adr0184:: adr0194:: adr0214_clock:: adr0216:: e2e::; do
+    grep -q "^$expected_target" "$work/darwin-all" || {
+      printf 'FAIL adr0480_i3: darwin subset missing %s\n' "$expected_target" >&2
+      exit 1
+    }
+  done
+  : > "$work/darwin-selected"
+  for s in 0 1; do
+    sh "$shard_script" "$s" 2 < "$work/darwin-all" > "$work/d-$s"
+    [ -s "$work/d-$s" ] || { printf 'FAIL adr0480_i3: darwin shard %s empty\n' "$s" >&2; exit 1; }
+    cat "$work/d-$s" >> "$work/darwin-selected"
+  done
+  assert_eq "adr0480_i3: 2 darwin shards union matches darwin subset" \
+    "$(LC_ALL=C sort "$work/darwin-all")" "$(LC_ALL=C sort "$work/darwin-selected")"
+  assert_fail "adr0480_i3: invalid shard -1" sh "$shard_script" -1 2 < "$work/darwin-all"
+  assert_fail "adr0480_i3: invalid shard >= count" sh "$shard_script" 2 2 < "$work/darwin-all"
+  assert_fail "adr0480_i3: empty input fails" sh -c 'printf "" | sh "$1" 0 2' _ "$shard_script"
+  printf 'PASS adr0480_i3_e2e_shard_partition_completeness\n'
+}
+
+adr0480_i4_official_smoke_skips_redundant_cargo_build() {
+  work="$tmp/adr0480-i4"
+  mkdir -p "$work/repo/scripts" \
+           "$work/repo/languages/haskell/target/debug" \
+           "$work/repo/languages/koka/target/debug" \
+           "$work/mockbin"
+  cat > "$work/mockbin/cargo" <<'EOF'
+#!/bin/sh
+printf 'cargo %s\n' "$*" >> "$MOCK_LOG"
+exit 0
+EOF
+  chmod +x "$work/mockbin/cargo"
+  cat > "$work/repo/scripts/run-official-tests.sh" <<'EOF'
+#!/bin/sh
+printf 'official %s\n' "$*" >> "$MOCK_LOG"
+exit 0
+EOF
+  chmod +x "$work/repo/scripts/run-official-tests.sh"
+  printf '#!/bin/sh\nexit 0\n' > "$work/repo/languages/haskell/target/debug/mimoid-hs"
+  chmod +x "$work/repo/languages/haskell/target/debug/mimoid-hs"
+
+  : > "$work/log-present"
+  MOCK_LOG="$work/log-present" MIMOID_REPO_ROOT="$work/repo" PATH="$work/mockbin:$PATH" \
+    sh "$ci_dir/run-official-smoke.sh" haskell
+  if grep -q '^cargo ' "$work/log-present"; then
+    printf 'FAIL adr0480_i4: cargo build should not run when mimoid-hs exists\n' >&2
+    exit 1
+  fi
+  grep -q '^official .*--lang haskell' "$work/log-present" || {
+    printf 'FAIL adr0480_i4: run-official-tests.sh not invoked for haskell\n' >&2
+    exit 1
+  }
+
+  : > "$work/log-missing"
+  MOCK_LOG="$work/log-missing" MIMOID_REPO_ROOT="$work/repo" PATH="$work/mockbin:$PATH" \
+    sh "$ci_dir/run-official-smoke.sh" koka
+  grep -q '^cargo +stable build .*--bin mimoid-koka' "$work/log-missing" || {
+    printf 'FAIL adr0480_i4: cargo build --bin mimoid-koka should run when missing\n' >&2
+    exit 1
+  }
+  grep -q '^official .*--lang koka' "$work/log-missing" || {
+    printf 'FAIL adr0480_i4: run-official-tests.sh not invoked for koka\n' >&2
+    exit 1
+  }
+  printf 'PASS adr0480_i4_official_smoke_skips_redundant_cargo_build\n'
+}
+
+adr0481_i1_ci_workflow_pins_actions_cache_v6() {
+  ci_yml="$repo_root/.github/workflows/ci.yml"
+  if grep -q 'actions/cache@v4' "$ci_yml"; then
+    printf 'FAIL adr0481_i1: actions/cache@v4 still present in ci.yml\n' >&2
+    exit 1
+  fi
+  bad=$(grep -E 'uses:[[:space:]]*actions/cache(/restore|/save)?@' "$ci_yml" | grep -v '55cc8345863c7cc4c66a329aec7e433d2d1c52a9' || true)
+  if [ -n "$bad" ]; then
+    printf 'FAIL adr0481_i1: unpinned actions/cache in ci.yml:\n%s\n' "$bad" >&2
+    exit 1
+  fi
+  printf 'PASS adr0481_i1_ci_workflow_pins_actions_cache_v6\n'
+}
+
+adr0481_i2_i3_rust_cache_workspaces_and_save_if() {
+  ruby -ryaml - "$repo_root/.github/workflows/ci.yml" <<'RB'
+require 'yaml'
+data = YAML.safe_load(File.read(ARGV[0]), aliases: true)
+jobs = data['jobs'] || {}
+expected = {
+  'rust' => '.',
+  'targets' => '.',
+  'rc-balance' => '.',
+  'small-first-arena' => '.',
+  'languages' => 'languages/${{ matrix.lang }}',
+  'build-languages' => 'languages/${{ matrix.lang }}'
+}
+expected.each do |jname, ws|
+  j = jobs[jname] || abort("FAIL adr0481_i2_i3: missing job #{jname}")
+  steps = j['steps'] || []
+  rc = steps.find { |s| (s['uses'] || '').start_with?('Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0') }
+  abort "FAIL adr0481_i2_i3: #{jname} missing pinned Swatinem/rust-cache" unless rc
+  w = rc['with'] || {}
+  abort "FAIL adr0481_i2_i3: #{jname} workspaces=#{w['workspaces'].inspect}" unless w['workspaces'] == ws
+  abort "FAIL adr0481_i2_i3: #{jname} cache-workspace-crates=#{w['cache-workspace-crates'].inspect}" unless w['cache-workspace-crates'].to_s == 'true'
+  abort "FAIL adr0481_i2_i3: #{jname} cache-targets=#{w['cache-targets'].inspect}" unless w['cache-targets'].to_s == 'true'
+  abort "FAIL adr0481_i2_i3: #{jname} prefix-key=#{w['prefix-key'].inspect}" unless w['prefix-key'] == 'v1-rust'
+  abort "FAIL adr0481_i2_i3: #{jname} save-if=#{w['save-if'].inspect}" unless w['save-if'] == "${{ github.ref == 'refs/heads/main' }}"
+end
+puts 'PASS adr0481_i2_i3_rust_cache_workspaces_and_save_if'
+RB
+}
+
+adr0481_i4_docs_only_still_skips_cached_jobs() {
+  check_needs_build "adr0481_i4: docs/roadmap.md skips build" "false" "docs/roadmap.md
+"
+  check_needs_languages "adr0481_i4: docs/roadmap.md skips languages" "[]" "docs/roadmap.md
+"
+  printf 'PASS adr0481_i4_docs_only_still_skips_cached_jobs\n'
+}
+
+adr0479_i1_shard_runner_executes_without_cargo_rebuild
+adr0479_i2_archive_rejects_commit_mismatch
+adr0479_i3_libpeghs_env_and_missing_shared_dir
+adr0479_i4_ci_workflow_retention_and_gate
+adr0480_i1_i2_macos_job_budget_and_boundary
+adr0480_i3_e2e_shard_partition_completeness
+adr0480_i4_official_smoke_skips_redundant_cargo_build
+adr0481_i1_ci_workflow_pins_actions_cache_v6
+adr0481_i2_i3_rust_cache_workspaces_and_save_if
+adr0481_i4_docs_only_still_skips_cached_jobs

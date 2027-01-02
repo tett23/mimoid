@@ -889,7 +889,7 @@ impl LowerCtx {
         })
     }
 
-    fn string_equals_ignore_case(&mut self) -> String {
+    pub(super) fn string_equals_ignore_case(&mut self) -> String {
         self.runtime("string_equals_ignore_case", |ctx, name| {
             let loop_name = format!("{name}__loop");
             let cmp_bytes = let_in(
@@ -1354,7 +1354,7 @@ impl LowerCtx {
         })
     }
 
-    fn concat_item(
+    pub(super) fn concat_item(
         &mut self,
         expr: FrontendExpr,
         ty: Option<&Ty>,
@@ -2397,7 +2397,7 @@ impl LowerCtx {
         TypedExpr::scalar(let_in(xv, arg.expr, body)).of_type(&Ty::con(BOOL))
     }
 
-    fn is_ascii_ws(b: &str) -> FrontendExpr {
+    pub(super) fn is_ascii_ws(b: &str) -> FrontendExpr {
         if_else(
             p2(P::Eq, var(b), int(32)),
             bool_lit(true),

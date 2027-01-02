@@ -613,6 +613,8 @@ struct LowerCtx {
     dict_params: Vec<String>,
     /// Whether the definition being lowered is `partial`.
     partial: bool,
+    /// The GADT type constructor whose constructor declarations are currently being read.
+    in_gadt_ctor: Option<String>,
     /// The `parameters` and `using` blocks around each declaration in one (ADR 0062).
     decl_blocks: Rc<blocks::BlockMap>,
     /// The `parameters` blocks of each function defined in one, outermost first, by symbol.
@@ -666,6 +668,7 @@ impl LowerCtx {
             fixities: tables::FixityMap::default(),
             dict_params: Vec::new(),
             partial: false,
+            in_gadt_ctor: None,
             decl_blocks: Rc::new(blocks::BlockMap::new()),
             fn_blocks: BTreeMap::new(),
             block_params: BTreeMap::new(),
@@ -723,6 +726,7 @@ impl LowerCtx {
             fixities: self.fixities.clone(),
             dict_params: self.dict_params.clone(),
             partial: self.partial,
+            in_gadt_ctor: self.in_gadt_ctor.clone(),
             decl_blocks: self.decl_blocks.clone(),
             fn_blocks: self.fn_blocks.clone(),
             block_params: self.block_params.clone(),

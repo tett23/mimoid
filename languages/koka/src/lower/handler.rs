@@ -167,11 +167,6 @@ fn adr0430_returned_resume_ok(node: &CstNode, plans: &BTreeMap<typeck::Key, Plan
         })
     }
 
-    fn is_ctor_id(raw: &str) -> bool {
-        let base = raw.rsplit('/').next().unwrap_or(raw);
-        base.chars().next().is_some_and(|c| c.is_ascii_uppercase())
-    }
-
     fn check_returned_arg(node: &CstNode, plans: &BTreeMap<typeck::Key, Plan>) -> bool {
         if resume_in_function(node, false, plans).is_none() {
             return true;
@@ -265,23 +260,30 @@ fn adr0430_returned_resume_ok(node: &CstNode, plans: &BTreeMap<typeck::Key, Plan
                 let Some(atom) = node.child_rule("Atom") else {
                     return false;
                 };
-                let Some(ic) = atom.child_rule("IdCon") else {
-                    return false;
-                };
-                if !is_ctor_id(ic.collect_text().trim()) {
+                if resume_in_function(atom, false, plans).is_some() {
                     return false;
                 }
+                let check_applier = |ap: &CstNode| {
+                    ap.child_rules("Argument").into_iter().all(|arg| {
+                        arg.child_rule("Expr")
+                            .or_else(|| {
+                                arg.child_rule("AExpr").and_then(|ae| ae.child_rule("Expr"))
+                            })
+                            .is_none_or(|e| check_returned_arg(e, plans))
+                    })
+                };
                 node.children
                     .iter()
                     .filter(|c| !c.is_token && c.kind != "Atom")
                     .all(|suffix| match suffix.kind.as_str() {
-                        "Applier" => suffix.child_rules("Argument").into_iter().all(|arg| {
-                            arg.child_rule("Expr")
-                                .or_else(|| {
-                                    arg.child_rule("AExpr").and_then(|ae| ae.child_rule("Expr"))
+                        "Applier" => check_applier(suffix),
+                        "DotSuffix" => {
+                            suffix.child_rule("Applier").is_none_or(check_applier)
+                                && suffix.children.iter().filter(|c| !c.is_token).all(|c| {
+                                    c.kind == "Applier"
+                                        || resume_in_function(c, false, plans).is_none()
                                 })
-                                .is_none_or(|e| check_returned_arg(e, plans))
-                        }),
+                        }
                         "Block" | "Lambda" => check_closure_body(suffix, plans),
                         _ => false,
                     })

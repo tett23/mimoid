@@ -1,6 +1,28 @@
 /* The handles of a Haskell program, its arguments and its environment (ADR 0196). A failure is
    one of the numbers of `failures.c`. H_FLUSHES tells whether other code can leave output in
    the buffers of C, and H_THREADS whether the program can start threads (ADR 0216). */
+static int64_t h_monotonic_now(const int64_t *argv) {
+    (void)argv;
+    const int64_t nanos_per_second = 1000000000;
+#ifdef _WIN32
+    LARGE_INTEGER ticks, frequency;
+    if (!QueryPerformanceCounter(&ticks) || !QueryPerformanceFrequency(&frequency) ||
+        ticks.QuadPart < 0 || frequency.QuadPart <= 0) return INT64_MIN;
+    const int64_t sec = ticks.QuadPart / frequency.QuadPart;
+    const int64_t rem = ticks.QuadPart % frequency.QuadPart;
+    if (rem > INT64_MAX / nanos_per_second) return INT64_MIN;
+    const int64_t ns = rem * nanos_per_second / frequency.QuadPart;
+    if (sec > (INT64_MAX - ns) / nanos_per_second) return INT64_MIN;
+    return sec * nanos_per_second + ns;
+#else
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0 ||
+        ts.tv_sec < 0 || ts.tv_nsec < 0 || ts.tv_nsec >= nanos_per_second ||
+        ts.tv_sec > (INT64_MAX - ts.tv_nsec) / nanos_per_second) return INT64_MIN;
+    return ts.tv_sec * nanos_per_second + ts.tv_nsec;
+#endif
+}
+
 static int h_argc;
 static char **h_argv;
 

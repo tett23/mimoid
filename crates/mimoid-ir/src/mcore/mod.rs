@@ -1,5 +1,8 @@
 mod analysis;
 mod effect_keys;
+mod effect_thunk_cells;
+mod effect_thunk_outside;
+mod effect_thunks;
 mod effects;
 mod inline;
 mod ir;
@@ -32,6 +35,8 @@ pub use thunk::{
 
 use analysis::*;
 use effect_keys::*;
+use effect_thunk_cells::{add_suspend_helpers, no_tokens};
+use effect_thunks::{Build, EffectThunks, Release, cell_of_value, lower_effect_thunks};
 use effects::*;
 use inline::*;
 use prune::*;

@@ -219,6 +219,8 @@ pub(super) struct DataCtorInfo {
 pub(super) struct DataInfo {
     pub name: String,
     pub params: Vec<String>,
+    /// Free type variables in a GADT kind header (leading implicit parameters).
+    pub implicit_params: Vec<String>,
     pub ctors: Vec<DataCtorInfo>,
 }
 
@@ -802,13 +804,14 @@ fn enc_data(d: &DataInfo) -> String {
                 .join(",");
             format!("{}{GS}{}{GS}{}{GS}{tys}", c.name, c.sym, c.tag)
         })),
+        enc_list(d.implicit_params.iter().cloned()),
     ]
     .join(&US.to_string())
 }
 
 fn dec_data(s: &str) -> Option<DataInfo> {
     let p: Vec<&str> = s.split(US).collect();
-    let [name, params, ctors] = p.as_slice() else {
+    let [name, params, ctors, implicit_params] = p.as_slice() else {
         return None;
     };
     let mut cs = Vec::new();
@@ -835,6 +838,10 @@ fn dec_data(s: &str) -> Option<DataInfo> {
     Some(DataInfo {
         name: (*name).to_owned(),
         params: dec_list(params)
+            .into_iter()
+            .map(ToOwned::to_owned)
+            .collect(),
+        implicit_params: dec_list(implicit_params)
             .into_iter()
             .map(ToOwned::to_owned)
             .collect(),
@@ -1752,6 +1759,7 @@ impl LowerCtx {
                 DataInfo {
                     name: qname.clone(),
                     params,
+                    implicit_params: Vec::new(),
                     ctors,
                 },
             );
@@ -1764,6 +1772,19 @@ impl LowerCtx {
             if let Some(kind) = gd.child_rule("TypeExpr") {
                 self.read_fn_type(Some(kind), t).ty.free_vars(&mut hidden);
             }
+            let had_entry = t.data_defs.contains_key(&qname);
+            if !had_entry && !hidden.is_empty() {
+                t.data_defs.insert(
+                    qname.clone(),
+                    DataInfo {
+                        name: qname.clone(),
+                        params: Vec::new(),
+                        implicit_params: hidden.clone(),
+                        ctors: Vec::new(),
+                    },
+                );
+            }
+            let prev_ctor = self.in_gadt_ctor.replace(qname.clone());
             for cd in gd.find_all("ConDecl") {
                 let mut fty = self.read_fn_type(cd.child_rule("TypeExpr"), t);
                 if !hidden.is_empty() {
@@ -1797,11 +1818,18 @@ impl LowerCtx {
                     }
                 }
             }
-            t.data_defs.entry(qname.clone()).or_insert(DataInfo {
-                name: qname,
-                params,
-                ctors,
-            });
+            self.in_gadt_ctor = prev_ctor;
+            if !had_entry {
+                t.data_defs.insert(
+                    qname.clone(),
+                    DataInfo {
+                        name: qname,
+                        params,
+                        implicit_params: hidden,
+                        ctors,
+                    },
+                );
+            }
         }
     }
 
@@ -2312,6 +2340,7 @@ impl LowerCtx {
             t.data_defs.entry(name.to_owned()).or_insert(DataInfo {
                 name: name.to_owned(),
                 params: params.into_iter().map(ToOwned::to_owned).collect(),
+                implicit_params: Vec::new(),
                 ctors: c_infos,
             });
         }
@@ -2364,6 +2393,7 @@ impl LowerCtx {
             t.data_defs.entry("Subset".to_owned()).or_insert(DataInfo {
                 name: "Subset".to_owned(),
                 params: vec!["a".to_owned(), "p".to_owned()],
+                implicit_params: Vec::new(),
                 ctors: vec![DataCtorInfo {
                     name: "Element".to_owned(),
                     sym: "Element".to_owned(),
@@ -3195,11 +3225,27 @@ impl LowerCtx {
                 let Some(se) = node.child_rule("SimpleExpr") else {
                     return Ty::Undetermined;
                 };
-                let args: Vec<&CstNode> = node
-                    .child_rules("ArgExpr")
-                    .into_iter()
-                    .filter(|a| a.child_rule("SimpleExpr").is_some())
-                    .collect();
+                let mut named_args: Vec<(String, Ty)> = Vec::new();
+                let mut args: Vec<&CstNode> = Vec::new();
+                for a in node.child_rules("ArgExpr") {
+                    if a.child_rule("SimpleExpr").is_some() {
+                        args.push(a);
+                    } else if let Some(ba) = a.child_rule("BraceArgs")
+                        && !ba.collect_text().trim_start().starts_with("@{")
+                    {
+                        for na in ba.child_rules("NamedArg") {
+                            let Some(sna) = na.child_rule("SimpleNamedArg") else {
+                                continue;
+                            };
+                            let pname = sna.collect_text().trim().to_owned();
+                            let pty = match na.child_rule("TypeExpr") {
+                                Some(te) => self.read_node_bound(te, t, depth + 1, bound),
+                                None => Ty::Var(pname.clone()),
+                            };
+                            named_args.push((pname, pty));
+                        }
+                    }
+                }
                 if let Some(nm) = simple_name(se) {
                     let raw = clean_idr_name(nm);
                     if t.keep_type_fns
@@ -3232,6 +3278,13 @@ impl LowerCtx {
                         .iter()
                         .map(|a| self.read_node_bound(a, t, depth, bound))
                         .collect();
+                    if !bound.contains(&raw)
+                        && let Some(q) = self.lookup_type(&raw, t)
+                        && let Some(d) = t.data_defs.get(&q)
+                        && !d.implicit_params.is_empty()
+                    {
+                        return self.prepend_gadt_implicits(&q, d, &named_args, arg_tys, bound);
+                    }
                     if let Some(q) = self.lookup_type(&raw, t)
                         && let Some(r) = t.records.get(&q)
                         && r.param_implicits.iter().any(|b| *b)
@@ -3335,6 +3388,29 @@ impl LowerCtx {
             "Atom" => self.read_atom(node, t, depth, bound),
             _ => Ty::Undetermined,
         }
+    }
+
+    fn prepend_gadt_implicits(
+        &self,
+        q: &str,
+        d: &DataInfo,
+        named_args: &[(String, Ty)],
+        arg_tys: Vec<Ty>,
+        bound: &BTreeSet<String>,
+    ) -> Ty {
+        let in_self_ctor = self.in_gadt_ctor.as_deref() == Some(q);
+        let mut full = Vec::with_capacity(d.implicit_params.len() + arg_tys.len());
+        for p in &d.implicit_params {
+            if let Some((_, ty)) = named_args.iter().find(|(n, _)| n == p) {
+                full.push(ty.clone());
+            } else if in_self_ctor && !bound.contains(p) {
+                full.push(Ty::Var(p.clone()));
+            } else {
+                full.push(Ty::Undetermined);
+            }
+        }
+        full.extend(arg_tys);
+        Ty::apps(Ty::Con(q.to_owned()), full)
     }
 
     fn is_known_fn(&mut self, nm: &CstNode, raw: &str) -> bool {

@@ -1,5 +1,5 @@
--- Control.Concurrent.MVar (ADR 0216). No exception comes from another thread, so the functions
--- without a mask do the same as those with one.
+-- Control.Concurrent.MVar (ADR 0216). The functions here have no mask. Those at the end
+-- are in their place where an exception can come from another thread (ADR 0250).
 module Control.Concurrent.MVar
   ( MVar
   , newEmptyMVar
@@ -20,7 +20,7 @@ module Control.Concurrent.MVar
   , tryReadMVar
   ) where
 
-import Control.Exception (evaluate, onException)
+import Control.Exception (evaluate, mask, mask_, onException)
 import GHC.Internal.Conc
 
 swapMVar :: MVar a -> a -> IO a
@@ -51,3 +51,20 @@ modifyMVar m io = do
   putMVar m a'
   return b
 modifyMVarMasked = modifyMVar
+
+-- The masks are those of GHC.
+
+swapMVar'masked :: MVar a -> a -> IO a
+swapMVar'masked m new = mask_ (swapMVar m new)
+
+withMVar'masked, withMVarMasked'masked :: MVar a -> (a -> IO b) -> IO b
+withMVar'masked m io = mask $ \restore -> withMVar m (\a -> restore (io a))
+withMVarMasked'masked = \m io -> mask_ (withMVarMasked m io)
+
+modifyMVar_'masked, modifyMVarMasked_'masked :: MVar a -> (a -> IO a) -> IO ()
+modifyMVar_'masked m io = mask $ \restore -> modifyMVar_ m (\a -> restore (io a))
+modifyMVarMasked_'masked = \m io -> mask_ (modifyMVarMasked_ m io)
+
+modifyMVar'masked, modifyMVarMasked'masked :: MVar a -> (a -> IO (a, b)) -> IO b
+modifyMVar'masked m io = mask $ \restore -> modifyMVar m (\a -> restore (io a >>= evaluate))
+modifyMVarMasked'masked = \m io -> mask_ (modifyMVarMasked m io)

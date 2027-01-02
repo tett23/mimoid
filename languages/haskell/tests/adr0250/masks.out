@@ -1,0 +1,45 @@
+unmasked
+bracket: before=1 body=0 end=1 after=0 before=1 body=0 end=1 after=0
+bracket_: before=1 body=0 end=1 after=0 before=1 body=0 end=1 after=0
+bracketOnError: before=1 body=0 after=0 before=1 body=0 end=1 after=0
+finally: body=0 end=1 after=0 body=0 end=1 after=0
+onException: body=0 after=0 body=0 end=1 after=0
+withMVar: body=0 after=0 body=0 after=0
+withMVarMasked: body=1 after=0 body=1 after=0
+modifyMVar_: body=0 after=0 body=0 after=0
+modifyMVar: body=0 after=0 body=0 after=0
+modifyMVarMasked_: body=1 after=0 body=1 after=0
+modifyMVarMasked: body=1 after=0 body=1 after=0
+withFile: body=0 after=0 body=0 after=0
+forkFinally: body=0 end=1 after=0 body=0 end=1 after=0
+Unmasked
+mask
+bracket: before=1 body=1 end=1 after=1 before=1 body=1 end=1 after=1
+bracket_: before=1 body=1 end=1 after=1 before=1 body=1 end=1 after=1
+bracketOnError: before=1 body=1 after=1 before=1 body=1 end=1 after=1
+finally: body=1 end=1 after=1 body=1 end=1 after=1
+onException: body=1 after=1 body=1 end=1 after=1
+withMVar: body=1 after=1 body=1 after=1
+withMVarMasked: body=1 after=1 body=1 after=1
+modifyMVar_: body=1 after=1 body=1 after=1
+modifyMVar: body=1 after=1 body=1 after=1
+modifyMVarMasked_: body=1 after=1 body=1 after=1
+modifyMVarMasked: body=1 after=1 body=1 after=1
+withFile: body=1 after=1 body=1 after=1
+forkFinally: body=1 end=1 after=1 body=1 end=1 after=1
+Unmasked
+uninterruptibleMask
+bracket: before=2 body=2 end=2 after=2 before=2 body=2 end=2 after=2
+bracket_: before=2 body=2 end=2 after=2 before=2 body=2 end=2 after=2
+bracketOnError: before=2 body=2 after=2 before=2 body=2 end=2 after=2
+finally: body=2 end=2 after=2 body=2 end=2 after=2
+onException: body=2 after=2 body=2 end=2 after=2
+withMVar: body=2 after=2 body=2 after=2
+withMVarMasked: body=2 after=2 body=2 after=2
+modifyMVar_: body=2 after=2 body=2 after=2
+modifyMVar: body=2 after=2 body=2 after=2
+modifyMVarMasked_: body=2 after=2 body=2 after=2
+modifyMVarMasked: body=2 after=2 body=2 after=2
+withFile: body=2 after=2 body=2 after=2
+forkFinally: body=2 end=2 after=2 body=2 end=2 after=2
+Unmasked

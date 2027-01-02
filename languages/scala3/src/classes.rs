@@ -105,6 +105,7 @@ pub struct ClassFieldMeta {
     pub is_array: bool,
     pub is_str: bool,
     pub has_init: bool,
+    pub has_default: bool,
     /// The text of the type, empty when it is not known.
     pub ty: String,
 }
@@ -293,13 +294,14 @@ fn encode_fields(fields: &[ClassFieldMeta]) -> String {
         .map(|f| {
             let b = |v: bool| if v { '1' } else { '0' };
             format!(
-                "{}:{}{}{}{}{}{}",
+                "{}:{}{}{}{}{}{}{}",
                 f.name,
                 b(f.is_var),
                 b(f.is_lazy),
                 b(f.is_float),
                 b(f.is_array),
                 b(f.has_init),
+                b(f.has_default),
                 escape_type_text(&f.ty),
             )
         })
@@ -313,7 +315,7 @@ fn decode_fields(s: &str) -> Vec<ClassFieldMeta> {
         .filter_map(|f| {
             let (name, flags) = f.split_once(':')?;
             let bytes = flags.as_bytes();
-            if bytes.len() < 5 {
+            if bytes.len() < 6 {
                 return None;
             }
             Some(ClassFieldMeta {
@@ -322,9 +324,10 @@ fn decode_fields(s: &str) -> Vec<ClassFieldMeta> {
                 is_lazy: bytes[1] == b'1',
                 is_float: bytes[2] == b'1',
                 is_array: bytes[3] == b'1',
-                is_str: flags.get(5..) == Some("String"),
+                is_str: flags.get(6..) == Some("String"),
                 has_init: bytes[4] == b'1',
-                ty: unescape_type_text(flags.get(5..).unwrap_or_default()),
+                has_default: bytes[5] == b'1',
+                ty: unescape_type_text(flags.get(6..).unwrap_or_default()),
             })
         })
         .collect()

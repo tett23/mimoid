@@ -628,11 +628,16 @@ fn explicit_fun(params: &[Param], ret: &Ty) -> Ty {
     )
 }
 
-fn instantiate(t: &Ty, s: &mut Subst) -> Ty {
+fn instantiate_with_map(t: &Ty, s: &mut Subst) -> (Ty, BTreeMap<String, Ty>) {
     let mut vars = Vec::new();
     t.free_vars(&mut vars);
     let map: BTreeMap<String, Ty> = vars.into_iter().map(|v| (v, s.fresh())).collect();
-    t.subst_vars(&map)
+    let inst = t.subst_vars(&map);
+    (inst, map)
+}
+
+fn instantiate(t: &Ty, s: &mut Subst) -> Ty {
+    instantiate_with_map(t, s).0
 }
 
 /// Replace the unsolved metavariables of `t` by quantified type variables.
@@ -901,6 +906,79 @@ fn fun_type_params(fd: &CstNode) -> Vec<String> {
     out
 }
 
+type EffArgs = Vec<(String, Vec<Ty>)>;
+type CallFit<'a> = (&'a Cand, Subst, Vec<Slot>, Ty, BTreeMap<String, Ty>);
+
+fn read_label_effects(n: &CstNode) -> EffArgs {
+    let mut out = Vec::new();
+    let Some(tarrow) = (match n.kind.as_str() {
+        "TypeAnnotPar" | "ParameterType" | "PType" => n
+            .child_rule("TArrow")
+            .or_else(|| n.child_rule("PType").and_then(|p| p.child_rule("TArrow"))),
+        "TArrow" => Some(n),
+        _ => None,
+    }) else {
+        return out;
+    };
+    let Some(tres) = tarrow.child_rule("TResult") else {
+        return out;
+    };
+    for atom in tres.child_rules("TAtom") {
+        let Some(teff) = atom.child_rule("TEffect") else {
+            continue;
+        };
+        for label in teff.child_rules("TLabel") {
+            let Some(tid) = label.child_rule("TId") else {
+                continue;
+            };
+            let Some(ta) = label.child_rule("TypeApp") else {
+                continue;
+            };
+            let raw = tid.collect_text();
+            let eff_name = raw.trim().rsplit('/').next().unwrap_or("").to_owned();
+            let args: Vec<Ty> = ta
+                .child_rules("AnnTypeK")
+                .into_iter()
+                .map(read_type)
+                .collect();
+            if !eff_name.is_empty() && !args.is_empty() {
+                out.push((eff_name, args));
+            }
+        }
+    }
+    out
+}
+
+fn fun_param_effects(fd: &CstNode) -> Vec<EffArgs> {
+    let tp = fun_type_params(fd);
+    let Some(params) = fd
+        .child_rule("FunDef")
+        .and_then(|d| d.child_rule("Parameters"))
+    else {
+        return Vec::new();
+    };
+    params
+        .child_rules("Parameter")
+        .into_iter()
+        .map(|p| {
+            let mut effs = p
+                .child_rule("ParNormal")
+                .and_then(|pn| pn.child_rule("TypeAnnotPar"))
+                .or_else(|| p.child_rule("ParameterType"))
+                .map(read_label_effects)
+                .unwrap_or_default();
+            if !tp.is_empty() {
+                for (_, args) in &mut effs {
+                    for arg in args {
+                        *arg = bind_type_vars(arg, &tp);
+                    }
+                }
+            }
+            effs
+        })
+        .collect()
+}
+
 fn fun_params(fd: &CstNode) -> Vec<ParamInfo> {
     fun_params_with(fd, read_type)
 }
@@ -1100,6 +1178,12 @@ struct Checker<'a> {
     local_types: BTreeSet<String>,
     signature_imports: RefCell<BTreeMap<ModulePath, Rc<[Import]>>>,
     effect_ops: BTreeMap<String, String>,
+    /// Effect name and effect-level type parameter names for parameterized effect ops.
+    op_eff_params: BTreeMap<String, (String, Vec<String>)>,
+    /// Parameterized effect-row labels on each parameter of top-level functions (by symbol).
+    param_effects: BTreeMap<String, Vec<EffArgs>>,
+    /// Active expected effect-label type arguments while checking deferred callback bodies.
+    eff_row_args: Vec<EffArgs>,
     ctor_defaults: Vec<Vec<(String, Ty, Option<&'a CstNode>)>>,
     /// Where the `ctx` starts whose value is being checked.
     context: Option<Pos>,
@@ -1287,7 +1371,17 @@ pub(crate) fn check_with(
     let module = scope.module.clone();
     let fns = top_fns(root, &module);
     let mut effect_ops = BTreeMap::new();
+    let mut op_eff_params = BTreeMap::new();
     let mut op_schemes: Vec<(String, Ty, bool)> = Vec::new();
+    let mut param_effects = BTreeMap::new();
+    for d in top_defs(root, &module) {
+        if let DefKind::Fun(fd) = d.kind {
+            let pe = fun_param_effects(fd);
+            if pe.iter().any(|v| !v.is_empty()) {
+                param_effects.insert(d.sym, pe);
+            }
+        }
+    }
     let mut schemes: BTreeMap<String, Ty> = fns
         .iter()
         .filter_map(|f| f.declared.clone().map(|t| (f.sym.clone(), t)))
@@ -1296,6 +1390,14 @@ pub(crate) fn check_with(
     for td in top_decls(root) {
         if let Some(ed) = td.child_rule("EffectDecl") {
             let eff_pub = is_pub_in(ed, default);
+            let eb = ed.child_rule("EffectBody");
+            let eff_tp: Vec<String> = eb
+                .and_then(|eb| eb.child_rule("TypeKindParams"))
+                .map(tbinder_names)
+                .unwrap_or_default();
+            let eff_type_id = eb
+                .and_then(|eb| eb.child_rule("TypeId"))
+                .map(|t| t.collect_text().trim().to_owned());
             for od in ed.find_all("OpDecl") {
                 if let Some(id) = od.child_rule("Identifier") {
                     let name = id.collect_text().trim().to_owned();
@@ -1306,6 +1408,10 @@ pub(crate) fn check_with(
                     } else {
                         eff_pub
                     };
+                    if !eff_tp.is_empty() {
+                        let eff_name = eff_type_id.clone().unwrap_or_else(|| name.clone());
+                        op_eff_params.insert(sym.clone(), (eff_name, eff_tp.clone()));
+                    }
                     effect_ops.insert(name, sym.clone());
                     schemes.insert(sym.clone(), ty.clone());
                     op_schemes.push((sym, ty, op_pub));
@@ -1338,6 +1444,9 @@ pub(crate) fn check_with(
         local_types: collect_local_types(root),
         signature_imports: RefCell::default(),
         effect_ops,
+        op_eff_params,
+        param_effects,
+        eff_row_args: Vec::new(),
         ctor_defaults,
         hole_ty: None,
         context: None,
@@ -2456,8 +2565,9 @@ impl<'a> Checker<'a> {
                 }
                 self.call_local(node, raw, &t, &args, env, pending)
             }
-            Found::EffectOp(_, t) => {
-                let t = instantiate(&t, &mut self.s);
+            Found::EffectOp(sym, t) => {
+                let (t, var_map) = instantiate_with_map(&t, &mut self.s);
+                self.unify_effect_op(&sym, &var_map);
                 self.call_local(node, raw, &t, &args, env, pending)
             }
             Found::Ctor(sym, t) => {
@@ -2737,6 +2847,7 @@ impl<'a> Checker<'a> {
                             },
                             ret: t.clone(),
                             env: env.clone(),
+                            eff_args: Vec::new(),
                         });
                         Arg::Implicit(ImplicitVal::Unit)
                     } else {
@@ -2760,6 +2871,66 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn unify_effect_op(&mut self, sym: &str, var_map: &BTreeMap<String, Ty>) {
+        let Some((eff_name, eff_params)) = self.op_eff_params.get(sym).cloned() else {
+            return;
+        };
+        let expected_args = self.eff_row_args.iter().rev().find_map(|frame| {
+            frame
+                .iter()
+                .find(|(n, _)| n == &eff_name)
+                .map(|(_, a)| a.clone())
+        });
+        if let Some(expected_args) = expected_args {
+            for (p, exp_ty) in eff_params.iter().zip(&expected_args) {
+                if let Some(actual_ty) = var_map.get(p) {
+                    self.try_unify(exp_ty, actual_ty);
+                }
+            }
+        }
+    }
+
+    fn attach_param_effects<'n>(
+        &self,
+        sym: &str,
+        var_map: &BTreeMap<String, Ty>,
+        slots: &[Slot],
+        args: &[Actual],
+        pending: &mut [Pending<'n>],
+    ) {
+        if self.trial {
+            return;
+        }
+        let Some(pe) = self.param_effects.get(sym) else {
+            return;
+        };
+        for (slot, effs) in slots.iter().zip(pe) {
+            let Slot::Given(arg_idx) = *slot else {
+                continue;
+            };
+            if effs.is_empty() {
+                continue;
+            }
+            let arg_offset = args[arg_idx].at.offset;
+            let inst_effs: Vec<(String, Vec<Ty>)> = effs
+                .iter()
+                .map(|(name, tys)| {
+                    (
+                        name.clone(),
+                        tys.iter().map(|t| t.subst_vars(var_map)).collect(),
+                    )
+                })
+                .collect();
+            for p in pending.iter_mut() {
+                if let PendingKind::LambdaOrBlock(n, _) = p.kind
+                    && n.span.start.offset == arg_offset
+                {
+                    p.eff_args.extend(inst_effs.iter().cloned());
+                }
+            }
+        }
+    }
+
     fn select_call<'n>(
         &mut self,
         (node, raw): (&'n CstNode, &str),
@@ -2769,29 +2940,36 @@ impl<'a> Checker<'a> {
         env: &Env,
         pending: &mut Vec<Pending<'n>>,
     ) -> Ty {
-        let mut fits: Vec<(&Cand, Subst, Vec<Slot>, Ty)> = Vec::new();
+        let mut fits: Vec<CallFit<'_>> = Vec::new();
         for c in cands {
             let mut s = self.s.clone();
             let Some(scheme) = &c.ty else {
                 let slots = (0..args.len()).map(Slot::Given).collect();
-                fits.push((c, s, slots, Ty::Undetermined));
+                fits.push((c, s, slots, Ty::Undetermined, BTreeMap::new()));
                 continue;
             };
-            let t = match scheme {
-                Ty::App(m, local) if **m == Ty::con(LOCAL_SCHEME) => instantiate(local, &mut s),
-                Ty::App(m, fun) if **m == Ty::con(LOCAL_MONO_FUN) => (**fun).clone(),
-                _ if c.in_env => scheme.clone(),
-                _ => instantiate(scheme, &mut s),
+            let (t, var_map) = match scheme {
+                Ty::App(m, local) if **m == Ty::con(LOCAL_SCHEME) => {
+                    (instantiate(local, &mut s), BTreeMap::new())
+                }
+                Ty::App(m, fun) if **m == Ty::con(LOCAL_MONO_FUN) => {
+                    ((**fun).clone(), BTreeMap::new())
+                }
+                _ if c.in_env => (scheme.clone(), BTreeMap::new()),
+                _ if self.param_effects.contains_key(&c.sym) => {
+                    instantiate_with_map(scheme, &mut s)
+                }
+                _ => (instantiate(scheme, &mut s), BTreeMap::new()),
             };
             let Some((params, ret)) = split_fun(&t) else {
                 if c.in_env {
                     if args.is_empty() && expected.is_none_or(|e| unify(&mut s, &t, e).is_ok()) {
-                        fits.push((c, s, Vec::new(), t));
+                        fits.push((c, s, Vec::new(), t, var_map));
                     }
                     continue;
                 }
                 let slots = (0..args.len()).map(Slot::Given).collect();
-                fits.push((c, s, slots, Ty::Undetermined));
+                fits.push((c, s, slots, Ty::Undetermined, var_map));
                 continue;
             };
             let Some(slots) = assign_args(&params, args) else {
@@ -2802,7 +2980,7 @@ impl<'a> Checker<'a> {
                 Slot::Implicit(..) | Slot::Default(_) => true,
             }) && expected.is_none_or(|e| unify(&mut s, &ret, e).is_ok());
             if ok {
-                fits.push((c, s, slots, ret));
+                fits.push((c, s, slots, ret, var_map));
             }
         }
         // A non-`default/` definition takes precedence over `default/` (`default/show/println`);
@@ -2822,14 +3000,14 @@ impl<'a> Checker<'a> {
             let saved_trial = self.trial;
             let saved_failed = self.trial_failed;
             let mut surviving = Vec::new();
-            for (c, s_cand, slots_cand, ret_cand) in fits {
+            for (c, s_cand, slots_cand, ret_cand, var_map_cand) in fits {
                 self.s = s_cand.clone();
                 self.plans.clear();
                 self.trial = true;
                 self.trial_failed = false;
                 self.finish(pending.to_vec());
                 if !self.trial_failed {
-                    surviving.push((c, s_cand, slots_cand, ret_cand));
+                    surviving.push((c, s_cand, slots_cand, ret_cand, var_map_cand));
                 }
             }
             self.s = saved_s;
@@ -2851,7 +3029,7 @@ impl<'a> Checker<'a> {
             let saved_trial = self.trial;
             let saved_failed = self.trial_failed;
             let mut keep = Vec::new();
-            for (idx, (_, s_cand, slots_cand, _)) in fits.iter().enumerate() {
+            for (idx, (_, s_cand, slots_cand, _, _)) in fits.iter().enumerate() {
                 self.s = s_cand.clone();
                 self.plans.clear();
                 self.trial = true;
@@ -2896,7 +3074,7 @@ impl<'a> Checker<'a> {
                 Ty::Undetermined
             }
             1 => {
-                let (c, s, slots, ret) = fits.pop().expect("one candidate");
+                let (c, s, slots, ret, var_map) = fits.pop().expect("one candidate");
                 self.s = s;
                 if c.in_env {
                     let in_order =
@@ -2913,6 +3091,7 @@ impl<'a> Checker<'a> {
                     self.plans.insert(key(node), plan);
                     return ret;
                 }
+                self.attach_param_effects(&c.sym, &var_map, &slots, args, pending);
                 let Some(out) = self.build_plan_args(node, &slots, env, pending) else {
                     return Ty::Undetermined;
                 };
@@ -4186,6 +4365,7 @@ impl<'a> Checker<'a> {
                 kind: PendingKind::WildcardLambda(e, params),
                 ret,
                 env: env.clone(),
+                eff_args: Vec::new(),
             });
             return t;
         }
@@ -4204,6 +4384,7 @@ impl<'a> Checker<'a> {
                     kind: PendingKind::FuncVal { ic, raw },
                     ret: ret.clone(),
                     env: env.clone(),
+                    eff_args: Vec::new(),
                 });
                 return ret;
             }
@@ -4226,6 +4407,7 @@ impl<'a> Checker<'a> {
                     kind: PendingKind::ZeroArgCall { ic, raw },
                     ret: ret.clone(),
                     env: env.clone(),
+                    eff_args: Vec::new(),
                 });
                 return ret;
             }
@@ -4241,6 +4423,7 @@ impl<'a> Checker<'a> {
                 kind: PendingKind::List(le),
                 ret: elem.clone(),
                 env: env.clone(),
+                eff_args: Vec::new(),
             });
             return list_ty(elem);
         }
@@ -4271,6 +4454,7 @@ impl<'a> Checker<'a> {
             kind: PendingKind::LambdaOrBlock(n, params.into_iter().zip(ps).collect()),
             ret,
             env: env.clone(),
+            eff_args: Vec::new(),
         });
         t
     }
@@ -4295,6 +4479,7 @@ impl<'a> Checker<'a> {
             kind: PendingKind::Rest(rest),
             ret: ret.clone(),
             env,
+            eff_args: Vec::new(),
         });
         fun_ty(params, ret)
     }
@@ -4315,6 +4500,10 @@ impl<'a> Checker<'a> {
                         .and_then(|be| be.child_rule("BlockExpr"));
                     let at = result_position(ble.unwrap_or(node));
                     let ret = p.ret.clone();
+                    let pushed_eff = !p.eff_args.is_empty();
+                    if pushed_eff {
+                        self.eff_row_args.push(p.eff_args);
+                    }
                     let bt = match ble {
                         _ if node.kind != "Lambda" => {
                             self.function_body(at, ret, |ck| ck.block(node, &env2, Some(&p.ret)))
@@ -4323,6 +4512,9 @@ impl<'a> Checker<'a> {
                             .function_body(at, ret, |ck| ck.block_expr(ble, &env2, Some(&p.ret))),
                         None => unit_ty(),
                     };
+                    if pushed_eff {
+                        self.eff_row_args.pop();
+                    }
                     self.unify_at(at, &p.ret, &bt);
                 }
                 PendingKind::Rest(rest) => {
@@ -4439,6 +4631,7 @@ impl<'a> Checker<'a> {
             && (!lead.is_empty() || first_applier && !copies || steps.is_empty() && with.is_some());
         let skip = usize::from(direct_call && lead.is_empty() && !steps.is_empty());
         let n_rest = steps.len() - skip;
+        let mut initial_pending = Vec::new();
         let mut cur = if direct_call && let Some(ic) = ic {
             let raw = ic.collect_text().trim().to_owned();
             self.hole_in_arguments(&raw, &suffixes, env);
@@ -4475,6 +4668,26 @@ impl<'a> Checker<'a> {
             let t = self.call(ic, &raw, args, call_exp, env, &mut pending);
             self.finish(pending);
             t
+        } else if n_rest > 0
+            && steps[skip].node.kind == "DotSuffix"
+            && let Some(ic) = ic
+            && let raw = ic.collect_text().trim()
+            && !matches!(raw, "True" | "true" | "False" | "false")
+            && let Found::Funcs(cands) = self.resolve(raw, env)
+            && cands.len() > 1
+            && cands.iter().all(|c| c.in_env || !c.is_val)
+        {
+            let t = self.s.fresh();
+            initial_pending.push(Pending {
+                kind: PendingKind::FuncVal {
+                    ic,
+                    raw: raw.to_owned(),
+                },
+                ret: t.clone(),
+                env: env.clone(),
+                eff_args: Vec::new(),
+            });
+            t
         } else {
             let exp = exp.filter(|_| suffixes.is_empty() && with.is_none());
             let t = self.atom(atom, env, exp);
@@ -4488,13 +4701,18 @@ impl<'a> Checker<'a> {
             let last = i + 1 == rest.len();
             match st.node.kind.as_str() {
                 "DotSuffix" => {
+                    let dot_pending = if i == 0 {
+                        std::mem::take(&mut initial_pending)
+                    } else {
+                        Vec::new()
+                    };
                     cur = self.dot(
                         Actual::new(ae, cur),
-                        st.node,
-                        &st.trailing,
+                        (st.node, &st.trailing),
                         with.filter(|_| last),
                         env,
                         if last { exp } else { None },
+                        dot_pending,
                     );
                 }
                 "Indexer" => {
@@ -4711,22 +4929,23 @@ impl<'a> Checker<'a> {
     fn dot<'n>(
         &mut self,
         recv: Actual,
-        ds: &'n CstNode,
-        trailing: &[&'n CstNode],
+        (ds, trailing): (&'n CstNode, &[&'n CstNode]),
         with: Option<Rest<'n>>,
         env: &Env,
         exp: Option<&Ty>,
+        mut pending: Vec<Pending<'n>>,
     ) -> Ty {
         let Some(method_node) = ds.child_rule("IdCon") else {
             if is_dotted_applier(ds)
                 && let Some(ap) = ds.child_rule("Applier")
             {
+                self.finish(pending);
                 return self.apply_applier(recv.ty, ap, trailing, with, env, exp);
             }
+            self.finish(pending);
             return Ty::Undetermined;
         };
         let mut args = vec![recv];
-        let mut pending = Vec::new();
         if let Some(ap) = ds.child_rule("Applier") {
             args.extend(self.args(ap, env, &mut pending));
         }
@@ -5132,6 +5351,7 @@ struct Pending<'n> {
     kind: PendingKind<'n>,
     ret: Ty,
     env: Env,
+    eff_args: Vec<(String, Vec<Ty>)>,
 }
 
 /// The argument of a constructor pattern that each field takes: those without a name in the

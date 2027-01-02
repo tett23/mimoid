@@ -4,13 +4,14 @@
 
 use super::exceptions::{INVALID_CAST, NULL_REFERENCE, raise};
 use super::{
-    Binding, LowerCtx, TAG_DECLARED, TAG_EXCEPTION, TAG_NONE, TAG_OBJECT, TAG_TUPLE2,
-    TAG_VALUE_NONE, TypeMemberInfo, TypedExpr, atomic_base_ident, case_expr, contains_ident,
-    error_at, unsupported_type_test,
+    Binding, LowerCtx, TAG_CULTURE_INFO, TAG_DECLARED, TAG_EXCEPTION, TAG_NONE, TAG_OBJECT,
+    TAG_TUPLE2, TAG_VALUE_NONE, TypeMemberInfo, TypedExpr, atomic_base_ident, case_expr,
+    contains_ident, error_at, unsupported_type_test,
 };
 use crate::typeck::{
-    ARRAY, BIGINT, BOOL, CHAR, EXN, FLOAT, FLOAT32, HASH_SET, INT, LAZY, LIST, OBJ, OPTION, REF,
-    RESULT, SEQ, STRING, TESTED, UNIT, VALUE_OPTION, argument_of, is_integer, tuple_items,
+    ARRAY, BIGINT, BOOL, CHAR, CULTURE_INFO, EXN, FLOAT, FLOAT32, HASH_SET, INT, LAZY, LIST, OBJ,
+    OPTION, REF, RESULT, SEQ, STRING, TESTED, UNIT, VALUE_OPTION, argument_of, is_integer,
+    tuple_items,
 };
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, PrimOp as P};
 use mimoid_lang_common::ast_kit::Pat;
@@ -205,6 +206,7 @@ impl LowerCtx {
             REF => "Microsoft.FSharp.Core.FSharpRef`1",
             LAZY => "System.Lazy`1",
             HASH_SET => "System.Collections.Generic.HashSet`1",
+            CULTURE_INFO => "System.Globalization.CultureInfo",
             SEQ => "System.Collections.Generic.IEnumerable`1",
             _ => {
                 let ty = self.env.inference.runtime_types.get(con)?;
@@ -741,6 +743,22 @@ impl LowerCtx {
                     None,
                 )
             };
+            let is_invariant_culture = |v: &str| {
+                if_else(
+                    is_small(v),
+                    bool_lit(false),
+                    case_expr(
+                        var(v),
+                        vec![FrontendAlt {
+                            tag: TAG_CULTURE_INFO,
+                            ctor_name: "_CultureInfo".to_owned(),
+                            bindings: Vec::new(),
+                            body: bool_lit(true),
+                        }],
+                        Some(bool_lit(false)),
+                    ),
+                )
+            };
             let compare = if_else(
                 p2(P::Eq, var("ta"), int(0)),
                 p2(P::Eq, var("tb"), int(0)),
@@ -753,7 +771,15 @@ impl LowerCtx {
                         if_else(
                             p2(P::Eq, var("tb"), int(1)),
                             bool_lit(false),
-                            p2(P::Eq, var("pa"), var("pb")),
+                            if_else(
+                                p2(P::Eq, var("pa"), var("pb")),
+                                bool_lit(true),
+                                if_else(
+                                    is_invariant_culture("pa"),
+                                    is_invariant_culture("pb"),
+                                    bool_lit(false),
+                                ),
+                            ),
                         ),
                     ),
                 ),
@@ -799,7 +825,13 @@ impl LowerCtx {
             };
             return self.test_is_null(x);
         }
-        if a_ty.is_some_and(is_object) || b_ty.is_some_and(is_object) || self.may_have_objects() {
+        let is_culture = |t: &Ty| *t == Ty::con(CULTURE_INFO);
+        if a_ty.is_some_and(is_object)
+            || b_ty.is_some_and(is_object)
+            || a_ty.is_some_and(is_culture)
+            || b_ty.is_some_and(is_culture)
+            || self.may_have_objects()
+        {
             let helper = self.ref_eq_runtime();
             return TypedExpr::scalar(app(helper, vec![a, b])).of_type(&Ty::con(BOOL));
         }
