@@ -88,7 +88,7 @@ pub const EXTENSIONS: &[ExtensionInfo] = &[
     ext("DatatypeContexts", Syntax),
     ext("DeepSubsumption", Syntax),
     ext("DefaultSignatures", Syntax),
-    ext("DeriveAnyClass", RejectUse),
+    ext("DeriveAnyClass", Semantic),
     ext("DeriveDataTypeable", Syntax),
     ext("DeriveFoldable", Syntax),
     ext("DeriveFunctor", Syntax),
@@ -698,15 +698,24 @@ pub fn prepare_source_for(
 /// [`prepare_source`] for a library module, which follows only its own pragmas. With `ffi`,
 /// CPP defines `MIMOID_FFI` in it (ADR 0184).
 pub fn prepare_library(source: &str, ffi: bool) -> Result<PreparedSource, String> {
-    let name = crate::ffi::FFI_CPP_NAME.to_owned();
-    let defines = [(name, "1".to_owned())];
-    prepare(
-        source,
-        None,
-        Vec::new,
-        if ffi { &defines } else { &[] },
-        None,
-    )
+    prepare_library_with(source, ffi, false)
+}
+
+/// [`prepare_library`], additionally defining `MIMOID_GHC_GENERICS` when `generics` is true
+/// (ADR 0210, ADR 0211, ADR 0467).
+pub(crate) fn prepare_library_with(
+    source: &str,
+    ffi: bool,
+    generics: bool,
+) -> Result<PreparedSource, String> {
+    let mut defines = Vec::new();
+    if ffi {
+        defines.push((crate::ffi::FFI_CPP_NAME.to_owned(), "1".to_owned()));
+    }
+    if generics {
+        defines.push(("MIMOID_GHC_GENERICS".to_owned(), "1".to_owned()));
+    }
+    prepare(source, None, Vec::new, &defines, None)
 }
 
 fn prepare(

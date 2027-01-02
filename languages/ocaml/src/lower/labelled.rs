@@ -176,8 +176,12 @@ impl<'a> Here<'a> {
 
 impl Names for Here<'_> {
     fn local(&self, name: &str) -> Option<LabelType> {
-        let (Binding::Val { var: key, .. } | Binding::LocalFn { sym: key, .. }) =
-            self.env.get(name)?;
+        let binding = self
+            .env
+            .get(name)
+            .cloned()
+            .or_else(|| self.ctx.captured_local_binding(name))?;
+        let (Binding::Val { var: key, .. } | Binding::LocalFn { sym: key, .. }) = &binding;
         let table = self.ctx.labels.borrow();
         Some(table.locals.get(key).cloned().unwrap_or(LabelType::Unknown))
     }
@@ -199,11 +203,16 @@ impl Names for Here<'_> {
 
     fn earlier_function(&self, name: &str) -> Option<(LabelType, Vec<bool>)> {
         let table = self.ctx.labels.borrow();
-        let (sym, ty) = if let Some(binding) = self.env.get(name) {
+        let (sym, ty) = if let Some(binding) = self
+            .env
+            .get(name)
+            .cloned()
+            .or_else(|| self.ctx.captured_local_binding(name))
+        {
             let Binding::LocalFn { sym, .. } = binding else {
                 return None;
             };
-            (sym.clone(), table.locals.get(sym)?)
+            (sym.clone(), table.locals.get(&sym)?)
         } else {
             let (sym, arity, home) = self.ctx.find_value(&[name.to_owned()])?;
             if arity == 0 || home.is_some() {

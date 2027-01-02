@@ -1603,6 +1603,7 @@ pub(crate) fn lookup(name: &str) -> Option<Builder> {
         // Group 1: the representation (`%identity`, `%field0`, references), the integers,
         // the characters and the booleans (`lambda/translprim.ml`; `runtime/ints.c`).
         "%identity" | "%opaque" | "%obj_magic" | "%int_as_pointer" => |_, x| a(x, 0),
+        "%obj_size" => |_, x| app(crate::compare::OBJ_SIZE, vec![a(x, 0)]),
         // `Lazy` (ADR 0298). Its functions are in `LowerCtx::lazy_function`.
         "%lazy_force" => |f, x| lazy_value::force_keeping_errors(f, a(x, 0)),
         "caml_lazy_make_forward" => |_, x| lazy_value::from_value(a(x, 0)),

@@ -128,6 +128,15 @@ main :: IO ()
 main = print (deRefStaticPtr (static 1) :: Int)
 ";
 
+const DERIVE_ANY_CLASS_MAIN: &str = "module Main where
+class C a where
+  m :: a -> String
+  m _ = \"ok\"
+data T = T deriving C
+main :: IO ()
+main = putStrLn (m T)
+";
+
 fn semantic() -> Vec<&'static str> {
     EXTENSIONS
         .iter()
@@ -150,6 +159,7 @@ fn adr0189_i1_flag_api_and_pragma_agree() {
         ("UndecidableInstances", LIBERAL_MAIN),
         ("OverloadedLists", SET_MAIN),
         ("StaticPointers", STATIC_MAIN),
+        ("DeriveAnyClass", DERIVE_ANY_CLASS_MAIN),
     ];
     assert_eq!(
         semantic().into_iter().collect::<BTreeSet<_>>(),

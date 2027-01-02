@@ -19,15 +19,17 @@ use std::sync::OnceLock;
 /// Formatting functions with static `format4` strings (`fprintf`, `printf`, `eprintf`, `sprintf`,
 /// `asprintf`, `ksprintf`, `kasprintf`) are lowered by name in `lower_builtin_call`.
 const FORMAT_ML: &str = r#"
-type formatter = Std | Err | Str
+type formatter = Std | Err | Str | Buf of Buffer.t
 
 let _str_buf = ref ""
 
 let std_formatter = Std
 let err_formatter = Err
 let str_formatter = Str
+let formatter_of_buffer buf = Buf buf
 
 let flush_str_formatter () = let s = !_str_buf in _str_buf := ""; s
+let pp_print_flush _ppf () = ()
 
 let _pp_str s = _str_buf := !_str_buf ^ s
 
@@ -36,6 +38,7 @@ let pp_print_string ppf s =
   | Str -> _pp_str s
   | Std -> print_string s
   | Err -> prerr_string s
+  | Buf b -> Buffer.add_string b s
 
 let pp_print_int ppf n = pp_print_string ppf (string_of_int n)
 let pp_print_float ppf f = pp_print_string ppf (string_of_float f)
