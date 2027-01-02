@@ -5,7 +5,7 @@ use super::{Binding, LowerCtx};
 use crate::classes::{ClassMethodMeta, linearized_ancestors, vt_key_field_get, vt_key_method};
 use crate::typeck::infer::maker_of;
 use mimoid::frontend_ir::{FrontendExpr, FrontendFunc};
-use mimoid_lang_common::infer::is_determined;
+use mimoid_lang_common::infer::{Overload, is_determined};
 use mimoid_lang_common::ir::{app, closure, let_in, simple_fn, var};
 use mimoid_lang_common::names::derived_symbol;
 use mimoid_lang_common::peghs::CstNode;
@@ -186,10 +186,18 @@ impl LowerCtx {
         run: impl FnOnce(&mut Self) -> T,
     ) -> T {
         let types = self.type_table().and_then(|t| t.call(end, name)).cloned();
+        let overload = self.overload_at(end);
         let outer = std::mem::replace(&mut self.call_types, types.unwrap_or_default());
+        let outer_overload = std::mem::replace(&mut self.call_overload, overload);
         let result = run(self);
         self.call_types = outer;
+        self.call_overload = outer_overload;
         result
+    }
+
+    /// What the inference found for the overloaded function whose name ends at `end`.
+    pub(super) fn overload_at(&self, end: usize) -> Option<Overload> {
+        self.type_table()?.overload(end).cloned()
     }
 
     /// The values for the type arguments `names` of the call.

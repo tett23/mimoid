@@ -14,8 +14,8 @@ use crate::lower::{
 use mimoid_lang_common::ast_kit::fold_infix;
 use mimoid_lang_common::cli::SourceText;
 use mimoid_lang_common::infer::{
-    DataCase, DataType, Display, Inference, Place, TypeTable, UndeterminedPlace, is_determined,
-    place_of,
+    DataCase, DataType, Display, Inference, Overload, Place, TypeTable, UndeterminedPlace,
+    is_determined, place_of,
 };
 use mimoid_lang_common::names::{NameEnv, qualified_symbol};
 use mimoid_lang_common::peghs::{CstNode, unsupported_expression};
@@ -94,6 +94,8 @@ pub(super) struct Infer {
     /// The number of the values that cannot get the form that their context needs.
     stops: usize,
     placeholders: BTreeMap<Place, Ty>,
+    /// What the last [`Self::apply`] of an overloaded function found.
+    chosen: Option<Overload>,
 }
 
 /// Infer the types of the program `csts`.
@@ -165,6 +167,7 @@ fn infer_files(
         solved: BTreeMap::new(),
         stops: 0,
         placeholders: BTreeMap::new(),
+        chosen: None,
     };
     for (cst, i) in library.iter().zip(crate::stdlib::STDLIB_INPUT_BASE..) {
         this.ctx = context(cst, i);
@@ -465,7 +468,6 @@ fn literal_type(lit: &CstNode) -> Option<Ty> {
 /// What a name or a path means.
 enum Callee {
     Sig(Sig),
-    Overload(Vec<Sig>),
     /// A function that the lowering knows by its name.
     Builtin(String),
 }
@@ -512,7 +514,7 @@ impl Infer {
 
     /// Whether the value of `sig` is one whose type is not known.
     fn is_unknown(&self, sig: &Sig) -> bool {
-        sig.lists.is_empty() && self.value_of(sig) == Ty::Undetermined
+        sig.variants.is_empty() && sig.lists.is_empty() && self.value_of(sig) == Ty::Undetermined
     }
 
     // ---- The types that a program needs when it runs -------------------------------
@@ -682,6 +684,13 @@ impl Infer {
             self.need(&ty);
         }
         self.table.record_call(end, name, types);
+    }
+
+    /// Record what the overloaded function that was applied last means, whose name ends at `end`.
+    fn record_chosen(&mut self, end: usize) {
+        if let Some(chosen) = self.chosen.take() {
+            self.table.record_overload(end, chosen);
+        }
     }
 
     /// Count an operation that is chosen by the type `ty`.
@@ -920,7 +929,7 @@ impl Infer {
     fn result_of(&self, sig: &Sig) -> Ty {
         sig.ret
             .clone()
-            .or_else(|| self.decls.results.get(&sig.key).cloned())
+            .or_else(|| self.decls.results.get(&sig.result_key()).cloned())
             .unwrap_or(Ty::Undetermined)
     }
 
@@ -944,42 +953,55 @@ impl Infer {
         let (head, args) = ty.spine();
         let class = self.decls.classes.get(head.head_con()?)?;
         let own = match &class.module {
-            Some(module) => self
-                .decls
-                .defs
-                .get(&qualified_symbol(module, name))
-                .and_then(|sigs| (sigs.len() == 1).then(|| &sigs[0])),
-            None => match class.members.get(name) {
-                Some(None) => return Some(Sig::value(String::new(), Some(Ty::Undetermined))),
-                Some(own) => own.as_ref(),
-                None => None,
+            Some(module) => self.defined(&qualified_symbol(module, name))?,
+            None => match class.members.get(name)?.as_slice() {
+                [own] => own.clone(),
+                all => Sig::overloaded(all.to_vec()),
             },
         };
-        let mut map = arguments_of(&class.params, &args);
-        own.map(|sig| {
-            for own in &sig.tparams {
-                map.remove(own);
-            }
-            Sig {
-                key: sig.key.clone(),
-                is_virtual: sig.is_virtual,
-                takes_givens: sig.takes_givens,
-                known: map.clone(),
-                tparams: sig.tparams.clone(),
-                lower: sig
-                    .lower
-                    .iter()
-                    .map(|(p, t)| (p.clone(), t.subst_vars(&map)))
-                    .collect(),
-                lists: sig
-                    .lists
-                    .iter()
-                    .map(|l| l.iter().map(|t| t.subst_vars(&map)).collect())
-                    .collect(),
-                has_default: self.has_default(sig),
-                ret: Some(self.result_of(sig).subst_vars(&map)),
-            }
-        })
+        Some(self.sig_of_receiver(&own, &arguments_of(&class.params, &args)))
+    }
+
+    /// The definition of a package or an object with the name `symbol`.
+    fn defined(&self, symbol: &str) -> Option<Sig> {
+        match self.decls.defs.get(symbol).map(Vec::as_slice) {
+            None | Some([]) => None,
+            Some([one]) => Some(one.clone()),
+            Some(all) => Some(Sig::overloaded(all.to_vec())),
+        }
+    }
+
+    /// The member `sig` of a receiver whose type arguments are `args`.
+    fn sig_of_receiver(&self, sig: &Sig, args: &BTreeMap<String, Ty>) -> Sig {
+        let mut map = args.clone();
+        for own in &sig.tparams {
+            map.remove(own);
+        }
+        Sig {
+            key: sig.key.clone(),
+            is_virtual: sig.is_virtual,
+            takes_givens: sig.takes_givens,
+            known: map.clone(),
+            tparams: sig.tparams.clone(),
+            lower: sig
+                .lower
+                .iter()
+                .map(|(p, t)| (p.clone(), t.subst_vars(&map)))
+                .collect(),
+            lists: sig
+                .lists
+                .iter()
+                .map(|l| l.iter().map(|t| t.subst_vars(&map)).collect())
+                .collect(),
+            has_default: self.has_default(sig),
+            ret: Some(self.result_of(sig).subst_vars(&map)),
+            suffix: sig.suffix.clone(),
+            variants: sig
+                .variants
+                .iter()
+                .map(|v| self.sig_of_receiver(v, args))
+                .collect(),
+        }
     }
 
     fn member(&self, ty: &Ty, name: &str) -> Option<Sig> {
@@ -1198,6 +1220,7 @@ impl Infer {
                         .collect(),
                     has_default: e.sig.has_default,
                     ret: Some(solve(&self.result_of(&e.sig))),
+                    ..Sig::default()
                 })
             })
     }
@@ -1233,21 +1256,29 @@ impl Infer {
                 Callee::Builtin("Vector".to_owned())
             }
             Some(name) => Callee::Builtin(format!("math.{name}")),
-            None => {
-                let base = LowerCtx::overload_base(symbol);
-                match self.decls.defs.get(base) {
-                    Some(sigs) if sigs.len() == 1 => Callee::Sig(sigs[0].clone()),
-                    Some(sigs) if !sigs.is_empty() => Callee::Overload(sigs.clone()),
-                    _ => Callee::value(Ty::Undetermined),
-                }
-            }
+            None => match self.defined(LowerCtx::overload_base(symbol)) {
+                Some(sig) => Callee::Sig(sig),
+                None => Callee::value(Ty::Undetermined),
+            },
         };
         if parts.len() == 1
             && let Ok(Some(n)) = self.ctx.resolve_name(&parts[0], any_kind, node)
+            && !(self.ctx.is_non_case_class_ctor(&n)
+                && self
+                    .ctx
+                    .resolve_module_ref(parts)
+                    .is_some_and(|m| self.defined(&qualified_symbol(&m, "apply")).is_some()))
         {
             return (definition(&n.symbol), 1);
         }
-        if let Some((n, used)) = self.ctx.resolve_qualified(parts, any_kind) {
+        if let Some((n, used)) = self.ctx.resolve_qualified(parts, any_kind)
+            && !(used == parts.len()
+                && self.ctx.is_non_case_class_ctor(&n)
+                && self
+                    .ctx
+                    .resolve_module_ref(parts)
+                    .is_some_and(|m| self.defined(&qualified_symbol(&m, "apply")).is_some()))
+        {
             return (definition(&n.symbol), used);
         }
         for used in (1..=parts.len()).rev() {
@@ -1310,13 +1341,16 @@ impl Infer {
     /// The number of the argument lists that the method `apply` of a value of the type `ty` takes.
     fn apply_lists(&self, ty: &Ty) -> usize {
         self.member(ty, "apply")
-            .map_or(1, |sig| sig.lists.len().max(1))
+            .map_or(1, |sig| sig.list_count().max(1))
     }
 
     // ---- Calls ---------------------------------------------------------------------
 
     /// The type of `sig[targs](lists…)`.
     fn apply(&mut self, sig: &Sig, targs: &[Ty], lists: &[&CstNode], want: Option<&Ty>) -> Ty {
+        if !sig.variants.is_empty() {
+            return self.apply_overloaded(&sig.variants, targs, lists, want);
+        }
         let mut s = Subst::new();
         let map: BTreeMap<String, Ty> =
             sig.tparams.iter().map(|p| (p.clone(), s.fresh())).collect();
@@ -1437,6 +1471,114 @@ impl Infer {
         result
     }
 
+    /// The type of `f(lists…)` where `f` is one of `variants`.
+    fn apply_overloaded(
+        &mut self,
+        variants: &[Sig],
+        targs: &[Ty],
+        lists: &[&CstNode],
+        want: Option<&Ty>,
+    ) -> Ty {
+        let (chosen, ty) = match self.choose(variants, targs, lists) {
+            Ok(sig) => {
+                let ty = self.apply(sig, targs, lists, want);
+                (Overload::Chosen(sig.suffix.clone()), ty)
+            }
+            Err(other) => (other, Ty::Undetermined),
+        };
+        self.chosen = Some(chosen);
+        ty
+    }
+
+    /// The one of `variants` that takes the arguments `lists` (ADR 0071, ADR 0359): the one whose
+    /// parameters accept them, or, when several do, the one whose parameters have their types.
+    fn choose<'s>(
+        &mut self,
+        variants: &'s [Sig],
+        targs: &[Ty],
+        lists: &[&CstNode],
+    ) -> Result<&'s Sig, Overload> {
+        // The types of the arguments without a parameter type are only for the choice.
+        let marks = (
+            self.table.undetermined.len(),
+            self.table.errors.len(),
+            self.stops,
+        );
+        let items: Vec<Vec<&CstNode>> = lists.iter().map(|l| arguments(l)).collect();
+        let sizes: Vec<usize> = items.iter().map(Vec::len).collect();
+        let items: Vec<&CstNode> = items.into_iter().flatten().collect();
+        let found: Vec<(Ty, bool)> = (items.into_iter())
+            .map(|item| (self.argument(item, None), self.is_int_constant(item)))
+            .collect();
+        self.table.undetermined.truncate(marks.0);
+        self.table.errors.truncate(marks.1);
+        self.stops = marks.2;
+        let fitting: Vec<(&Sig, Vec<Ty>)> = (variants.iter())
+            .filter(|sig| sig.lists.iter().map(Vec::len).eq(sizes.iter().copied()))
+            .filter_map(|sig| {
+                let params = sig.lists.iter().flatten().map(|p| by_name(p.clone()).0);
+                let params: Vec<Ty> = params.collect();
+                self.takes(sig, targs, &params, &found)
+                    .then_some((sig, params))
+            })
+            .collect();
+        match &fitting[..] {
+            [] => return Err(Overload::Missing),
+            [(sig, _)] => return Ok(sig),
+            _ => {}
+        }
+        let differs = |i: usize| fitting.iter().any(|(_, p)| p[i] != fitting[0].1[i]);
+        let differing: Vec<usize> = (0..found.len()).filter(|i| differs(*i)).collect();
+        let mut exact = fitting.iter().filter(|(sig, params)| {
+            differing
+                .iter()
+                .all(|i| is_written_type(&found[*i].0, sig) && found[*i].0 == params[*i])
+        });
+        match (exact.next(), exact.next()) {
+            (Some((sig, _)), None) if !differing.is_empty() => Ok(sig),
+            _ => Err(Overload::Ambiguous),
+        }
+    }
+
+    /// Whether `sig` with the parameters `params` takes arguments of the types `found`, each with
+    /// whether it is a constant of the type `Int`. A part that is not known fits.
+    fn takes(&self, sig: &Sig, targs: &[Ty], params: &[Ty], found: &[(Ty, bool)]) -> bool {
+        let mut s = Subst::new();
+        let map: BTreeMap<String, Ty> =
+            sig.tparams.iter().map(|p| (p.clone(), s.fresh())).collect();
+        if !targs.is_empty() {
+            if targs.len() != sig.tparams.len() {
+                return false;
+            }
+            for (param, arg) in sig.tparams.iter().zip(targs) {
+                // A fresh metavariable takes any type.
+                let _ = unify(&mut s, &map[param], arg);
+            }
+        }
+        params.iter().zip(found).all(|(param, (arg, constant))| {
+            let param = s.apply(&param.subst_vars(&map));
+            match (rank(arg), rank(&param)) {
+                (Some(a), Some(p)) => {
+                    *arg == param || a < p && param != con("Char") || *constant && p <= 2
+                }
+                // The instance of a type parameter with a bound can be one of the class.
+                _ if matches!(arg, Ty::Var(_)) && matches!(param, Ty::Con(_)) => true,
+                _ if *arg == con("Null") => {
+                    rank(&param).is_none() && ![con("Boolean"), con("Unit")].contains(&param)
+                }
+                // A function for a class with one abstract method.
+                _ if matches!(arg, Ty::Pi { .. })
+                    && param
+                        .head_con()
+                        .is_some_and(|c| self.decls.classes.contains_key(c)) =>
+                {
+                    true
+                }
+                _ => self.conforms(&mut s, arg, &param),
+            }
+        })
+    }
+
     /// The type of `value(list)`.
     fn apply_value(&mut self, value: &Ty, lists: &[&CstNode], want: Option<&Ty>) -> Ty {
         let Some((list, more)) = lists.split_first() else {
@@ -1511,6 +1653,20 @@ impl Infer {
         let class = head.head_con().and_then(|n| self.decls.classes.get(n));
         if let Some(class) = class {
             let sig = class.ctor.clone();
+            if !class.auxiliary.is_empty() && !lists.is_empty() {
+                let mut variants = vec![sig];
+                variants.extend(class.auxiliary.iter().cloned());
+                let targs: Vec<Ty> = args.into_iter().cloned().collect();
+                let found = self.apply_overloaded(&variants, &targs, lists, want);
+                if let Some((list, chosen)) = lists.first().zip(self.chosen.take()) {
+                    self.table.record_overload(list.span.start.offset, chosen);
+                }
+                return if found == Ty::Undetermined {
+                    ty.clone()
+                } else {
+                    found
+                };
+            }
             let targs: Vec<Ty> = args.into_iter().cloned().collect();
             return if lists.is_empty() && sig.lists.iter().all(Vec::is_empty) {
                 Ty::apps(head.clone(), targs)
@@ -1602,7 +1758,13 @@ impl Infer {
         let mut classes = types
             .iter()
             .filter_map(|t| self.decls.classes.get(t.head_con()?));
-        if classes.any(|c| c.members.values().flatten().any(Sig::has_by_name)) {
+        if classes.any(|c| {
+            c.members
+                .values()
+                .filter(|m| m.len() == 1)
+                .flatten()
+                .any(Sig::has_by_name)
+        }) {
             self.unsupported(node);
         }
     }
@@ -1734,7 +1896,7 @@ impl Infer {
         }
     }
 
-    fn block(&mut self, stats: &[&CstNode], want: Option<&Ty>) -> Ty {
+    pub(super) fn block(&mut self, stats: &[&CstNode], want: Option<&Ty>) -> Ty {
         let imports = self.ctx.imports.len();
         self.frames.push(Frame::Locals(BTreeMap::new()));
         self.declare_local_defs(stats);
@@ -2286,6 +2448,7 @@ impl Infer {
                 Some(sig) => {
                     let ty = self.apply(&sig, &[], &[operand], None);
                     if let Some(node) = tail.child_rule("InfixOp") {
+                        self.record_chosen(node.span.end.offset);
                         self.called(node.span.end.offset, op, &sig);
                     }
                     ty
@@ -2388,30 +2551,6 @@ impl Infer {
             parts.extend(tails.iter().map_while(|t| member_name(t)));
             let (callee, used) = self.path(&parts, start);
             i = used - 1;
-            let callee = if let Callee::Overload(sigs) = callee {
-                let first_len = argument_lists(&tails[i..])
-                    .next()
-                    .map_or(0, |l| arguments(l).len());
-                let matching: Vec<Sig> = sigs
-                    .into_iter()
-                    .filter(|s| s.lists.first().map_or(0, Vec::len) == first_len)
-                    .collect();
-                if matching.len() == 1 {
-                    Callee::Sig(matching.into_iter().next().unwrap())
-                } else {
-                    if matching.iter().any(Sig::has_by_name) {
-                        self.unknown_callee(&parts[used - 1], argument_lists(&tails[i..]));
-                    }
-                    Callee::value(
-                        matching
-                            .first()
-                            .and_then(|s| s.ret.clone())
-                            .unwrap_or(Ty::Undetermined),
-                    )
-                }
-            } else {
-                callee
-            };
             if let Callee::Sig(sig) = &callee
                 && self.is_unknown(sig)
                 && !self.is_local_value(&parts[0])
@@ -2441,9 +2580,10 @@ impl Infer {
                 i += 1;
             }
             let expected = match &callee {
+                Callee::Sig(sig) if !sig.variants.is_empty() => sig.list_count(),
                 Callee::Sig(sig) if sig.lists.is_empty() => self.apply_lists(&self.value_of(sig)),
                 Callee::Sig(sig) => sig.lists.len(),
-                Callee::Overload(_) | Callee::Builtin(_) => 1,
+                Callee::Builtin(_) => 1,
             };
             let lists: Vec<&CstNode> = tails[i.min(tails.len())..]
                 .iter()
@@ -2487,7 +2627,6 @@ impl Infer {
                 }
                 Callee::Sig(_) if java_member.is_some() => java_member.unwrap_or(Ty::Undetermined),
                 Callee::Sig(sig) => self.apply(&sig.clone(), &targs, &lists, want),
-                Callee::Overload(_) => Ty::Undetermined,
                 Callee::Builtin(name) => {
                     let name = name.clone();
                     let ty = self.builtin(&name, start, &targs, &lists, want);
@@ -2499,6 +2638,7 @@ impl Infer {
                     ty
                 }
             };
+            self.record_chosen(name_end);
             if let Callee::Sig(sig) = &callee
                 && flat_map.is_none()
             {
@@ -2570,6 +2710,7 @@ impl Infer {
                 if !lists.is_empty() {
                     i += lists.len() - 1;
                     ty = self.apply_value(&ty, &lists, want);
+                    self.record_chosen(end);
                 }
             }
             callee = Callee::value(ty);
@@ -2936,11 +3077,12 @@ impl Infer {
                 match text.trim().strip_prefix('$') {
                     Some(name) if !name.is_empty() && !name.starts_with(['$', '"']) => {
                         match self.path(&[name.to_owned()], escape).0 {
-                            Callee::Sig(sig) => self.value_of(&sig),
-                            Callee::Overload(sigs) => sigs
+                            Callee::Sig(sig) if !sig.variants.is_empty() => sig
+                                .variants
                                 .iter()
                                 .find(|s| s.lists.is_empty())
                                 .map_or(Ty::Undetermined, |s| self.value_of(s)),
+                            Callee::Sig(sig) => self.value_of(&sig),
                             Callee::Builtin(name) => self.builtin(&name, escape, &[], &[], None),
                         }
                     }
@@ -3296,6 +3438,14 @@ fn arguments_of(params: &[String], args: &[&Ty]) -> BTreeMap<String, Ty> {
         .enumerate()
         .map(|(i, p)| (p.clone(), arg(i)))
         .collect()
+}
+
+/// Whether all of `ty` is known, where the type parameters of `sig` are not.
+fn is_written_type(ty: &Ty, sig: &Sig) -> bool {
+    let mut vars = Vec::new();
+    ty.free_vars(&mut vars);
+    let named = vars.iter().map(|v| (v.clone(), con("Any"))).collect();
+    is_determined(&ty.subst_vars(&named)) && vars.iter().all(|v| !sig.tparams.contains(v))
 }
 
 /// The name at the start of a simple expression, if it is one.
