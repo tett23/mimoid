@@ -1757,8 +1757,15 @@ pub(crate) fn lookup(name: &str) -> Option<Builder> {
             |_, x| not(p2(P::StrEq, a(x, 0), a(x, 1)))
         }
         "caml_string_compare" | "caml_bytes_compare" => compare_strings,
+        "caml_string_hash" => |_, x| app(crate::compare::STRING_HASH, vec![a(x, 0), a(x, 1)]),
 
-        // Group 3: arrays (`Array`; `runtime/array.c`). `caml_hash` is not in the table.
+        // Group 3: arrays (`Array`; `runtime/array.c`) and polymorphic hash (`caml_hash`).
+        "caml_hash" => |_, x| {
+            app(
+                crate::compare::HASH,
+                vec![a(x, 0), a(x, 1), a(x, 2), a(x, 3)],
+            )
+        },
         "%array_length" | "%floatarray_length" => |_, x| p1(P::ArrayLen, a(x, 0)),
         "%array_unsafe_get" | "%floatarray_unsafe_get" => |_, x| p2(P::ArrayGet, a(x, 0), a(x, 1)),
         "%array_safe_get" | "%floatarray_safe_get" => |_, x| {
