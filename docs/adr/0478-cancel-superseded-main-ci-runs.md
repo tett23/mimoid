@@ -1,6 +1,6 @@
 # ADR 0478: main への後続プッシュによる古い CI 実行の自動キャンセル
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

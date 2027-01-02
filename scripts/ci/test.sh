@@ -389,3 +389,77 @@ echo '            _ => Ok(Pat::Wild), // ADR 0307: a test' > "$tmp/fallbacks/lan
 sh "$ci_dir/check-lowering-fallbacks.sh" "$tmp/fallbacks"
 echo '            _ => Ok(Pat::Wild),' > "$tmp/fallbacks/languages/idris2/src/lower.rs"
 assert_fail "lowering fallbacks: an unmarked fallback" sh "$ci_dir/check-lowering-fallbacks.sh" "$tmp/fallbacks"
+
+# ADR 0478: cancel superseded main CI runs without cancelling nightly/release or reporting cancelled runs
+workflow_concurrency_field() {
+  wf_file=$1
+  wf_field=$2
+  awk -v key="$wf_field" '
+    /^concurrency:[[:space:]]*$/ { in_block = 1; next }
+    in_block && /^[^[:space:]]/ { in_block = 0 }
+    in_block && $0 ~ "^[[:space:]]+" key ":[[:space:]]*" {
+      sub("^[[:space:]]+" key ":[[:space:]]*", "")
+      sub(/[[:space:]]+$/, "")
+      print
+      exit
+    }
+  ' "$wf_file"
+}
+
+adr0478_i1_i2_ci_concurrency_cancels_superseded_pr_and_main() {
+  ci_yml="$repo_root/.github/workflows/ci.yml"
+  actual_group=$(workflow_concurrency_field "$ci_yml" "group")
+  actual_cancel=$(workflow_concurrency_field "$ci_yml" "cancel-in-progress")
+  assert_eq "adr0478_i1_i2_ci_concurrency_cancels_superseded_pr_and_main (group)" \
+    "\${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || format('ci-push-{0}', github.ref) }}" \
+    "$actual_group"
+  assert_eq "adr0478_i1_i2_ci_concurrency_cancels_superseded_pr_and_main (cancel-in-progress)" \
+    "\${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}" \
+    "$actual_cancel"
+}
+
+adr0478_i3_nightly_and_release_keep_no_cancel() {
+  nightly_yml="$repo_root/.github/workflows/nightly.yml"
+  release_yml="$repo_root/.github/workflows/compiler-release.yml"
+  docs_yml="$repo_root/.github/workflows/docs.yml"
+  assert_eq "adr0478_i3_nightly_and_release_keep_no_cancel (nightly group)" \
+    "nightly-\${{ github.ref }}" \
+    "$(workflow_concurrency_field "$nightly_yml" "group")"
+  assert_eq "adr0478_i3_nightly_and_release_keep_no_cancel (nightly cancel-in-progress)" \
+    "false" \
+    "$(workflow_concurrency_field "$nightly_yml" "cancel-in-progress")"
+  assert_eq "adr0478_i3_nightly_and_release_keep_no_cancel (compiler-release group)" \
+    "compiler-release-\${{ github.ref }}" \
+    "$(workflow_concurrency_field "$release_yml" "group")"
+  assert_eq "adr0478_i3_nightly_and_release_keep_no_cancel (compiler-release cancel-in-progress)" \
+    "\${{ github.event_name == 'pull_request' }}" \
+    "$(workflow_concurrency_field "$release_yml" "cancel-in-progress")"
+  assert_eq "adr0478_i3_nightly_and_release_keep_no_cancel (docs group)" \
+    "\${{ github.event_name == 'pull_request' && format('docs-pr-{0}', github.event.pull_request.number) || format('docs-run-{0}', github.run_id) }}" \
+    "$(workflow_concurrency_field "$docs_yml" "group")"
+  assert_eq "adr0478_i3_nightly_and_release_keep_no_cancel (docs cancel-in-progress)" \
+    "\${{ github.event_name == 'pull_request' }}" \
+    "$(workflow_concurrency_field "$docs_yml" "cancel-in-progress")"
+}
+
+adr0478_i4_a3_budget_report_skips_cancelled_runs() {
+  budget_yml="$repo_root/.github/workflows/budget-report.yml"
+  watches_ci=$(awk '
+    /^  workflow_run:[[:space:]]*$/ { in_wr = 1; next }
+    in_wr && /^  [^[:space:]]/ { in_wr = 0 }
+    in_wr && /^[[:space:]]+-[[:space:]]+CI[[:space:]]*$/ { print "yes"; exit }
+  ' "$budget_yml")
+  assert_eq "adr0478_i4_a3_budget_report_skips_cancelled_runs (workflow_run CI)" "yes" "$watches_ci"
+  has_cancel_guard=$(awk '
+    /^  report:[[:space:]]*$/ { in_report = 1; next }
+    in_report && /^  [^[:space:]]/ { in_report = 0 }
+    in_report && /^[[:space:]]+if:/ { in_if = 1 }
+    in_if && /^[[:space:]]+runs-on:/ { in_if = 0 }
+    in_if && /github\.event\.workflow_run\.conclusion != '\''cancelled'\''/ { print "yes"; exit }
+  ' "$budget_yml")
+  assert_eq "adr0478_i4_a3_budget_report_skips_cancelled_runs (conclusion != cancelled)" "yes" "$has_cancel_guard"
+}
+
+adr0478_i1_i2_ci_concurrency_cancels_superseded_pr_and_main
+adr0478_i3_nightly_and_release_keep_no_cancel
+adr0478_i4_a3_budget_report_skips_cancelled_runs
