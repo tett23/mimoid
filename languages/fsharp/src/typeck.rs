@@ -124,6 +124,80 @@ pub(crate) fn is_string_builder(path: &[String]) -> bool {
     path.iter().eq(["StringBuilder"])
 }
 
+pub(crate) const TEXT_READER: &str = "System.IO.TextReader";
+
+/// Whether `path` is `StringReader`, `IO.StringReader`, or `System.IO.StringReader`.
+pub(crate) fn is_string_reader(path: &[String]) -> bool {
+    let path = path.strip_prefix(&["System".to_owned()]).unwrap_or(path);
+    let path = path.strip_prefix(&["IO".to_owned()]).unwrap_or(path);
+    path.iter().eq(["StringReader"])
+}
+
+pub(crate) const UNICODE_CATEGORY: &str = "UnicodeCategory";
+
+/// The integer value of a `System.Globalization.UnicodeCategory` member.
+pub(crate) fn unicode_category_value(path: &[String]) -> Option<i64> {
+    let path = path.strip_prefix(&["System".to_owned()]).unwrap_or(path);
+    let path = path
+        .strip_prefix(&["Globalization".to_owned()])
+        .unwrap_or(path);
+    let [ty, member] = path else {
+        return None;
+    };
+    if ty != UNICODE_CATEGORY {
+        return None;
+    }
+    Some(match member.as_str() {
+        "UppercaseLetter" => 0,
+        "LowercaseLetter" => 1,
+        "TitlecaseLetter" => 2,
+        "ModifierLetter" => 3,
+        "OtherLetter" => 4,
+        "NonSpacingMark" => 5,
+        "SpacingCombiningMark" => 6,
+        "EnclosingMark" => 7,
+        "DecimalDigitNumber" => 8,
+        "LetterNumber" => 9,
+        "OtherNumber" => 10,
+        "SpaceSeparator" => 11,
+        "LineSeparator" => 12,
+        "ParagraphSeparator" => 13,
+        "Control" => 14,
+        "Format" => 15,
+        "Surrogate" => 16,
+        "PrivateUse" => 17,
+        "ConnectorPunctuation" => 18,
+        "DashPunctuation" => 19,
+        "OpenPunctuation" => 20,
+        "ClosePunctuation" => 21,
+        "InitialQuotePunctuation" => 22,
+        "FinalQuotePunctuation" => 23,
+        "OtherPunctuation" => 24,
+        "MathSymbol" => 25,
+        "CurrencySymbol" => 26,
+        "ModifierSymbol" => 27,
+        "OtherSymbol" => 28,
+        "OtherNotAssigned" => 29,
+        _ => return None,
+    })
+}
+
+/// Whether `path` is `Char.GetUnicodeCategory` or `System.Char.GetUnicodeCategory`.
+pub(crate) fn is_char_get_unicode_category(path: &[String]) -> bool {
+    path.strip_prefix(&["System".to_owned()])
+        .unwrap_or(path)
+        .iter()
+        .eq(["Char", "GetUnicodeCategory"])
+}
+
+/// Whether `path` is `String.IsNullOrEmpty` or `System.String.IsNullOrEmpty`.
+pub(crate) fn is_string_is_null_or_empty(path: &[String]) -> bool {
+    path.strip_prefix(&["System".to_owned()])
+        .unwrap_or(path)
+        .iter()
+        .eq(["String", "IsNullOrEmpty"])
+}
+
 pub(crate) const STRING_COMPARISON: &str = "StringComparison";
 
 /// The integer value of a `System.StringComparison` member.
@@ -216,6 +290,7 @@ pub(crate) fn builtin_enum_value(path: &[String]) -> Option<(&'static str, i64)>
         .or_else(|| string_split_options_value(path).map(|v| (STRING_SPLIT_OPTIONS, v)))
         .or_else(|| regex_options_value(path).map(|v| (REGEX_OPTIONS, v)))
         .or_else(|| number_styles_value(path).map(|v| (NUMBER_STYLES, v)))
+        .or_else(|| unicode_category_value(path).map(|v| (UNICODE_CATEGORY, v)))
 }
 
 pub(crate) const NUMBER_STYLES: &str = "NumberStyles";
@@ -257,6 +332,9 @@ pub(crate) fn number_styles_value(path: &[String]) -> Option<i64> {
 }
 
 pub(crate) const HASH_SET: &str = "System.Collections.Generic.HashSet";
+pub(crate) const RESIZE_ARRAY: &str = "System.Collections.Generic.List";
+pub(crate) const DICTIONARY: &str = "System.Collections.Generic.Dictionary";
+pub(crate) const ENUMERATOR: &str = "__Sequence.__Enumerator`1";
 
 /// Whether `path` is `HashSet`, `Generic.HashSet`, `Collections.Generic.HashSet`, or
 /// `System.Collections.Generic.HashSet` (with optional `` `1 `` generic arity suffix).
@@ -267,6 +345,32 @@ pub(crate) fn is_hash_set(path: &[String]) -> bool {
         .unwrap_or(path);
     let path = path.strip_prefix(&["Generic".to_owned()]).unwrap_or(path);
     matches!(path, [name] if name == "HashSet" || name == "HashSet`1")
+}
+
+/// Whether `path` is `ResizeArray` or `System.Collections.Generic.List`.
+pub(crate) fn is_resize_array(path: &[String]) -> bool {
+    if matches!(path, [name] if name == "ResizeArray" || name == "ResizeArray`1") {
+        return true;
+    }
+    let path = path.strip_prefix(&["System".to_owned()]).unwrap_or(path);
+    let path = path
+        .strip_prefix(&["Collections".to_owned()])
+        .unwrap_or(path);
+    matches!(
+        path,
+        [g, name] if g == "Generic" && (name == "List" || name == "List`1")
+    )
+}
+
+/// Whether `path` is `Dictionary`, `Generic.Dictionary`, `Collections.Generic.Dictionary`, or
+/// `System.Collections.Generic.Dictionary`.
+pub(crate) fn is_dictionary(path: &[String]) -> bool {
+    let path = path.strip_prefix(&["System".to_owned()]).unwrap_or(path);
+    let path = path
+        .strip_prefix(&["Collections".to_owned()])
+        .unwrap_or(path);
+    let path = path.strip_prefix(&["Generic".to_owned()]).unwrap_or(path);
+    matches!(path, [name] if name == "Dictionary" || name == "Dictionary`2")
 }
 
 /// Whether `path` is `Object.ReferenceEquals` or `System.Object.ReferenceEquals`.
@@ -382,6 +486,7 @@ pub(crate) fn char_predicate(path: &[String]) -> Option<&'static str> {
         "IsUpper" => Some("IsUpper"),
         "IsLower" => Some("IsLower"),
         "IsWhiteSpace" => Some("IsWhiteSpace"),
+        "IsControl" => Some("IsControl"),
         _ => None,
     }
 }
@@ -482,8 +587,26 @@ pub(crate) fn argument_of<'a>(ty: &'a Ty, con: &str) -> Option<&'a Ty> {
     }
 }
 
+/// The arguments of the type constructor `con` with two parameters.
+pub(crate) fn two_arguments_of<'a>(ty: &'a Ty, con: &str) -> Option<(&'a Ty, &'a Ty)> {
+    match ty {
+        Ty::App(f, b) => match &**f {
+            Ty::App(g, a) if **g == Ty::con(con) => Some((a, b)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 pub(crate) fn of(con: &str, arg: Ty) -> Ty {
     Ty::app(Ty::con(con), arg)
+}
+
+/// A parameter of a method or constructor, with whether it is `?optional`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ParamSpec {
+    pub(crate) name: String,
+    pub(crate) optional: bool,
 }
 
 /// A declared type.
@@ -492,8 +615,15 @@ struct TypeDef {
     params: Vec<String>,
     kind: Kind,
     /// The types of the members: a property has its type, a method is a function of its
-    /// arguments. An overloaded member has an undetermined type.
+    /// arguments. An overloaded member has an undetermined type here, with candidates in
+    /// `overloads`.
     members: BTreeMap<String, Scheme>,
+    /// Overload candidates for members with more than one declaration, in declaration order.
+    overloads: BTreeMap<String, Vec<Scheme>>,
+    /// Type parameters written on overload heads, parallel to `overloads`.
+    overload_written: BTreeMap<String, Vec<Vec<Ty>>>,
+    /// Parameter specs of methods (for optional parameters and named arguments).
+    member_param_specs: BTreeMap<String, Vec<ParamSpec>>,
     /// The types of the type parameters that the heads of the members write, in order (ADR 0326).
     written: BTreeMap<String, Vec<Ty>>,
     bases: Vec<Ty>,
@@ -537,6 +667,8 @@ fn split_written(ty: Ty, count: usize) -> (Vec<Ty>, Ty) {
 #[derive(Debug, Clone, Default)]
 struct FileTypes {
     values: BTreeMap<String, Scheme>,
+    /// Parameter specs of constructors and static methods, keyed by symbol.
+    param_specs: BTreeMap<String, Vec<ParamSpec>>,
     /// The types of the type parameters that the heads of the functions write, in order.
     written: BTreeMap<String, Vec<Ty>>,
     types: BTreeMap<String, TypeDef>,
@@ -547,6 +679,7 @@ struct FileTypes {
 impl FileTypes {
     fn extend(&mut self, other: FileTypes) {
         self.values.extend(other.values);
+        self.param_specs.extend(other.param_specs);
         self.written.extend(other.written);
         self.types.extend(other.types);
         self.data.extend(other.data);
@@ -578,6 +711,18 @@ impl Known<'_> {
             .types
             .get(path)
             .or_else(|| self.library.iter().find_map(|f| f.types.get(path)))
+    }
+
+    fn param_specs(&self, sym: &str) -> Option<&[ParamSpec]> {
+        self.inputs
+            .param_specs
+            .get(sym)
+            .map(Vec::as_slice)
+            .or_else(|| {
+                self.library
+                    .iter()
+                    .find_map(|f| f.param_specs.get(sym).map(Vec::as_slice))
+            })
     }
 }
 
@@ -659,6 +804,14 @@ impl<'a> Infer<'a> {
             .types
             .get(path)
             .or_else(|| self.known.type_def(path))
+    }
+
+    fn param_specs(&self, sym: &str) -> Option<&[ParamSpec]> {
+        self.file
+            .param_specs
+            .get(sym)
+            .map(Vec::as_slice)
+            .or_else(|| self.known.param_specs(sym))
     }
 
     fn local(&self, name: &str) -> Option<&Scheme> {
@@ -1341,14 +1494,25 @@ fn report_undetermined(path: &Path, table: &TypeTable) {
 fn module_paths(text: &str) -> Vec<ModulePath> {
     text.lines()
         .filter_map(|l| {
-            let mut words = l.split_whitespace().skip_while(|w| {
+            let code = l.split("//").next().unwrap_or(l);
+            let mut words = code.split_whitespace().skip_while(|w| {
                 ["private", "internal", "public", "rec"].contains(w) || w.starts_with("[<")
             });
             let keyword = words.next()?;
             if keyword != "module" && keyword != "namespace" {
                 return None;
             }
-            let name = words.find(|w| !["private", "internal", "public", "rec"].contains(w))?;
+            let mut rest =
+                words.skip_while(|w| ["private", "internal", "public", "rec"].contains(w));
+            let name = rest.next()?;
+            // A module abbreviation (`module S = Syntax`) aliases another module rather than
+            // defining one for other files; keep `module Inner =` blocks whose `=` ends the line.
+            if keyword == "module"
+                && let Some(next) = rest.next()
+                && ((next == "=" && rest.next().is_some()) || name.ends_with('='))
+            {
+                return None;
+            }
             Some(ModulePath::from_dotted(name.trim_end_matches('=')))
         })
         .collect()

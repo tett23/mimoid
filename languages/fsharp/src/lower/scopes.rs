@@ -5,8 +5,8 @@
 //! enclosing modules come next, from the inside, and those of the library are the last.
 
 use super::{
-    ActiveCase, CORE_CHUNKS, Case, FileScope, LowerCtx, Resolved, fsharp_core_chunk, is_rec_module,
-    nested_module,
+    ActiveCase, ActiveKind, CORE_CHUNKS, Case, FileScope, LowerCtx, Resolved, fsharp_core_chunk,
+    is_rec_module, nested_module,
 };
 use mimoid_lang_common::names::{
     ExportedName, LiteralValue, ModulePath, NameKind, qualified_symbol,
@@ -48,10 +48,18 @@ struct Opened {
     is_auto: bool,
 }
 
+/// A module abbreviation `module M = A.B` in scope after `from`.
+#[derive(Debug, Clone)]
+struct ModuleAlias {
+    from: usize,
+    target: ModulePath,
+}
+
 #[derive(Debug, Clone, Default)]
 struct Declarations {
     names: BTreeMap<String, Vec<Declared>>,
     opened: Vec<Opened>,
+    aliases: BTreeMap<String, Vec<ModuleAlias>>,
 }
 
 /// The declarations of this file.
@@ -109,6 +117,24 @@ impl FileNames {
         let module = self.modules.entry(module.clone()).or_default();
         module.opened.push(opened);
         module.opened.sort_by_key(|o| o.from);
+    }
+
+    fn declare_alias(&mut self, module: &ModulePath, name: &str, alias: ModuleAlias) {
+        let aliases = &mut self.modules.entry(module.clone()).or_default().aliases;
+        let entries = aliases.entry(name.to_owned()).or_default();
+        entries.push(alias);
+        entries.sort_by_key(|a| a.from);
+    }
+
+    fn last_alias(&self, module: &ModulePath, name: &str, here: usize) -> Option<&ModulePath> {
+        self.modules
+            .get(module)?
+            .aliases
+            .get(name)?
+            .iter()
+            .rev()
+            .find(|a| a.from < here)
+            .map(|a| &a.target)
     }
 
     fn names(&self, module: &ModulePath, name: &str) -> &[Declared] {
@@ -236,6 +262,13 @@ impl LowerCtx {
         Rc::make_mut(&mut self.file_names).open(&self.module_path, opened);
     }
 
+    /// Register a module abbreviation `module alias = target` in the current module.
+    pub(crate) fn declare_module_abbrev(&mut self, alias: &str, from: usize, target: ModulePath) {
+        let names = Rc::make_mut(&mut self.file_names);
+        let from = names.from(from);
+        names.declare_alias(&self.module_path, alias, ModuleAlias { from, target });
+    }
+
     /// `module` and the `[<AutoOpen>]` modules in it, the last one first.
     pub(super) fn with_auto_opened(&self, module: ModulePath) -> Vec<ModulePath> {
         let auto = self.auto_opened(&module);
@@ -315,6 +348,14 @@ impl LowerCtx {
             p
         };
         let near = self.levels().flat_map(|level| {
+            let alias = self
+                .file_names
+                .last_alias(&level, first, self.here)
+                .map(|target| {
+                    let mut p = target.clone();
+                    p.0.extend(qualifier[1..].iter().cloned());
+                    p
+                });
             let nested = self.file_names.nested.get(&level.child(first));
             let from = nested.copied().unwrap_or(0);
             let own = relative(&level);
@@ -327,7 +368,10 @@ impl LowerCtx {
             found.sort_by_key(|(from, _)| std::cmp::Reverse(*from));
             let others = self.auto_opened(&level).into_iter();
             let others = others.map(|m| relative(&m)).collect::<Vec<_>>();
-            found.into_iter().map(|(_, m)| m).chain(others)
+            alias
+                .into_iter()
+                .chain(found.into_iter().map(|(_, m)| m))
+                .chain(others)
         });
         let stripped = match qualifier {
             [a, b, c, rest @ ..]
@@ -413,7 +457,14 @@ impl LowerCtx {
                 let is_function = |n: &&ExportedName| n.symbol == case.fn_sym;
                 let function = names.iter().find(is_function);
                 (private || function.is_some_and(|f| f.public)).then(|| Found {
-                    resolved: case.ctor.clone().map(ctor),
+                    resolved: match &case.kind {
+                        ActiveKind::Choice {
+                            ctor: sym,
+                            tag,
+                            arity,
+                        } => Some(ctor((sym.clone(), *tag, *arity))),
+                        ActiveKind::Partial | ActiveKind::Single => None,
+                    },
                     active: Some(case.clone()),
                     ..found
                 })
@@ -438,12 +489,15 @@ impl LowerCtx {
                     let NameKind::Function { arity } = f.kind else {
                         return None;
                     };
-                    let ctor = match self.env.lookup(module, name) {
-                        _ if f.name.ends_with("|_|)") => None,
+                    let kind = match self.env.lookup(module, name) {
+                        _ if f.name.ends_with("|_|)") => ActiveKind::Partial,
+                        _ if f.name == format!("(|{name}|)") => ActiveKind::Single,
                         Some(case) => match case.kind {
-                            NameKind::Constructor { tag, arity } => {
-                                Some((case.symbol.clone(), tag, arity))
-                            }
+                            NameKind::Constructor { tag, arity } => ActiveKind::Choice {
+                                ctor: case.symbol.clone(),
+                                tag,
+                                arity,
+                            },
                             _ => return None,
                         },
                         None => return None,
@@ -451,7 +505,7 @@ impl LowerCtx {
                     Some(ActiveCase {
                         fn_sym: f.symbol.clone(),
                         params: arity,
-                        ctor,
+                        kind,
                     })
                 }),
             _ => None,
@@ -511,7 +565,18 @@ impl LowerCtx {
         } else {
             Usage::Expression
         };
-        self.find(path, usage)?.literal
+        if let Some(found) = self.find(path, usage) {
+            return found.literal;
+        }
+        let [alias, rest @ ..] = path else {
+            return None;
+        };
+        if rest.is_empty() {
+            return None;
+        }
+        let mut expanded = self.type_abbrevs.get(alias)?.clone();
+        expanded.extend(rest.iter().cloned());
+        self.find(&expanded, usage)?.literal
     }
 
     /// The case `name` of an active pattern (ADR 0063).

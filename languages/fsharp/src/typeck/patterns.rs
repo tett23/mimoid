@@ -2,12 +2,12 @@
 
 use super::syntax::constant;
 use super::{
-    ARRAY, BIGINT, BOOL, CHAR, CULTURE_INFO, EXN, FLOAT, FLOAT32, HASH_SET, INT, Infer, Kind, LAZY,
-    LIST, NUMBER_STYLES, OBJ, OPTION, REF, REGEX, REGEX_OPTIONS, RESULT, SEQ, STRING,
-    STRING_COMPARISON, STRING_SPLIT_OPTIONS, Scheme, TESTED, UNIT, VALUE_OPTION,
-    builtin_enum_value, is_regex, of, tuple,
+    ARRAY, BIGINT, BOOL, CHAR, CULTURE_INFO, DICTIONARY, EXN, FLOAT, FLOAT32, HASH_SET, INT, Infer,
+    Kind, LAZY, LIST, NUMBER_STYLES, OBJ, OPTION, REF, REGEX, REGEX_OPTIONS, RESIZE_ARRAY, RESULT,
+    SEQ, STRING, STRING_BUILDER, STRING_COMPARISON, STRING_SPLIT_OPTIONS, Scheme, TESTED,
+    TEXT_READER, UNICODE_CATEGORY, UNIT, VALUE_OPTION, builtin_enum_value, is_regex, of, tuple,
 };
-use crate::lower::ActiveCase;
+use crate::lower::{ActiveCase, ActiveKind};
 use crate::lower::{
     exception_type, find_first_token_kind, is_array_form, is_list_form, is_unit_form,
     only_child_rule, operator_name, type_key,
@@ -66,13 +66,20 @@ fn known_type(name: &str) -> Option<(&'static str, usize)> {
         "seq" | "IEnumerable" => (SEQ, 1),
         "ref" => (REF, 1),
         "Lazy" => (LAZY, 1),
+        "StringBuilder" => (STRING_BUILDER, 0),
         "StringComparison" => (STRING_COMPARISON, 0),
         "StringSplitOptions" => (STRING_SPLIT_OPTIONS, 0),
         "Regex" => (REGEX, 0),
         "RegexOptions" => (REGEX_OPTIONS, 0),
         "NumberStyles" => (NUMBER_STYLES, 0),
         "CultureInfo" => (CULTURE_INFO, 0),
+        "TextReader" | "StringReader" => (TEXT_READER, 0),
+        "StringWriter" => ("System.IO.StringWriter", 0),
+        "TextWriter" => ("System.IO.TextWriter", 0),
+        "UnicodeCategory" => (UNICODE_CATEGORY, 0),
         "HashSet" => (HASH_SET, 1),
+        "ResizeArray" => (RESIZE_ARRAY, 1),
+        "Dictionary" => (DICTIONARY, 2),
         "Result" => (RESULT, 2),
         "Map" => ("Map", 2),
         "Set" => ("Set", 1),
@@ -357,7 +364,11 @@ impl Infer<'_> {
             return;
         };
         let name = head.collect_text().trim().to_owned();
-        if let Some(case) = self.names.active_case(&name) {
+        if let Some(case) = self
+            .names
+            .active_case(&name)
+            .or_else(|| self.local_active_case(&name))
+        {
             return self.active_pattern(n, &name, &case, &args, t);
         }
         let ctor = self.constructor(&split_path(&name)).or_else(|| {
@@ -384,6 +395,43 @@ impl Infer<'_> {
         }
     }
 
+    fn local_active_case(&mut self, name: &str) -> Option<ActiveCase> {
+        if name.contains('.') {
+            return None;
+        }
+        let partial_key = format!("(|{name}|_|)");
+        if let Some(scheme) = self.local(&partial_key) {
+            let mut cur = self.s.shallow(&scheme.ty);
+            let mut params = 0usize;
+            while let Ty::Pi { cod, .. } = cur {
+                params += 1;
+                let next = self.s.shallow(&cod);
+                if next.head_con() == Some(OPTION) {
+                    break;
+                }
+                cur = next;
+            }
+            return Some(ActiveCase {
+                fn_sym: partial_key,
+                params: params.max(1),
+                kind: ActiveKind::Partial,
+            });
+        }
+        let single_key = format!("(|{name}|)");
+        let scheme = self.local(&single_key)?;
+        let mut cur = self.s.shallow(&scheme.ty);
+        let mut params = 0usize;
+        while let Ty::Pi { cod, .. } = cur {
+            params += 1;
+            cur = self.s.shallow(&cod);
+        }
+        Some(ActiveCase {
+            fn_sym: single_key,
+            params: params.max(1),
+            kind: ActiveKind::Single,
+        })
+    }
+
     /// The case `name` of an active pattern (ADR 0063): the function takes the arguments and
     /// the matched value, and returns the cases, or an option when the pattern is partial.
     fn active_pattern(
@@ -395,7 +443,11 @@ impl Infer<'_> {
         t: &Ty,
     ) {
         let name = name.rsplit('.').next().unwrap_or(name).trim();
-        let mut f = match self.value(&case.fn_sym).cloned() {
+        let mut f = match self
+            .local(&case.fn_sym)
+            .cloned()
+            .or_else(|| self.value(&case.fn_sym).cloned())
+        {
             Some(scheme) => scheme.instantiate(&mut self.s),
             None => Ty::Undetermined,
         };
@@ -412,13 +464,23 @@ impl Infer<'_> {
             };
         }
         let f = self.s.shallow(&f);
-        let index = match f.head_con().and_then(|c| c.strip_prefix("active:")) {
-            Some(cases) => cases.split('|').skip(1).position(|c| c == name),
-            None => Some(0),
+        let part = match case.kind {
+            ActiveKind::Choice { .. } => {
+                let index = match f.head_con().and_then(|c| c.strip_prefix("active:")) {
+                    Some(cases) => cases.split('|').skip(1).position(|c| c == name),
+                    None => Some(0),
+                };
+                index
+                    .and_then(|i| f.spine().1.get(i).map(|&p| p.clone()))
+                    .unwrap_or(Ty::Undetermined)
+            }
+            ActiveKind::Partial => {
+                let part = self.s.fresh();
+                self.same(n, &f, &of(OPTION, part.clone()));
+                self.s.shallow(&part)
+            }
+            ActiveKind::Single => f,
         };
-        let part = index
-            .and_then(|i| f.spine().1.get(i).map(|&p| p.clone()))
-            .unwrap_or(Ty::Undetermined);
         for p in args.iter().skip(before) {
             self.pattern(p, &part);
         }
@@ -485,9 +547,9 @@ impl Infer<'_> {
         } else if is_unit_form(n) {
             self.same(n, t, &Ty::con(UNIT));
         } else if let Some(name) = n.child_rule("IdentTok") {
-            // `?x` is an optional argument.
+            // `?x` is an optional argument: parameter slot type is `t`, local is `t option`.
             let name = name.collect_text().trim().to_owned();
-            self.bind(&name, &Ty::Undetermined);
+            self.bind(&name, &of(OPTION, t.clone()));
         }
     }
 
@@ -534,7 +596,11 @@ impl Infer<'_> {
     /// A name in a pattern: a literal, a constructor without fields, or a variable.
     fn named_pattern(&mut self, n: &CstNode, name: &str, t: &Ty) {
         let path = split_path(name);
-        if let Some(case) = self.names.active_case(name) {
+        if let Some(case) = self
+            .names
+            .active_case(name)
+            .or_else(|| self.local_active_case(name))
+        {
             return self.active_pattern(n, name, &case, &[], t);
         }
         if let Some(ty) = self.literal(&path) {
@@ -590,12 +656,17 @@ impl Infer<'_> {
             return self.builtin_enum_member(path).map(|(ty, _)| Ty::con(ty));
         };
         if let Some((_, qualifier)) = path.split_last()
-            && let Some(p) = self.find_type(qualifier)
-            && self
-                .type_def(&p)
-                .is_some_and(|d| matches!(d.kind, Kind::Enum))
+            && let Some(mut p) = self.find_type(qualifier)
         {
-            return Some(Ty::con(&p));
+            while let Some(def) = self.type_def(&p) {
+                match &def.kind {
+                    Kind::Enum => return Some(Ty::con(&p)),
+                    Kind::Abbreviation(Ty::Con(target)) if target != &p => {
+                        p = target.clone();
+                    }
+                    _ => break,
+                }
+            }
         }
         Some(match value {
             LiteralValue::Int(_) => self.declared_type(path).unwrap_or_else(|| Ty::con(INT)),

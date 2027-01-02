@@ -307,8 +307,14 @@ fn adr0051_i1_headerless_file_is_reported() {
 }
 
 #[test]
-fn adr0051_i1_nested_module_is_reported() {
-    adr0051_assert_unsupported("module A\n\nmodule B = List\n", 3, 1, "ModuleDefn");
+fn adr0051_i1_module_abbreviation_is_lowered() {
+    let m = compile_one(
+        "Adr0051.fs",
+        "module A\n\nmodule B = List\n\nlet f xs = B.length xs\n",
+        false,
+    )
+    .expect("module abbreviation is lowered");
+    assert!(m.funcs.iter().any(|f| f.name == "A__f"));
 }
 
 #[test]
@@ -451,16 +457,16 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
 #[test]
 fn adr0051_i3_first_of_two_unsupported_is_reported() {
     adr0051_assert_unsupported(
-        "module A\n\nexception Boom = Bang\n\nmodule B =\n    let f x = x\n",
+        "module A\n\nexception Boom = Bang\n\nextern int puts(string s)\n",
         3,
         1,
         "ExceptionDefn",
     );
     adr0051_assert_unsupported(
-        "module A\n\nmodule B = List\n\nexception Boom = Bang\n",
+        "module A\n\nextern int puts(string s)\n\nexception Boom = Bang\n",
         3,
         1,
-        "ModuleDefn",
+        "ExternDecl",
     );
 }
 

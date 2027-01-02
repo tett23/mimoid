@@ -52,10 +52,6 @@ fn declarations_without_a_lowering_are_errors() {
         ("let f n =\n  let rec §x = n\n  x", "Binding"),
         ("§open type System.Math", "OpenDecl"),
         ("exception E of int\n§exception F = E", "ExceptionDefn"),
-        (
-            "§exception E of int with\n  member _.X = 1",
-            "ExceptionDefn",
-        ),
     ];
     for (source, rule) in cases {
         assert_error(source, &format!("unsupported declaration `{rule}`"));
@@ -85,10 +81,6 @@ fn members_without_a_lowering_are_errors() {
         let source = format!("type T() =\n  {members}");
         assert_error(&source, &format!("unsupported member of a type: {what}"));
     }
-    assert_error(
-        "type T() =\n  member _.A(x: int) = x\n  §member _.A(x: string) = 0",
-        "unsupported overloaded member `A`",
-    );
     assert_error(
         "let size x = x + 1\ntype T() =\n  let §size x = x + 2\n  member _.F(x: int) = size x",
         "unsupported function `size` of a class in its members",

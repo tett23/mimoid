@@ -1110,6 +1110,26 @@ module __Sequence =
         match step with
         | Delayed (compute, rest, stop) -> Item (__guard stop compute, rest, stop)
         | _ -> step
+    type __Enumerator<'T>(s: seq<'T>) =
+        let mutable next = fun () -> __open s
+        let mutable cur : 'T = __mimoid_cast 0
+        let mutable stop = __noStop
+        member _.MoveNext() =
+            match __settle (next ()) with
+            | Item (x, rest, s) ->
+                cur <- x
+                next <- rest
+                stop <- s
+                true
+            | _ ->
+                stop <- __noStop
+                false
+        member _.Current = cur
+        interface System.IDisposable with
+            member _.Dispose() =
+                stop ()
+                stop <- __noStop
+    let __getEnumerator (s: seq<'T>) = __Enumerator s
 
     let fold f acc s =
         let rec go acc step =
@@ -1520,6 +1540,8 @@ module Array =
     let sumBy proj arr = fold (fun a x -> a + proj x) 0 arr
     let min arr = reduce (fun a x -> if x < a then x else a) arr
     let max arr = reduce (fun a x -> if x > a then x else a) arr
+    module Parallel =
+        let map f arr = map f arr
 
 module Seq =
     let empty = __mimoid_seq_empty (fun () -> __Sequence.__end ())
