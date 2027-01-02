@@ -44,7 +44,7 @@ mod unmatched;
 pub(crate) use handler::{clause_block, handler_ops};
 use unmatched::Places;
 
-const KOKA_GRAMMAR: &str = include_str!("../grammar/Koka.hpeg");
+pub(crate) const KOKA_GRAMMAR: &str = include_str!("../grammar/Koka.hpeg");
 const KOKA_TRIVIA: &[&str] = &[
     "Spaces",
     "Newline",
@@ -113,9 +113,21 @@ pub const FRONTEND: ModuleFrontend = ModuleFrontend {
 };
 
 pub fn parse(source: &str) -> Result<CstNode, String> {
-    let mut root = grammar()?.parse_cst(source, KOKA_TRIVIA)?.cst;
+    parse_tree(source).map(expand_sections)
+}
+
+/// The tree of `source` as the grammar gives it, before the operator sections are expanded.
+///
+/// # Errors
+/// If the grammar does not accept `source`.
+pub fn parse_tree(source: &str) -> Result<CstNode, String> {
+    Ok(grammar()?.parse_cst(source, KOKA_TRIVIA)?.cst)
+}
+
+/// The tree that the lowering reads, from one that the grammar gave.
+pub(crate) fn expand_sections(mut root: CstNode) -> CstNode {
     operator_section::expand(&mut root);
-    Ok(root)
+    root
 }
 
 const CONTEXT_WILDCARD_HOLE: &str = "ContextWildcardHole";
