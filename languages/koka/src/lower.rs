@@ -2911,9 +2911,9 @@ impl LowerCtx {
                 )));
             }
             if plan_args.is_empty()
-                && let Some(literal) = self.caller_module_constant(&sym)
+                && let Some(constant) = self.caller_compilation_constant(&sym, node)
             {
-                return Ok(TypedExpr::text(literal));
+                return Ok(constant);
             }
             self.check_extern(node, &sym)?;
             let sym = self.maybe_tester_sym(&sym);
@@ -3052,13 +3052,31 @@ impl LowerCtx {
         Ok(TypedExpr::scalar(self.operate(label.to_owned(), args)))
     }
 
-    /// Koka resolves its compilation constant at the use site (ADR 0381).
-    fn caller_module_constant(&self, sym: &str) -> Option<FrontendExpr> {
-        static SYMBOL: OnceLock<String> = OnceLock::new();
-        let module_constant = SYMBOL.get_or_init(|| {
-            qualified_symbol(&ModulePath::from_dotted("std/core/debug"), "file/kk-module")
+    /// Koka resolves its compilation constants at the use site (ADR 0381).
+    fn caller_compilation_constant(&self, sym: &str, node: &CstNode) -> Option<TypedExpr> {
+        static SYMBOLS: OnceLock<[String; 3]> = OnceLock::new();
+        let [module_constant, file_constant, line_constant] = SYMBOLS.get_or_init(|| {
+            let debug = ModulePath::from_dotted("std/core/debug");
+            [
+                qualified_symbol(&debug, "file/kk-module"),
+                qualified_symbol(&debug, "file/kk-file"),
+                qualified_symbol(&debug, "file/kk-line"),
+            ]
         });
-        (sym == module_constant).then(|| str_lit(self.source_module_name.as_ref()))
+        if sym == module_constant {
+            Some(TypedExpr::text(str_lit(self.source_module_name.as_ref())))
+        } else if sym == file_constant {
+            Some(TypedExpr::text(str_lit(format!(
+                "{}.kk",
+                self.source_module_name
+            ))))
+        } else if sym == line_constant {
+            Some(TypedExpr::scalar(exact::lit(
+                i128::try_from(node.span.start.line).unwrap_or(0),
+            )))
+        } else {
+            None
+        }
     }
 
     /// The value the type checker selected for an implicit parameter or a function name used
@@ -3093,9 +3111,9 @@ impl LowerCtx {
             } => {
                 if *value
                     && args.is_empty()
-                    && let Some(literal) = self.caller_module_constant(sym)
+                    && let Some(constant) = self.caller_compilation_constant(sym, node)
                 {
-                    return Ok(literal);
+                    return Ok(constant.expr);
                 }
                 self.check_extern(node, sym)?;
                 let sym_owned = self.maybe_tester_sym(sym);
@@ -3431,8 +3449,8 @@ impl LowerCtx {
                 }
                 Resolved::EffectOp(label) => Ok(TypedExpr::scalar(self.operate(label, Vec::new()))),
                 Resolved::Func { sym } => {
-                    if let Some(literal) = self.caller_module_constant(&sym) {
-                        return Ok(TypedExpr::text(literal));
+                    if let Some(constant) = self.caller_compilation_constant(&sym, ic) {
+                        return Ok(constant);
                     }
                     self.check_extern(ic, &sym)?;
                     let sym = self.maybe_tester_sym(&sym);
