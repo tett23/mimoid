@@ -5,6 +5,7 @@ mod externs;
 pub mod files;
 pub mod gate;
 mod labels;
+pub mod library;
 pub mod lower;
 mod numbers;
 #[doc(hidden)]

@@ -1,1 +1,2 @@
 languages/haskell/lib/**/*.cst binary linguist-generated
+languages/*/trees/**/*.cst binary linguist-generated

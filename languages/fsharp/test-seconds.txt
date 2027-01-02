@@ -8,6 +8,7 @@ adr0312 7
 adr0325 7
 adr0316 6
 adr0329 6
+adr0484 6
 adr0079 5
 adr0298 5
 adr0303 5
@@ -30,5 +31,6 @@ adr0060 2
 adr0063 2
 adr0196 2
 adr0229 2
+adr0484_i4 2
 literal_escapes 2
 unsupported 2

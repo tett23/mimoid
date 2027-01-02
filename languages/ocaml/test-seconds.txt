@@ -4,6 +4,7 @@ adr0311 101
 adr0256 50
 adr0285 44
 adr0277 25
+adr0484 18
 adr0286 16
 adr0059 15
 e2e 15
@@ -32,6 +33,7 @@ adr0107 3
 literal_escapes 3
 adr0281 2
 adr0308 2
+adr0484_i4 2
 adr0146 1
 adr0196 1
 adr0227 1

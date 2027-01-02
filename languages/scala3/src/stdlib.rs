@@ -1,7 +1,8 @@
 //! Embedded Scala 3 standard library core compiled from `languages/scala3/lib/` (ADR 0072).
 
-use crate::lower::{compile_source, parse};
+use crate::lower::{SCALA3_GRAMMAR, compile_source, parse_tree};
 use mimoid::frontend_ir::{FrontendCoreModule, FrontendCtor, FrontendExpr, FrontendFunc};
+use mimoid_lang_common::library_tree::LibraryTrees;
 use mimoid_lang_common::names::{ExportedName, ModuleEntry, ModuleInterface, ModulePath, NameEnv};
 use mimoid_lang_common::peghs::CstNode;
 use std::collections::{BTreeMap, BTreeSet};
@@ -73,6 +74,27 @@ pub const EMBEDDED: &[(&str, &str)] = &[
     ),
 ];
 
+/// The files below `trees`, which `cargo run --example gen_library_trees` writes (ADR 0484).
+pub fn library_trees() -> &'static LibraryTrees {
+    static TREES: OnceLock<LibraryTrees> = OnceLock::new();
+    TREES.get_or_init(|| {
+        LibraryTrees::new(
+            SCALA3_GRAMMAR,
+            include!(concat!(env!("OUT_DIR"), "/library_trees.rs")),
+        )
+    })
+}
+
+/// The name of the tree of a file of [`EMBEDDED`].
+fn tree_name(rel: &str) -> &str {
+    rel.strip_suffix(".scala").unwrap_or(rel)
+}
+
+/// The texts that have a tree, by the name of the tree.
+pub fn library_texts() -> impl Iterator<Item = (&'static str, &'static str)> {
+    EMBEDDED.iter().map(|(rel, src)| (tree_name(rel), *src))
+}
+
 pub(crate) const STDLIB_INPUT_BASE: usize = 10_000;
 
 struct ParsedLib {
@@ -89,7 +111,10 @@ fn parsed_lib() -> Result<&'static ParsedLib, String> {
             let mut all_symbols = BTreeSet::new();
             let mut csts = Vec::with_capacity(EMBEDDED.len());
             for (i, (rel, src)) in EMBEDDED.iter().enumerate() {
-                let cst = parse(src).map_err(|e| format!("stdlib {rel}: {e}"))?;
+                let mut cst = library_trees()
+                    .read_or_parse(tree_name(rel), src, &mut parse_tree)
+                    .map_err(|e| format!("stdlib {rel}: {e}"))?;
+                crate::comprehensions::rewrite(&mut cst);
                 let mut iface =
                     crate::lower::collect_interface(Path::new(rel), &cst, STDLIB_INPUT_BASE + i)
                         .map_err(|e| format!("stdlib {rel}: {e}"))?;

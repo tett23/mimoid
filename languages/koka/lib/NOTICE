@@ -9,6 +9,11 @@ the LICENSE file of this directory (copied from the same commit). mimoid-koka
 embeds these sources in its executable and compiles them as the Koka standard
 library (docs/adr/0058-koka-standard-library-from-source-and-top-level-values.md).
 
+Generated: mimoid-koka also embeds the files below languages/koka/trees, the
+syntax trees of these modules (docs/adr/0484). They are made from these sources
+and are under the same license. The tree of std/text/parse is made after mimoid
+changes its function starts-with (languages/koka/src/stdlib.rs).
+
 Not copied: std/time/timezone.kk and std/time/ut1.kk (the Koka frontend of
 mimoid does not parse them), and the modules outside std/core, std/num,
 std/os, std/data, std/time and std/text/parse.

@@ -490,6 +490,26 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: sh scripts/fetch-libpeghs.sh
+      - name: Cache Koka stdlib
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            languages/koka/lib/std
+            languages/koka/lib/LICENSE
+            languages/koka/lib/.fetched-rev
+          key: ${{ runner.os }}-koka-lib-6ae3355
+      - name: Cache OCaml stdlib
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            languages/ocaml/lib/stdlib
+            languages/ocaml/lib/LICENSE
+            languages/ocaml/lib/.fetched-rev
+          key: ${{ runner.os }}-ocaml-lib-5.5.2-mli
+      - name: Fetch Koka and OCaml stdlibs (root ADR 0484)
+        run: |
+          sh scripts/fetch-lang-libs.sh koka
+          sh scripts/fetch-lang-libs.sh ocaml
       - name: Check out pinned dotfiles budget checker
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

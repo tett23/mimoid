@@ -3,20 +3,21 @@
 //! The sources of koka-lang/koka `6ae3355` (`lib/std`, Apache License 2.0, see
 //! `languages/koka/lib/NOTICE`) are embedded in the executable. A program gets the modules it
 //! imports, transitively, and `std/core`, which every module outside `std/core` imports
-//! implicitly; a module an input defines is taken from the input instead (`I4`). A library
-//! module is parsed once per process, when a program first needs it.
+//! implicitly; a module an input defines is taken from the input instead (`I4`). The
+//! syntax tree of a library module, made ahead of time (ADR 0484), is read once per process,
+//! when a program first needs it.
 
-use mimoid_lang_common::names::{
-    ExportedName, LiteralValue, ModuleEntry, ModuleInterface, ModulePath, NameEnv, NameKind,
-    TypeMemberExport,
-};
-use mimoid_lang_common::peghs::{CstNode, Pos, Span};
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use crate::library::library_trees;
+use crate::lower::{expand_sections, parse_tree};
+use mimoid_lang_common::names::{ModuleInterface, ModulePath, NameEnv};
+use mimoid_lang_common::peghs::CstNode;
+use std::collections::BTreeSet;
+use std::path::Path;
 use std::sync::OnceLock;
 
-/// The embedded modules: the module path and the source.
-pub(crate) const EMBEDDED: &[(&str, &str)] = &[
+/// The embedded modules: the module path and the source. A `const` would be in the executable once
+/// for each part of the crate that the compiler makes separately.
+pub(crate) static EMBEDDED: &[(&str, &str)] = &[
     ("std/core", include_str!("../lib/std/core.kk")),
     ("std/core/bool", include_str!("../lib/std/core/bool.kk")),
     ("std/core/bslice", include_str!("../lib/std/core/bslice.kk")),
@@ -156,6 +157,11 @@ fn source(i: usize) -> String {
     text.replacen(STARTS_WITH, STARTS_WITH_AGAIN, 1) + STARTS_WITH_HELPERS
 }
 
+/// The texts that have a tree (ADR 0484), by the name of the module.
+pub fn library_texts() -> impl Iterator<Item = (&'static str, String)> {
+    (0..EMBEDDED.len()).map(|i| (EMBEDDED[i].0, source(i)))
+}
+
 /// The module every module outside `std/core` imports implicitly.
 pub(crate) const CORE: &str = "std/core";
 
@@ -164,7 +170,7 @@ pub(crate) fn input_index(i: usize) -> usize {
     10_000 + i
 }
 
-/// One parsed library module.
+/// One library module, with its tree.
 pub(crate) struct LibModule {
     pub(crate) index: usize,
     pub(crate) path: ModulePath,
@@ -185,282 +191,18 @@ pub(crate) fn find(path: &ModulePath) -> Option<usize> {
     EMBEDDED.iter().position(|(p, _)| *p == want)
 }
 
-fn cache_dir() -> Option<&'static PathBuf> {
-    static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
-    DIR.get_or_init(|| {
-        let exe = std::env::current_exe().ok()?;
-        let meta = std::fs::metadata(&exe).ok()?;
-        let mtime = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map_or(0, |d| d.as_nanos());
-        let dir = std::env::temp_dir().join(format!(
-            "mimoid-koka-stdlib-v1-{}-{mtime}-{}",
-            meta.len(),
-            EMBEDDED.len()
-        ));
-        std::fs::create_dir_all(&dir).ok()?;
-        Some(dir)
-    })
-    .as_ref()
-}
-
-struct BinWriter(Vec<u8>);
-
-impl BinWriter {
-    fn u8(&mut self, v: u8) {
-        self.0.push(v);
-    }
-    fn bool(&mut self, v: bool) {
-        self.u8(u8::from(v));
-    }
-    fn u32(&mut self, v: u32) {
-        self.0.extend_from_slice(&v.to_le_bytes());
-    }
-    fn usize(&mut self, v: usize) {
-        self.0.extend_from_slice(&(v as u64).to_le_bytes());
-    }
-    fn str(&mut self, s: &str) {
-        self.usize(s.len());
-        self.0.extend_from_slice(s.as_bytes());
-    }
-    fn opt_str(&mut self, s: &Option<String>) {
-        match s {
-            Some(v) => {
-                self.u8(1);
-                self.str(v);
-            }
-            None => self.u8(0),
-        }
-    }
-    fn pos(&mut self, p: Pos) {
-        self.usize(p.offset);
-        self.usize(p.line);
-        self.usize(p.column);
-    }
-    fn cst(&mut self, n: &CstNode) {
-        self.bool(n.is_token);
-        self.str(&n.kind);
-        self.opt_str(&n.label);
-        self.str(&n.text);
-        self.pos(n.span.start);
-        self.pos(n.span.end);
-        self.usize(n.children.len());
-        for c in &n.children {
-            self.cst(c);
-        }
-    }
-    fn mod_path(&mut self, p: &ModulePath) {
-        self.usize(p.0.len());
-        for seg in &p.0 {
-            self.str(seg);
-        }
-    }
-    fn iface(&mut self, iface: &ModuleInterface) {
-        self.usize(iface.input_index);
-        self.usize(iface.modules.len());
-        for m in &iface.modules {
-            self.mod_path(&m.path);
-            self.usize(m.names.len());
-            for n in &m.names {
-                self.str(&n.name);
-                self.str(&n.symbol);
-                match n.kind {
-                    NameKind::Function { arity } => {
-                        self.u8(0);
-                        self.usize(arity);
-                    }
-                    NameKind::Value => self.u8(1),
-                    NameKind::Constructor { tag, arity } => {
-                        self.u8(2);
-                        self.u32(tag);
-                        self.usize(arity);
-                    }
-                    NameKind::Module => self.u8(3),
-                    // Only OCaml lists fields.
-                    NameKind::Field { .. } => unreachable!("a record field of Koka"),
-                }
-                self.bool(n.public);
-            }
-            self.usize(m.includes.len());
-            for inc in &m.includes {
-                self.mod_path(inc);
-            }
-            self.bool(m.auto_open);
-            self.bool(m.suffix_includes);
-        }
-    }
-}
-
-struct BinReader<'a>(&'a [u8]);
-
-impl<'a> BinReader<'a> {
-    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
-        if self.0.len() < n {
-            return None;
-        }
-        let (head, tail) = self.0.split_at(n);
-        self.0 = tail;
-        Some(head)
-    }
-    fn u8(&mut self) -> Option<u8> {
-        Some(self.take(1)?[0])
-    }
-    fn bool(&mut self) -> Option<bool> {
-        Some(self.u8()? != 0)
-    }
-    fn u32(&mut self) -> Option<u32> {
-        Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
-    }
-    fn usize(&mut self) -> Option<usize> {
-        Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?) as usize)
-    }
-    fn str(&mut self) -> Option<String> {
-        let len = self.usize()?;
-        let bytes = self.take(len)?;
-        std::str::from_utf8(bytes).ok().map(ToOwned::to_owned)
-    }
-    fn opt_str(&mut self) -> Option<Option<String>> {
-        match self.u8()? {
-            0 => Some(None),
-            1 => Some(Some(self.str()?)),
-            _ => None,
-        }
-    }
-    fn pos(&mut self) -> Option<Pos> {
-        Some(Pos {
-            offset: self.usize()?,
-            line: self.usize()?,
-            column: self.usize()?,
-        })
-    }
-    fn cst(&mut self) -> Option<CstNode> {
-        let is_token = self.bool()?;
-        let kind = self.str()?;
-        let label = self.opt_str()?;
-        let text = self.str()?;
-        let start = self.pos()?;
-        let end = self.pos()?;
-        let len = self.usize()?;
-        let mut children = Vec::with_capacity(len.min(1024));
-        for _ in 0..len {
-            children.push(self.cst()?);
-        }
-        Some(CstNode {
-            is_token,
-            kind,
-            label,
-            text,
-            span: Span { start, end },
-            children,
-        })
-    }
-    fn mod_path(&mut self) -> Option<ModulePath> {
-        let len = self.usize()?;
-        let mut out = Vec::with_capacity(len.min(64));
-        for _ in 0..len {
-            out.push(self.str()?);
-        }
-        Some(ModulePath(out))
-    }
-    fn iface(&mut self) -> Option<ModuleInterface> {
-        let input_index = self.usize()?;
-        let mlen = self.usize()?;
-        let mut modules = Vec::with_capacity(mlen.min(64));
-        for _ in 0..mlen {
-            let path = self.mod_path()?;
-            let nlen = self.usize()?;
-            let mut names = Vec::with_capacity(nlen.min(1024));
-            for _ in 0..nlen {
-                let name = self.str()?;
-                let symbol = self.str()?;
-                let kind = match self.u8()? {
-                    0 => NameKind::Function {
-                        arity: self.usize()?,
-                    },
-                    1 => NameKind::Value,
-                    2 => NameKind::Constructor {
-                        tag: self.u32()?,
-                        arity: self.usize()?,
-                    },
-                    3 => NameKind::Module,
-                    _ => return None,
-                };
-                let public = self.bool()?;
-                names.push(ExportedName {
-                    name,
-                    symbol,
-                    kind,
-                    public,
-                });
-            }
-            let ilen = self.usize()?;
-            let mut includes = Vec::with_capacity(ilen.min(64));
-            for _ in 0..ilen {
-                includes.push(self.mod_path()?);
-            }
-            let auto_open = self.bool()?;
-            let suffix_includes = self.bool()?;
-            modules.push(ModuleEntry {
-                path,
-                names,
-                includes,
-                auto_open,
-                signature_public: None,
-                literals: BTreeMap::<String, LiteralValue>::new(),
-                type_infos: BTreeMap::<String, TypeMemberExport>::new(),
-                ret_types: BTreeMap::new(),
-                suffix_includes,
-                labels: BTreeMap::new(),
-                interface_values: None,
-            });
-        }
-        Some(ModuleInterface {
-            input_index,
-            modules,
-        })
-    }
-}
-
-fn load_cached_module(i: usize) -> Option<(CstNode, ModuleInterface)> {
-    let dir = cache_dir()?;
-    let bytes = std::fs::read(dir.join(format!("mod_{i}.bin"))).ok()?;
-    let mut r = BinReader(&bytes);
-    let cst = r.cst()?;
-    let iface = r.iface()?;
-    Some((cst, iface))
-}
-
-fn store_cached_module(i: usize, cst: &CstNode, iface: &ModuleInterface) {
-    let Some(dir) = cache_dir() else { return };
-    let mut w = BinWriter(Vec::with_capacity(4096));
-    w.cst(cst);
-    w.iface(iface);
-    let tmp = dir.join(format!("mod_{i}.bin.tmp.{}", std::process::id()));
-    if std::fs::write(&tmp, &w.0).is_ok() {
-        let _ = std::fs::rename(&tmp, dir.join(format!("mod_{i}.bin")));
-    }
-}
-
-/// The library module `i`, parsed on first use.
+/// The library module `i`, read from its tree on first use.
 pub(crate) fn module(i: usize) -> Result<&'static LibModule, String> {
     slots()[i]
         .get_or_init(|| {
             let (name, _) = EMBEDDED[i];
-            if let Some((cst, iface)) = load_cached_module(i) {
-                return Ok(LibModule {
-                    index: i,
-                    path: ModulePath::from_dotted(name),
-                    cst,
-                    iface,
-                });
-            }
             let file = format!("{name}.kk");
-            let cst = crate::lower::parse(&source(i)).map_err(|e| format!("{file}: {e}"))?;
+            let cst = library_trees()
+                .read_or_parse(name, &source(i), &mut parse_tree)
+                .map(expand_sections)
+                .map_err(|e| format!("{file}: {e}"))?;
             let iface = crate::lower::collect_interface(Path::new(&file), &cst, input_index(i))
                 .map_err(|e| format!("{file}: {e}"))?;
-            store_cached_module(i, &cst, &iface);
             Ok(LibModule {
                 index: i,
                 path: ModulePath::from_dotted(name),
@@ -536,7 +278,7 @@ fn visit(
     order.push(i);
 }
 
-/// Parse the modules `idxs` that are not parsed yet, in parallel.
+/// Read the modules `idxs` that are not read yet, in parallel.
 pub(crate) fn load(idxs: &[usize]) -> Result<Vec<&'static LibModule>, String> {
     let pending: Vec<usize> = idxs
         .iter()

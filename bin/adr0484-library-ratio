@@ -1,0 +1,74 @@
+#!/bin/sh
+# Compare the CPU time to compile a program of one line with that of an input that ends with a
+# syntax error, which costs the start of the compiler and the loading of the grammar
+# (ADR 0484 A1).
+#   usage: adr0484-library-ratio scala3|fsharp|koka|ocaml
+# Koka and OCaml need the sources of scripts/fetch-lang-libs.sh.
+# Prints the ratio of the medians of five runs.
+set -eu
+
+lang=${1-}
+case "$lang" in
+  scala3)
+    file=Hi.scala
+    program='object Main:
+  def main(args: Array[String]): Unit = println("hi")'
+    error='object Main {'
+    ;;
+  fsharp)
+    file=Hi.fs
+    program='module Hi
+printfn "hi"'
+    error='module Hi
+let x = ('
+    ;;
+  koka)
+    file=hi.kk
+    program='fun main()
+  println("hi")'
+    error='fun main()
+  println("hi"'
+    ;;
+  ocaml)
+    file=hi.ml
+    program='let () = print_endline "hi"'
+    error='let () = print_endline ('
+    ;;
+  *)
+    echo "usage: adr0484-library-ratio scala3|fsharp|koka|ocaml" >&2
+    exit 2
+    ;;
+esac
+
+repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$repo_root"
+dir=$(mktemp -d "${TMPDIR:-/tmp}/mimoid-adr0484.XXXXXX")
+trap 'rm -rf "$dir"' EXIT
+mkdir "$dir/program" "$dir/error"
+printf '%s\n' "$program" >"$dir/program/$file"
+printf '%s\n' "$error" >"$dir/error/$file"
+
+cargo build --quiet --release --manifest-path "languages/$lang/Cargo.toml" --locked --bin "mimoid-$lang" >&2
+compiler=${CARGO_TARGET_DIR:-$repo_root/languages/$lang/target}/release/mimoid-$lang
+"$compiler" "$dir/program/$file" --emit mcor -o "$dir/program/out" >&2
+if "$compiler" "$dir/error/$file" --emit mcor -o "$dir/error/out" 2>"$dir/message" ||
+  ! grep -q 'syntax error' "$dir/message"; then
+  echo "adr0484-library-ratio: no syntax error in $lang" >&2
+  exit 1
+fi
+
+# The user and system time of a compilation, in seconds.
+seconds() {
+  { /usr/bin/time -p "$compiler" "$dir/$1/$file" --emit mcor -o "$dir/$1/out" >/dev/null || :; } 2>&1 |
+    awk '/^(user|sys) / { t += $2 } END { print t }'
+}
+median() {
+  for _ in 1 2 3 4 5; do seconds "$1"; done | sort -n | sed -n 3p
+}
+error=$(median error)
+program=$(median program)
+echo "$lang: syntax error $error, program $program" >&2
+awk -v before="$error" -v after="$program" 'BEGIN {
+  if (before + 0 <= 0 || after + 0 <= 0) exit 1
+  printf "%.3f\n", after / before
+}'

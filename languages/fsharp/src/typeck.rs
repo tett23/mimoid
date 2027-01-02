@@ -12,6 +12,7 @@ mod exprs;
 mod patterns;
 mod syntax;
 
+use crate::library::{SIGNATURES, SIGNATURES_NAME, library_trees};
 use crate::lower::{
     CORE_CHUNKS, FSCORE_PATH, LowerCtx, contains_ident, file_scopes, fsharp_core_chunk,
     module_path_from_path, needed_fsharp_core_chunks_for_cst, parse,
@@ -1155,14 +1156,11 @@ fn without_metas(ty: &Ty) -> Ty {
     }
 }
 
-/// The types of the library functions whose source does not give the type that F# gives:
-/// the sequences, maps and sets, which are lists here, and the functions over primitives.
-const SIGNATURES: &str = include_str!("../lib/FSharpCore.types.fsi");
-
 fn signatures() -> &'static FileTypes {
     static CACHE: OnceLock<FileTypes> = OnceLock::new();
     CACHE.get_or_init(|| {
-        let Ok(cst) = parse(SIGNATURES) else {
+        let tree = library_trees().read_or_parse(SIGNATURES_NAME, SIGNATURES, &mut parse);
+        let Ok(cst) = tree else {
             return FileTypes::default();
         };
         let empty = FileTypes::default();

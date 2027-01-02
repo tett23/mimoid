@@ -53,7 +53,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock, RwLock};
 
-const OCAML_GRAMMAR: &str = include_str!("../grammar/OCaml.hpeg");
+pub(crate) const OCAML_GRAMMAR: &str = include_str!("../grammar/OCaml.hpeg");
 const OCAML_TRIVIA: &[&str] = &["Ws", "Comment", "LineDirective", "Shebang"];
 
 /// The thunk of a lazy value, whose module has [`LAZY_CYCLE_MESSAGE`] as its only origin.

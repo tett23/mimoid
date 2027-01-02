@@ -3,9 +3,11 @@
 //! The sources of ocaml/ocaml `5.5.2` (`stdlib/`, GNU LGPL 2.1 with the OCaml linking
 //! exception, see `languages/ocaml/lib/NOTICE`) are embedded in the executable. A program gets
 //! the modules it names, transitively, and `Stdlib`, which every module opens implicitly; a
-//! module an input defines is taken from the input instead (`I4`). A library module is parsed
-//! once per process, when a program first needs it.
+//! module an input defines is taken from the input instead (`I4`). The syntax tree of a
+//! library module, made ahead of time (ADR 0484), is read once per process, when a program
+//! first needs its bodies.
 
+use crate::library::library_trees;
 use mimoid_lang_common::labels::{LabelType, ParamLabel, Space};
 use mimoid_lang_common::names::{
     ExportedName, ModuleEntry, ModuleInterface, ModulePath, NameEnv, NameKind,
@@ -151,6 +153,11 @@ pub(crate) const EMBEDDED: &[(&str, &str)] = &[
     ("Unit", include_str!("../lib/stdlib/unit.ml")),
     ("Weak", include_str!("../lib/stdlib/weak.ml")),
 ];
+
+/// The texts that have a tree (ADR 0484), by the name of the module.
+pub fn library_texts() -> impl Iterator<Item = (&'static str, &'static str)> {
+    EMBEDDED.iter().copied()
+}
 
 /// The module every module opens implicitly.
 pub(crate) const STDLIB: &str = "Stdlib";
@@ -416,7 +423,7 @@ pub(crate) struct LibMetaRef<'a> {
     pub(crate) externs: &'a [(String, crate::lower::ExternInfo)],
 }
 
-/// One parsed library module.
+/// One library module, with its tree.
 pub(crate) struct LibModule {
     pub(crate) index: usize,
     pub(crate) path: ModulePath,
@@ -458,13 +465,15 @@ fn file_name(i: usize) -> String {
     format!("stdlib/{stem}.ml")
 }
 
-/// The library module `i`, parsed on first use.
+/// The library module `i`, read from its tree on first use.
 pub(crate) fn module(i: usize) -> Result<&'static LibModule, String> {
     slots()[i]
         .get_or_init(|| {
             let (name, src) = EMBEDDED[i];
             let file = file_name(i);
-            let cst = crate::lower::parse(src).map_err(|e| format!("{file}: {e}"))?;
+            let cst = library_trees()
+                .read_or_parse(name, src, &mut crate::lower::parse)
+                .map_err(|e| format!("{file}: {e}"))?;
             let iface = crate::lower::collect_interface(Path::new(&file), &cst, input_index(i))
                 .map_err(|e| format!("{file}: {e}"))?;
             let path = ModulePath(vec![name.to_owned()]);
@@ -584,7 +593,7 @@ fn visit(
     order.push(i);
 }
 
-/// Parse the modules `idxs` that are not parsed yet, in parallel (capped at `MAX_LOAD_WORKERS`).
+/// Read the modules `idxs` that are not read yet, in parallel (capped at `MAX_LOAD_WORKERS`).
 #[allow(dead_code)]
 pub(crate) fn load(idxs: &[usize]) -> Result<Vec<&'static LibModule>, String> {
     let pending: Vec<usize> = idxs

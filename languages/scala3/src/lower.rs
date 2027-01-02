@@ -64,7 +64,7 @@ use choose::TypeFunctions;
 use format::Piece;
 use returns::{Place, Returns};
 
-const SCALA3_GRAMMAR: &str = include_str!("../grammar/Scala3.hpeg");
+pub(crate) const SCALA3_GRAMMAR: &str = include_str!("../grammar/Scala3.hpeg");
 const SCALA3_TRIVIA: &[&str] = &["Ws", "Comment", "Newline"];
 
 const TAG_NIL: u32 = 100;
@@ -186,9 +186,17 @@ pub const FRONTEND: ModuleFrontend = ModuleFrontend {
 };
 
 pub fn parse(source: &str) -> Result<CstNode, String> {
-    let mut cst = grammar()?.parse_cst(source, SCALA3_TRIVIA)?.cst;
+    let mut cst = parse_tree(source)?;
     crate::comprehensions::rewrite(&mut cst);
     Ok(cst)
+}
+
+/// The tree of `source` as the grammar gives it, before it is rewritten.
+///
+/// # Errors
+/// If the grammar does not accept `source`.
+pub fn parse_tree(source: &str) -> Result<CstNode, String> {
+    Ok(grammar()?.parse_cst(source, SCALA3_TRIVIA)?.cst)
 }
 
 /// The modules and names one file defines (ADR 0052): the definitions at the top of the

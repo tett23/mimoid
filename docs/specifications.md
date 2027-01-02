@@ -2003,6 +2003,14 @@ Koka のフロントエンドは、標準のライブラリを、実行ファイ
 複数の構築子を持つ `type` では、同じ名前の明示定義が無ければ各構築子に判定関数 `is-<先頭小文字化名>`（`Nil` に `is-nil` など）を自動生成する（[ADR 0078](adr/0078-koka-constructor-tester-predicates.md)）。
 `std/core/types` のリスト、`maybe`、組の構築子は、組み込みの構築子のタグを使う。
 
+Koka のコンパイラは、標準ライブラリの構文解析を省くため、前もって作った構文木を `languages/koka/trees/` から実行ファイルに埋め込む（[ADR 0484](adr/0484-embed-library-syntax-trees-in-four-frontends.md)）。
+`std/core/list` の木は `trees/std/core/list.cst` で、モジュールごとに一つ置く。`std/text/parse` の木は、`starts-with` を置き換えた後の文から作る。
+木は、文法が返したままの形で、[ADR 0257](adr/0257-build-haskell-library-trees-after-cpp.md) の形式で書く。関数の引数に書いた `_+_` や `_+1` のような式を無名関数に展開する処理は、木を読んだ後に行う。
+木を読むのは、形式の版、書き出すコードの版、libpeghs の版、文のハッシュ、文法のハッシュが、全て今の値と同じときだけで、ほかのときは文を構文解析する。
+`scripts/fetch-lang-libs.sh` の Koka のコミット、`std/text/parse` の置き換え、文法、libpeghs の版のどれかを変えたら、`sh scripts/fetch-lang-libs.sh koka` でソースを取得し、`languages/koka` で `cargo run --example gen_library_trees` を動かして木を作り直す。
+読んだ木は、一つのプロセスの中でだけ共有し、ファイルには保存しない。
+作り直しを忘れてもコンパイルの結果は変わらず遅くなるだけで、CI の試験 `adr0484_i1_trees_match_the_sources` が失敗する。
+
 埋め込んだソースの `extern` は、修飾した Koka の名前（`std/core/int/int-add`）で `languages/koka/src/externs.rs` の表を引き、mimoid の組み込みの演算を組み合わせた関数に下ろす。
 `std/os/path` の `partsep` は `/`、`pathsep` は `:` である。
 `homedir` は環境変数 `HOME` の値で、無ければ `.` である。
@@ -2165,6 +2173,13 @@ OCaml のフロントエンドは、標準のライブラリを、実行ファ�
 入力に同じ名前のモジュールがあれば入力を使い、[ADR 0052](adr/0052-module-qualified-symbols-and-import-resolution.md) の `STDLIB_MODULES` による読み飛ばしは、埋め込んだソースに無いモジュールにだけ当てはめる。
 ライブラリの定義は、入力を下ろした後に、呼ばれるものだけを、推移的に、そのモジュールの文脈で下ろす。
 `Printf.printf` と `Printf.sprintf` などの書式の関数は、名前で照合して下ろす。
+
+OCaml のコンパイラは、標準ライブラリの構文解析を省くため、前もって作った構文木を `languages/ocaml/trees/` から実行ファイルに埋め込む（[ADR 0484](adr/0484-embed-library-syntax-trees-in-four-frontends.md)）。
+`List` の木は `trees/List.cst` で、モジュールごとに一つ置く。mimoid が書いた `Format` と `Mimoid_printf` の木も置く。
+木は、文法が返したままの形で、[ADR 0257](adr/0257-build-haskell-library-trees-after-cpp.md) の形式で書く。
+木を読むのは、形式の版、書き出すコードの版、libpeghs の版、文のハッシュ、文法のハッシュが、全て今の値と同じときだけで、ほかのときは文を構文解析する。
+`scripts/fetch-lang-libs.sh` の OCaml のコミット、mimoid が書いた二つのモジュール、文法、libpeghs の版のどれかを変えたら、`sh scripts/fetch-lang-libs.sh ocaml` でソースを取得し、`languages/ocaml` で `cargo run --example gen_library_trees` を動かして木を作り直す。
+作り直しを忘れてもコンパイルの結果は変わらず遅くなるだけで、CI の試験 `adr0484_i1_trees_match_the_sources` が失敗する。
 
 `Printf` と `Format` の書式は、OCaml 5.5.2 のコンパイラと同じ規則で読む（[ADR 0256](adr/0256-follow-ocaml-printf-formats.md)）。
 次の変換に、フラグ、幅、精度、`*` を、OCaml が許す組み合わせの全てで付けられ、結果は OCaml と同じ文字列になる。
@@ -2719,6 +2734,13 @@ F# のフロントエンドは、標準ライブラリ `FSharp.Core` の主要�
 レコード式（`{ Name = ... }`）は、このファイル、外側のモジュール、`open` したモジュールの順に、同じフィールドの組を持つレコード型を探す。フィールドは `M.Name`、`T.Name`、`M.T.Name` とも書ける。
 ほかのファイルのレコードのフィールドは、`open` していなくても `x.Name` で読める。`private` のレコードは、ほかのモジュールからは作ることも読むこともできない。
 
+F# のコンパイラは、標準ライブラリの構文解析を省くため、前もって作った構文木を `languages/fsharp/trees/` から実行ファイルに埋め込む（[ADR 0484](adr/0484-embed-library-syntax-trees-in-four-frontends.md)）。
+`FSharpCore.fs` は、モジュールごとの文に分けてから構文解析するので、木もモジュールごとに一つ置く（`trees/Operators.cst` など）。型の宣言 `FSharpCore.types.fsi` の木は `trees/FSharpCore.types.cst` である。
+木は、文法が返したままの形で、[ADR 0257](adr/0257-build-haskell-library-trees-after-cpp.md) の形式で書く。
+木を読むのは、形式の版、書き出すコードの版、libpeghs の版、文のハッシュ、文法のハッシュが、全て今の値と同じときだけで、ほかのときは文を構文解析する。
+`languages/fsharp/lib/`、文法、libpeghs の版のどれかを変えたら、`languages/fsharp` で `cargo run --example gen_library_trees` を動かして木を作り直す。
+作り直しを忘れてもコンパイルの結果は変わらず遅くなるだけで、CI の試験 `adr0484_i1_trees_match_the_sources` が失敗する。
+
 F# の `lazy e` と `Lazy<T>.Create f` は、初めて使うときに一度だけ求める値を作る（[ADR 0298](adr/0298-delay-lazy-values-in-the-strict-frontends.md)）。
 使うのは `x.Value`、`x.Force()`、パターン `Lazy p` で、入れ子の遅延の値は一段ずつ求める。
 求める途中で例外が起きると、使うたびに同じ例外を投げ、`e` は求めなおさない。
@@ -2973,6 +2995,14 @@ Scala 3 のフロントエンドは、`given` と `using`、`implicit` 定義、
 `extension` と `implicit class` はレシーバに固有メソッドが無い場合にレシーバ型との単一化で展開し、`_` を直接含む式は出現順に引数へ束縛した無名関数または単一抽象メソッドトレイトの `_Inst` 実装へ変換する。
 
 Scala 3 のフロントエンドは、`languages/scala3/lib/` に埋め込んだ純粋 Scala 標準ライブラリ核（基底型、`scala.annotation`、`Predef`、`Option`、`Either`、`Try`、`List`、`scala.math`、`Ordering`、および文字列の順）と組み込み演算（`__mimoid_scala_*` および `java.lang.{Math, Integer, Long}` の純粋演算）により、標準定義を入力の再定義無しで解決する（[ADR 0072](adr/0072-scala3-standard-library-and-jdk-boundary.md)）。
+
+Scala 3 のコンパイラは、標準ライブラリの構文解析を省くため、前もって作った構文木を `languages/scala3/trees/` から実行ファイルに埋め込む（[ADR 0484](adr/0484-embed-library-syntax-trees-in-four-frontends.md)）。
+`lib/scala/List.scala` の木は `trees/scala/List.cst` で、ファイルごとに一つ置く。
+木は、文法が返したままの形で、[ADR 0257](adr/0257-build-haskell-library-trees-after-cpp.md) の形式で書く。`for` をメソッドの呼び出しに書き換える処理は、木を読んだ後に行う。
+木を読むのは、形式の版、書き出すコードの版、libpeghs の版、文のハッシュ、文法のハッシュが、全て今の値と同じときだけで、ほかのときは文を構文解析する。
+`languages/scala3/lib/`、文法、libpeghs の版のどれかを変えたら、`languages/scala3` で `cargo run --example gen_library_trees` を動かして木を作り直す。
+作り直しを忘れてもコンパイルの結果は変わらず遅くなるだけで、CI の試験 `adr0484_i1_trees_match_the_sources` が失敗する。
+
 Scala 3 の小数の文字列は、Java 19 からの `Double.toString` と同じ形にする（[ADR 0305](adr/0305-infer-types-in-the-scala-frontend.md)）。
 読み戻すと同じ値になる最短の桁を使い、一桁で足りるときは、二桁までで値に最も近いものを選ぶ。大きさが `0.001` 以上 `10000000` 未満なら `12.5`、ほかは `1.0E-4` の形にする。
 Scala 3 のパターン `x: T` は、`T` がクラス、トレイト、`case class`、`enum` なら、値が `T` か `T` を継ぐ型のときだけ合う。
