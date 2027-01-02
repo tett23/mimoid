@@ -37,13 +37,13 @@ Status: accepted-pending {"depends":["docs/adr/0475-check-the-thread-model-again
 | 3 スレッド、サンクと安全点を除いたもの | 19,891 | 29,696 |
 | 3 スレッド、小さくしないもの | 836,421 | 1,382,457 |
 
-ADR 0475 が誤りを入れて測った 24 個のうち、`C14` は、どの検査も見つけない。
+[ADR 0475](0475-check-the-thread-model-against-the-runtime.md) が誤りを入れて測った 24 個のうち、`C14` は、どの検査も見つけない。
 残りの 23 個と、直す前の `takeMVar` に戻す `H10` は、手元の macOS で、小さくしない 3 スレッドを使わずに全て見つかった。
 モデルに入れた三つの誤りも同じである。
 
 ## 実装すること
 
-PR では、ADR 0475 の「CI で動かす条件」のどのファイルが変わっても、`check-threads-model.sh --threads 2` を動かす。
+PR では、[ADR 0475](0475-check-the-thread-model-against-the-runtime.md) の「CI で動かす条件」のどのファイルが変わっても、`check-threads-model.sh --threads 2` を動かす。
 毎晩は、`check-threads-model.sh --threads 3` を動かす。
 
 | 検査 | PR | 毎晩 |
@@ -79,8 +79,8 @@ PR で入れる誤りは `C1`、`C4`、`C10`、`H2`、`H5`、`H10` である。
 
 ## 受けいれ条件
 
-- `A1`: CI の Linux で、PR の `formal` のジョブに足す時間が 5 分以下、毎晩のジョブに足す時間が 15 分以下である。値は ADR 0475 の `A6` と同じである。
-- `A2`: 入れた 24 個の誤り（ADR 0475 の表から `C14` を除き、`H10` を足したもの）を、小さくしない 3 スレッドを使わずに全て見つける。
+- `A1`: CI の Linux で、PR の `formal` のジョブに足す時間が 5 分以下、毎晩のジョブに足す時間が 15 分以下である。値は [ADR 0475](0475-check-the-thread-model-against-the-runtime.md) の `A6` と同じである。
+- `A2`: 入れた 24 個の誤り（[ADR 0475](0475-check-the-thread-model-against-the-runtime.md) の表から `C14` を除き、`H10` を足したもの）を、小さくしない 3 スレッドを使わずに全て見つける。
 
 ## テスト設計
 
@@ -97,16 +97,16 @@ A2 は、毎晩の検査に置く。
 | 案 | PR に足す時間 | 判断 |
 | --- | --- | --- |
 | 小さくしない 3 スレッドを毎晩だけにする（この ADR） | 100 秒 | 採る |
-| ADR 0475 のまま、PR でも動かす | 815 秒 | 採らない。上限の 2.7 倍になる |
+| [ADR 0475](0475-check-the-thread-model-against-the-runtime.md) のまま、PR でも動かす | 815 秒 | 採らない。上限の 2.7 倍になる |
 | 上限を 15 分に上げる | 815 秒 | 採らない。スレッドに関わる PR のたびに、待つ時間が増える |
 | PR からスレッドの検査を全て外す | 0 秒 | 採らない。`MVar` の誤りのような変更が、マージの後まで見つからない |
 
 毎晩の 815 秒は、上限まで 85 秒しか無い。
 モデルに動作を足すときは、毎晩の時間も測り直す。
 
-## ADR 0475 との関係
+## [ADR 0475](0475-check-the-thread-model-against-the-runtime.md) との関係
 
-この ADR は、ADR 0475 の次の部分を置き換える。
+この ADR は、[ADR 0475](0475-check-the-thread-model-against-the-runtime.md) の次の部分を置き換える。
 
 - 「モデルの全ての遷移を再生する」の節の、`threads.c`、`Conc.hs`、モデルを変えた PR で 3 スレッドも動かすこと。
 
