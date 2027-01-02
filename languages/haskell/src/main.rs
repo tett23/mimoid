@@ -12,6 +12,7 @@ const FLAGS_HELP: &str = "  \
   --extensions-for <path>=<ext>[,...]   use these extensions for the inputs under <path> instead of -X
   -D<name>[=<value>]                    define a CPP name (1 without a value) in every input
   --package <name>=<version>            make Paths_<name> for this cabal package; repeatable
+  -i <dir>                              search this directory (':' separated, repeatable) for imported modules
   --c-source <file>     compile this C file and link it (native exe and sharedlib)
   --c-include <dir>     search this directory for the headers of C files and capi imports
   --link-arg <arg>      pass this argument to the C linker
@@ -41,7 +42,16 @@ fn parse_flag(options: &mut Options, args: &[String]) -> Result<usize, String> {
     Ok(2)
 }
 
-/// Reads `-X`, `--extensions-for` and `-D` (ADR 0189), and `--package` (ADR 0215).
+fn push_include_dirs(dirs: &mut Vec<PathBuf>, value: &str) {
+    dirs.extend(
+        value
+            .split(':')
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from),
+    );
+}
+
+/// Reads `-X`, `--extensions-for`, `-D` (ADR 0189), `--package` (ADR 0215), and `-i` (ADR 0468).
 fn parse_haskell_flag(
     options: &mut HaskellCompileOptions,
     args: &[String],
@@ -53,6 +63,15 @@ fn parse_haskell_flag(
             .ok_or("missing <name>=<version> after --package")?;
         options.packages.push(HaskellPackage::parse(value)?);
         return Ok(2);
+    }
+    if flag == "-i" {
+        let value = args.get(1).ok_or("missing <dir> after -i")?;
+        push_include_dirs(&mut options.include_dirs, value);
+        return Ok(2);
+    }
+    if let Some(value) = flag.strip_prefix("-i") {
+        push_include_dirs(&mut options.include_dirs, value);
+        return Ok(1);
     }
     if flag == "--extensions-for" {
         let value = args
