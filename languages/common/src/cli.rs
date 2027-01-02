@@ -95,6 +95,7 @@ fn handle_function(op: &str) -> Option<&'static str> {
         "rt_hcheck" => "h_check",
         "rt_hwait" => "h_wait",
         "rt_monotonic_now" => "h_monotonic_now",
+        "rt_realtime_now" => "h_realtime_now",
         "rt_handle_encoding" => "h_encoding",
         "rt_handle_set_encoding" => "h_set_encoding",
         "rt_hget_some_into" => "h_get",

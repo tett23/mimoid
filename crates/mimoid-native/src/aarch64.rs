@@ -5795,6 +5795,7 @@ fn emit_standalone_host_dispatch(
                 | "rt_hget_some_into"
                 | "rt_hput_bytes"
                 | "rt_monotonic_now"
+                | "rt_realtime_now"
         );
         if !is_known {
             continue;
@@ -5805,9 +5806,16 @@ fn emit_standalone_host_dispatch(
         asm.b_cond_label(Cond::Ne, next_arm);
 
         match op.as_str() {
-            "rt_monotonic_now" => {
+            "rt_monotonic_now" | "rt_realtime_now" => {
+                let clock_id = if op == "rt_realtime_now" {
+                    0 // CLOCK_REALTIME on Darwin and Linux
+                } else if is_darwin {
+                    6 // CLOCK_MONOTONIC on Darwin
+                } else {
+                    1 // CLOCK_MONOTONIC on Linux
+                };
                 let unavailable = asm.new_label();
-                asm.mov_imm64(0, if is_darwin { 6 } else { 1 }); // CLOCK_MONOTONIC
+                asm.mov_imm64(0, clock_id);
                 asm.add_imm12(1, REG_SP, 0); // struct timespec
                 if is_darwin {
                     need_import("_clock_gettime");

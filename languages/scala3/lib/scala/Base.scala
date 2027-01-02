@@ -13,6 +13,8 @@ package scala {
     }
   }
   class Exception(msg: String) extends Throwable(msg)
+  class IOException(msg: String) extends Exception(msg)
+  class FileNotFoundException(msg: String) extends IOException(msg)
   class InterruptedException(msg: String) extends Exception(msg)
   class ClosedByInterruptException(msg: String) extends Exception(msg)
   class RuntimeException(msg: String) extends Exception(msg)

@@ -5,7 +5,9 @@ use crate::runtime;
 use crate::typeck::infer::{BIG_INT, is_integral, promoted};
 use mimoid::frontend_ir::{FrontendExpr, PrimOp};
 use mimoid_lang_common::exact;
-use mimoid_lang_common::ir::{and, app, float_lit, if_else, int, let_in, prim, var, while_loop};
+use mimoid_lang_common::ir::{
+    and, app, float_lit, host_call, if_else, int, let_in, make_con, prim, unit, var, while_loop,
+};
 use mimoid_lang_common::names::{ModulePath, qualified_symbol};
 use mimoid_lang_common::peghs::CstNode;
 use mimoid_lang_common::read_number::low_word;
@@ -426,6 +428,40 @@ impl LowerCtx {
                 Some(TypedExpr::text(slice))
             }
             "code_point_to_str" => Some(TypedExpr::text(prim(PrimOp::CharToStr, vec![next()?]))),
+            "monotonic_now" => Some(
+                TypedExpr::scalar(host_call(None, "rt_monotonic_now", Vec::new()))
+                    .with_ty(con("Long")),
+            ),
+            "realtime_now" => Some(
+                TypedExpr::scalar(host_call(None, "rt_realtime_now", Vec::new()))
+                    .with_ty(con("Long")),
+            ),
+            "sleep_us" => Some(TypedExpr::scalar(let_in(
+                "_",
+                host_call(None, "rt_thread_delay", vec![next()?]),
+                unit(),
+            ))),
+            "file_exists" => Some(TypedExpr::boolean(prim(
+                PrimOp::Eq,
+                vec![host_call(None, "rt_does_file_exist", vec![next()?]), int(1)],
+            ))),
+            "file_size" => Some(
+                TypedExpr::scalar(host_call(None, "rt_file_size", vec![next()?]))
+                    .with_ty(con("Long")),
+            ),
+            "read_file_into" => Some(
+                TypedExpr::scalar(host_call(
+                    None,
+                    "rt_read_file_into",
+                    vec![next()?, next()?, next()?],
+                ))
+                .with_ty(con("Long")),
+            ),
+            "bytes_new" => Some(TypedExpr::text(prim(PrimOp::BytesNew, vec![next()?]))),
+            "env_get" => Some(read_into_opt(f, "rt_env_into", Some(next()?))),
+            "cwd" => Some(read_into_opt(f, "rt_cwd_into", None)),
+            "home_dir" => Some(read_into_opt(f, "rt_home_into", None)),
+            "realpath" => Some(read_into_opt(f, "rt_realpath_into", Some(next()?))),
             "nan" => float(float_lit(f64::NAN)),
             "infinity" => float(float_lit(f64::INFINITY)),
             "ratio" => float(crate::runtime::ratio(next()?, next()?)),
@@ -433,4 +469,54 @@ impl LowerCtx {
             _ => None,
         }
     }
+}
+
+/// Calls a `rt_*_into` host effect using the two-step size/fill protocol and returns `Option[String]`.
+fn read_into_opt(
+    f: &mut mimoid_lang_common::ir::Fresh,
+    op: &str,
+    prefix_arg: Option<FrontendExpr>,
+) -> TypedExpr {
+    let opt_ty = Ty::app(con("Option"), con("String"));
+    let empty_buf = prim(PrimOp::BytesNew, vec![int(0)]);
+    let mut probe_args = Vec::new();
+    let arg_var = prefix_arg.as_ref().map(|_| f.fresh("_arg"));
+    if let Some(ref av) = arg_var {
+        probe_args.push(var(av));
+    }
+    probe_args.push(empty_buf);
+    probe_args.push(int(0));
+
+    let len_v = f.fresh("_rlen");
+    let buf_v = f.fresh("_rbuf");
+    let mut fill_args = Vec::new();
+    if let Some(ref av) = arg_var {
+        fill_args.push(var(av));
+    }
+    fill_args.push(var(&buf_v));
+    fill_args.push(var(&len_v));
+
+    let filled = let_in(
+        &buf_v,
+        prim(PrimOp::BytesNew, vec![var(&len_v)]),
+        let_in(
+            "_",
+            host_call(None, op, fill_args),
+            make_con(super::TAG_SOME, "Some", vec![var(&buf_v)]),
+        ),
+    );
+    let checked = let_in(
+        &len_v,
+        host_call(None, op, probe_args),
+        if_else(
+            prim(PrimOp::Lt, vec![var(&len_v), int(0)]),
+            make_con(super::TAG_NONE, "None", Vec::new()),
+            filled,
+        ),
+    );
+    let expr = match (arg_var, prefix_arg) {
+        (Some(av), Some(arg)) => let_in(av, arg, checked),
+        _ => checked,
+    };
+    TypedExpr::scalar(expr).with_ty(opt_ty)
 }

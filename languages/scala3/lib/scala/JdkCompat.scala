@@ -119,4 +119,38 @@ package scala.runtime {
 
     def quoteReplacement(s: String): String = quoteLoop(s, 0, 0, s.length, "")
   }
+
+  object ThreadCompat {
+    def sleep(millis: Long): Unit =
+      if millis < 0L then
+        throw new IllegalArgumentException("timeout value is negative")
+      else if millis > 0L then {
+        val maxMillis = 9223372036854775L
+        val us = if millis > maxMillis then 9223372036854775807L else millis * 1000L
+        __mimoid_scala_sleep_us(us)
+      }
+
+    def sleepNanos(millis: Long, nanos: Int): Unit =
+      if millis < 0L then
+        throw new IllegalArgumentException("timeout value is negative")
+      else if nanos < 0 || nanos > 999999 then
+        throw new IllegalArgumentException("nanosecond timeout value out of range")
+      else if millis > 0L || nanos > 0 then {
+        val maxMillis = 9223372036854775L
+        val extraUs = (nanos.toLong + 999L) / 1000L
+        val us =
+          if millis >= maxMillis then 9223372036854775807L
+          else millis * 1000L + extraUs
+        __mimoid_scala_sleep_us(us)
+      }
+  }
+
+  class JPath(val raw: String) {
+    def toRealPath(): JPath = __mimoid_scala_realpath(raw) match {
+      case Some(real) => new JPath(real)
+      case None => throw new IOException("No such file or directory: " + raw)
+    }
+
+    override def toString: String = raw
+  }
 }

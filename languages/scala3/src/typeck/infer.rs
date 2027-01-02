@@ -1002,6 +1002,12 @@ impl Infer {
                 return Some(Sig::function(vec![con("String")], con("Int")));
             }
             ("String", "toUpperCase" | "toLowerCase") => return value(con("String")),
+            ("String", "startsWith" | "endsWith") => {
+                return Some(Sig::function(vec![con("String")], con("Boolean")));
+            }
+            ("String", "stripPrefix" | "stripSuffix") => {
+                return Some(Sig::function(vec![con("String")], con("String")));
+            }
             ("Char", "toUpper" | "toLower") => return value(con("Char")),
             ("Char", "isDigit") => return value(con("Boolean")),
             ("String", "matches") => {
@@ -1084,6 +1090,27 @@ impl Infer {
             }
             ("ByteBuffer" | "java.nio.ByteBuffer", "position" | "remaining") => {
                 return Some(Sig::function(Vec::new(), con("Int")));
+            }
+            ("JPath" | "Path" | "java.nio.file.Path", "toRealPath") => {
+                return Some(Sig::function(Vec::new(), con("Path")));
+            }
+            ("Random" | "scala.util.Random" | "java.util.Random", "nextInt") => {
+                return Some(Sig::function(Vec::new(), con("Int")));
+            }
+            ("Random" | "scala.util.Random" | "java.util.Random", "nextLong") => {
+                return Some(Sig::function(Vec::new(), con("Long")));
+            }
+            ("Random" | "scala.util.Random" | "java.util.Random", "nextBoolean") => {
+                return Some(Sig::function(Vec::new(), con("Boolean")));
+            }
+            ("Random" | "scala.util.Random" | "java.util.Random", "nextFloat") => {
+                return Some(Sig::function(Vec::new(), con("Float")));
+            }
+            ("Random" | "scala.util.Random" | "java.util.Random", "nextDouble") => {
+                return Some(Sig::function(Vec::new(), con("Double")));
+            }
+            ("Random" | "scala.util.Random" | "java.util.Random", "setSeed") => {
+                return Some(Sig::function(vec![con("Long")], con("Unit")));
             }
             ("JList" | "java.util.List" | "JSet" | "java.util.Set", "size") => {
                 return Some(Sig::function(Vec::new(), con("Int")));
@@ -2464,6 +2491,18 @@ impl Infer {
                     callee = Callee::Sig(Sig::function(vec![con("Int"); count], con("String")));
                     continue;
                 }
+                if name == "nextInt"
+                    && matches!(
+                        ty.head_con(),
+                        Some("Random" | "scala.util.Random" | "java.util.Random")
+                    )
+                {
+                    let count = list.map_or(0, |l| arguments(l).len());
+                    if count <= 1 {
+                        callee = Callee::Sig(Sig::function(vec![con("Int"); count], con("Int")));
+                        continue;
+                    }
+                }
                 let member = self.member(&ty, &name);
                 if member.as_ref().is_none_or(|sig| self.is_unknown(sig)) {
                     self.unknown_callee(&name, argument_lists(&tails[i..]));
@@ -2653,6 +2692,52 @@ impl Infer {
                 "ByteBuffer.wrap" | "java.nio.ByteBuffer.wrap"
             )
         });
+        let is_thread_sleep = expanded.iter().any(|p| {
+            matches!(
+                p.join(".").as_str(),
+                "Thread.sleep" | "java.lang.Thread.sleep"
+            )
+        });
+        let is_current_time_millis = expanded.iter().any(|p| {
+            matches!(
+                p.join(".").as_str(),
+                "System.currentTimeMillis" | "java.lang.System.currentTimeMillis"
+            )
+        });
+        let is_nano_time = expanded.iter().any(|p| {
+            matches!(
+                p.join(".").as_str(),
+                "System.nanoTime" | "java.lang.System.nanoTime"
+            )
+        });
+        let is_path_of = expanded.iter().any(|p| {
+            matches!(
+                p.join(".").as_str(),
+                "Path.of" | "java.nio.file.Path.of" | "Paths.get" | "java.nio.file.Paths.get"
+            )
+        });
+        let random_ret = expanded.iter().find_map(|p| match p.join(".").as_str() {
+            "Random" | "Random.apply" | "scala.util.Random" | "scala.util.Random.apply"
+                if found.len() <= 1 =>
+            {
+                Some(con("Random"))
+            }
+            "Random.nextInt" | "scala.util.Random.nextInt" if found.len() <= 1 => Some(con("Int")),
+            "Random.nextLong" | "scala.util.Random.nextLong" if found.is_empty() => {
+                Some(con("Long"))
+            }
+            "Random.nextBoolean" | "scala.util.Random.nextBoolean" if found.is_empty() => {
+                Some(con("Boolean"))
+            }
+            "Random.nextFloat" | "scala.util.Random.nextFloat" if found.is_empty() => {
+                Some(con("Float"))
+            }
+            "Random.nextDouble" | "scala.util.Random.nextDouble" if found.is_empty() => {
+                Some(con("Double"))
+            }
+            "Random.setSeed" | "scala.util.Random.setSeed" if found.len() == 1 => Some(con("Unit")),
+            _ => None,
+        });
         if is_println {
             for ty in &found {
                 self.operation(node, "println", ty);
@@ -2676,6 +2761,18 @@ impl Infer {
         }
         if is_byte_buffer_wrap && found.len() == 1 {
             return con("ByteBuffer");
+        }
+        if is_thread_sleep && (found.len() == 1 || found.len() == 2) {
+            return con("Unit");
+        }
+        if (is_current_time_millis || is_nano_time) && found.is_empty() {
+            return con("Long");
+        }
+        if is_path_of && !found.is_empty() {
+            return con("Path");
+        }
+        if let Some(ty) = random_ret {
+            return ty;
         }
         match (name, function, &found[..]) {
             (_, "abs" | "max" | "min", [first, rest @ ..]) if of_math => rest
