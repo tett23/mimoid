@@ -39,6 +39,7 @@ mod dpair;
 pub mod elab_evidence;
 mod erased;
 mod hole;
+mod math;
 mod number;
 mod quote;
 mod show;
@@ -2866,9 +2867,23 @@ impl LowerCtx {
                 let a = args.into_iter().next().unwrap();
                 return Some(TypedExpr::text(self.show_untyped(a)));
             }
-            "sqrt" if !args.is_empty() => {
+            "sqrt" | "prim__doubleSqrt" if !args.is_empty() => {
                 let a = args.into_iter().next().unwrap();
                 return Some(TypedExpr::float(prim(PrimOp::FSqrt, vec![a.expr])));
+            }
+            "floor" | "prim__doubleFloor" if !args.is_empty() => {
+                let a = args.into_iter().next().unwrap();
+                return Some(TypedExpr::float(self.double_round_toward(a.expr, false)));
+            }
+            "ceiling" | "prim__doubleCeiling" if !args.is_empty() => {
+                let a = args.into_iter().next().unwrap();
+                return Some(TypedExpr::float(self.double_round_toward(a.expr, true)));
+            }
+            "pow" | "prim__doublePow" if args.len() >= 2 => {
+                let mut it = args.into_iter();
+                let x = it.next().unwrap();
+                let y = it.next().unwrap();
+                return Some(TypedExpr::float(self.double_pow(x.expr, y.expr)));
             }
             "not" if !args.is_empty() => {
                 let a = args.into_iter().next().unwrap();
@@ -6461,15 +6476,39 @@ fn unread_bracket(be: &CstNode) -> Option<&CstNode> {
 /// The number of arguments of a name of the prelude whose lowering is the same for every type.
 fn plain_arity(raw: &str) -> Option<usize> {
     Some(match raw {
-        "putStrLn" | "putStr" | "sqrt" | "not" | "isSpace" | "isDigit" | "id" | "void" | "pure"
-        | "concat" | "fastConcat" | "showArg" | "believe_me" | "weakenNeutral" | "uninhabited"
-        | "absurd" | "absurdity" | "irrelevantEq" | "primIO" | "unsafePerformIO" | "fromPrim"
-        | "fromList" | "fst" | "snd" => 1,
+        "putStrLn"
+        | "putStr"
+        | "sqrt"
+        | "prim__doubleSqrt"
+        | "floor"
+        | "prim__doubleFloor"
+        | "ceiling"
+        | "prim__doubleCeiling"
+        | "not"
+        | "isSpace"
+        | "isDigit"
+        | "id"
+        | "void"
+        | "pure"
+        | "concat"
+        | "fastConcat"
+        | "showArg"
+        | "believe_me"
+        | "weakenNeutral"
+        | "uninhabited"
+        | "absurd"
+        | "absurdity"
+        | "irrelevantEq"
+        | "primIO"
+        | "unsafePerformIO"
+        | "fromPrim"
+        | "fromList"
+        | "fst"
+        | "snd" => 1,
         "abs" | "negate" | "interpolate" | "delay" | "force" | "finToNat" | "finToInteger"
         | "integerToNat" => 1,
-        "the" | "const" | "cong" | "minus" | "showParens" | "intersperse" | "elemIndex" | "map" => {
-            2
-        }
+        "the" | "const" | "cong" | "minus" | "showParens" | "intersperse" | "elemIndex" | "map"
+        | "pow" | "prim__doublePow" => 2,
         op if BUILTIN_OPS.contains(&op) => 2,
         "foldl" | "showCon" => 3,
         "on" => 4,
