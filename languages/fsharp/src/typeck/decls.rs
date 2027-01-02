@@ -334,7 +334,13 @@ impl Infer<'_> {
             let mut path = split_path(long.split('<').next().unwrap_or(&long));
             path.pop();
             path.push(name.clone());
-            self.find_type(&path)
+            self.find_type(&path).or_else(|| {
+                let raw = long.split('<').next().unwrap_or(&long).trim();
+                let short = raw.rsplit('.').next().unwrap_or(raw);
+                super::patterns::known_type(short)
+                    .filter(|(_, arity)| *arity == own.len())
+                    .map(|(con, _)| con.to_owned())
+            })
         } else {
             Some(self.names.module_path.child(&name).dotted())
         };
@@ -380,9 +386,16 @@ impl Infer<'_> {
     fn definition(&mut self, d: &Declared) -> Option<&mut TypeDef> {
         let path = d.path.as_deref()?;
         if !self.file.types.contains_key(path) {
-            // `type T with` adds to a type of another file.
-            let known = self.known.type_def(path)?.clone();
-            self.file.types.insert(path.to_owned(), known);
+            // `type T with` adds to a type of another file (or a built-in .NET type).
+            let def = match self.known.type_def(path) {
+                Some(known) => known.clone(),
+                None => TypeDef {
+                    params: d.params.clone(),
+                    kind: Kind::Class,
+                    ..TypeDef::default()
+                },
+            };
+            self.file.types.insert(path.to_owned(), def);
         }
         self.file.types.get_mut(path)
     }

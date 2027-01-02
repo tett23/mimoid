@@ -2,15 +2,15 @@
 
 use crate::number::{Number, Value};
 use crate::typeck::{
-    ARRAY, BIGINT, BOOL, CHAR, CULTURE_INFO, DICTIONARY, ENUMERATOR, EXN, FLOAT, FLOAT32, HASH_SET,
-    INT, InlineTypeck, LAZY, LIST, NUMBER_STYLES, NumericBound, ParamSpec, REGEX, REGEX_MATCH,
+    ARRAY, BIGINT, BOOL, CHAR, CULTURE_INFO, ENUMERATOR, EXN, FLOAT, FLOAT32, HASH_SET, INT,
+    InlineTypeck, LAZY, LIST, NUMBER_STYLES, NumericBound, ParamSpec, REGEX, REGEX_MATCH,
     REGEX_OPTIONS, RESIZE_ARRAY, SEQ, STRING, STRING_BUILDER, STRING_COMPARISON,
     STRING_SPLIT_OPTIONS, TEXT_READER, UNICODE_CATEGORY, argument_of, builtin_enum_value,
-    char_change_case, char_predicate, double_predicate, is_char_get_unicode_category,
-    is_dictionary, is_hash_set, is_invariant_culture, is_object_reference_equals, is_plain,
-    is_regex, is_resize_array, is_string_builder, is_string_concat, is_string_equals,
-    is_string_format, is_string_is_null_or_empty, is_string_join, is_string_reader,
-    is_system_string_ctor, numeric_bound_value, try_parse_target, two_arguments_of,
+    char_change_case, char_predicate, dictionary_args, double_predicate,
+    is_char_get_unicode_category, is_dictionary, is_hash_set, is_invariant_culture,
+    is_object_reference_equals, is_plain, is_regex, is_resize_array, is_string_builder,
+    is_string_concat, is_string_equals, is_string_format, is_string_is_null_or_empty,
+    is_string_join, is_string_reader, is_system_string_ctor, numeric_bound_value, try_parse_target,
     whole_type_test,
 };
 use mimoid::frontend_ir::{FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, PrimOp};
@@ -902,6 +902,14 @@ fn collect_module(
             out,
         );
     }
+}
+
+fn is_dictionary_expr(e: &TypedExpr) -> bool {
+    e.ty.as_ref().and_then(dictionary_args).is_some()
+        || matches!(
+            e.type_name.as_deref(),
+            Some(crate::typeck::DICTIONARY | crate::typeck::IDICTIONARY)
+        )
 }
 
 pub fn compile_source(
@@ -2370,10 +2378,16 @@ impl LowerCtx {
     }
 
     fn lookup_type_info(&self, name: &str) -> Option<TypeMemberInfo> {
-        self.find_type_info(name).or_else(|| {
-            let path: Vec<String> = name.split('.').map(|s| s.trim().to_owned()).collect();
-            self.find_type_info(&self.with_type_key(&path)?.join("."))
-        })
+        self.find_type_info(name)
+            .or_else(|| {
+                let path: Vec<String> = name.split('.').map(|s| s.trim().to_owned()).collect();
+                self.find_type_info(&self.with_type_key(&path)?.join("."))
+            })
+            .or_else(|| match name {
+                crate::typeck::IDICTIONARY => self.find_type_info("IDictionary`2"),
+                crate::typeck::DICTIONARY => self.find_type_info("Dictionary`2"),
+                _ => None,
+            })
     }
 
     fn interface_layout(&self, mut info: TypeMemberInfo) -> Result<TypeMemberInfo, String> {
@@ -4651,6 +4665,14 @@ impl LowerCtx {
         if x.ty.as_ref().is_some_and(boxes::is_object) {
             return self.cast_object(x.expr, target);
         }
+        if x.type_name.as_deref() == Some(crate::typeck::IDICTIONARY)
+            && self.type_head(target).as_deref() == Some(crate::typeck::DICTIONARY)
+        {
+            return Ok(match self.type_at(target) {
+                Some(ty) => x.of_type(&ty),
+                None => x.with_type_name(Some(crate::typeck::DICTIONARY.to_owned())),
+            });
+        }
         match self.test_of(x.ty.as_ref(), target) {
             Some(Test::Always) => return Ok(x),
             Some(Test::Call(test)) => {
@@ -5534,12 +5556,7 @@ impl LowerCtx {
                     _ => {}
                 }
             }
-            if recv
-                .ty
-                .as_ref()
-                .and_then(|t| two_arguments_of(t, DICTIONARY))
-                .is_some()
-            {
+            if is_dictionary_expr(&recv) {
                 match (last.as_str(), args.as_slice()) {
                     ("TryGetValue", [arg]) => {
                         return Ok(self.dictionary_try_get(recv, arg.clone()));
@@ -5790,6 +5807,27 @@ impl LowerCtx {
         }
         if !self.is_stdlib_unit && self.is_regex_path(path) && self.resolve_name(path).is_none() {
             return self.new_regex(node, args);
+        }
+        if !self.is_stdlib_unit
+            && matches!(
+                path.iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .as_slice(),
+                ["lock"]
+                    | ["Operators", "lock"]
+                    | ["Microsoft", "FSharp", "Core", "Operators", "lock"]
+            )
+            && self.resolve_name(path).is_none()
+            && let [lock_obj, action] = args.as_slice()
+        {
+            let lv = self.fresh.fresh("_lock");
+            let body = mimoid_lang_common::ir::call_closure(action.expr.clone(), vec![unit()]);
+            let out = TypedExpr::scalar(let_in(lv, lock_obj.expr.clone(), body));
+            return Ok(match self.type_at(node) {
+                Some(ty) => out.of_type(&ty),
+                None => out,
+            });
         }
         if !self.is_stdlib_unit
             && matches!(
@@ -6623,11 +6661,7 @@ impl LowerCtx {
             if let Some(dt) = pfs[i].child_rule("DotTarget")
                 && let Some(call) = pfs.get(i + 1)
                 && call.has_token("(")
-                && cur
-                    .ty
-                    .as_ref()
-                    .and_then(|t| two_arguments_of(t, DICTIONARY))
-                    .is_some()
+                && is_dictionary_expr(&cur)
             {
                 let name = dot_target_name(dt);
                 let is_empty_call = call
@@ -6809,12 +6843,7 @@ impl LowerCtx {
                 let index = self.lower_range_expr(index, env, scope)?;
                 return Ok(self.resize_array_get(recv, index));
             }
-            if recv
-                .ty
-                .as_ref()
-                .and_then(|t| two_arguments_of(t, DICTIONARY))
-                .is_some()
-            {
+            if is_dictionary_expr(&recv) {
                 let index = self.lower_range_expr(index, env, scope)?;
                 return Ok(self.dictionary_get(recv, index));
             }
@@ -7201,13 +7230,7 @@ impl LowerCtx {
         {
             return Ok(self.resize_array_count(recv));
         }
-        if recv
-            .ty
-            .as_ref()
-            .and_then(|t| two_arguments_of(t, DICTIONARY))
-            .is_some()
-            && prop == "Count"
-        {
+        if is_dictionary_expr(&recv) && prop == "Count" {
             return Ok(self.dictionary_count(recv));
         }
         if recv.ty.as_ref() == Some(&Ty::con(CULTURE_INFO)) {

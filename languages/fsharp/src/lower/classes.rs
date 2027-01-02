@@ -10,7 +10,7 @@ use super::{
     Binding, LowerCtx, TAG_DERIVED, TAG_DISPOSABLE, TypeMemberInfo, TypedExpr, case_expr, error_at,
     unsupported_declaration, unsupported_expression, written_key,
 };
-use crate::typeck::EXN;
+use crate::typeck::{DICTIONARY, EXN, IDICTIONARY, two_arguments_of};
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, PrimOp as P};
 use mimoid_lang_common::ast_kit::Pat;
 use mimoid_lang_common::ir::{
@@ -125,10 +125,18 @@ impl LowerCtx {
     /// The class `name`, or the nearest of its bases that has the member `member`. It is the class
     /// `name` when none of them has it.
     pub(super) fn owner_of(&self, name: &str, member: &str) -> Option<TypeMemberInfo> {
-        let info = self.lookup_type_info(name)?;
-        let mut classes = std::iter::successors(Some(info.clone()), |i| self.base_of(i));
-        let owner = classes.find(|i| i.methods.contains_key(member));
-        Some(owner.unwrap_or(info))
+        if let Some(info) = self.lookup_type_info(name) {
+            let mut classes = std::iter::successors(Some(info.clone()), |i| self.base_of(i));
+            if let Some(owner) = classes.find(|i| i.methods.contains_key(member)) {
+                return Some(owner);
+            }
+            if name != DICTIONARY {
+                return Some(info);
+            }
+        }
+        (name == DICTIONARY)
+            .then(|| self.owner_of(IDICTIONARY, member))
+            .flatten()
     }
 
     fn class_alt(&self, class: &Class, body: FrontendExpr) -> FrontendAlt {
@@ -227,6 +235,11 @@ impl LowerCtx {
             });
         }
         if ty.is_some() && self.type_at(target).as_ref() == ty {
+            return Some(Test::Always);
+        }
+        if ty.is_some_and(|t| two_arguments_of(t, IDICTIONARY).is_some())
+            && self.type_head(target).as_deref() == Some(DICTIONARY)
+        {
             return Some(Test::Always);
         }
         // The value of a class has the tag of its class.
