@@ -7,8 +7,8 @@ use mimoid::mssa::{
     TAG_BOXED_F64, TAG_BOXED_I64, TAG_BYTEARRAY, TAG_MUTARRAY, TAG_MUTREF, TAG_THUNK,
 };
 use mimoid_lang_common::ir::{
-    CtorRegistry, Fresh, app, bool_lit, case_expr, if_else, int, let_in, make_module, p1, p2, prim,
-    simple_fn, try_catch, unsupported, var,
+    CtorRegistry, Fresh, app, bool_lit, case_expr, float_lit, if_else, int, let_in, make_module,
+    p1, p2, prim, simple_fn, try_catch, unsupported, var,
 };
 use mimoid_lang_common::lazy_value::{self, LAZY};
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,9 +21,20 @@ const ORDER: &str = "Mimoid_compare__order";
 /// `==` for two values.
 const SAME: &str = "Mimoid_compare__same";
 pub(crate) const OBJ_SIZE: &str = "Mimoid_compare__obj_size";
+pub(crate) const HASH: &str = "Mimoid_compare__hash";
+pub(crate) const STRING_HASH: &str = "Mimoid_compare__string_hash";
 const KIND: &str = "Mimoid_compare__kind";
 const RANK: &str = "Mimoid_compare__rank";
 const CONSTANT: &str = "Mimoid_compare__constant";
+const HASH_MIX: &str = "Mimoid_compare__hash_mix";
+const HASH_FINAL: &str = "Mimoid_compare__hash_final";
+const HASH_INT: &str = "Mimoid_compare__hash_int";
+const HASH_FLOAT: &str = "Mimoid_compare__hash_float";
+const HASH_STR: &str = "Mimoid_compare__hash_str";
+const HASH_STR_LOOP: &str = "Mimoid_compare__hash_str_loop";
+const HASH_ARRAY_PUSH: &str = "Mimoid_compare__hash_array_push";
+const HASH_LOOP: &str = "Mimoid_compare__hash_loop";
+const HASH_QUEUE_MAX: i64 = 256;
 
 /// [`ORDER`] for `<` and the like, which need an order.
 const ORDERED: &str = "Mimoid_compare__ordered";
@@ -428,68 +439,78 @@ pub(crate) fn add_functions(mods: &mut Vec<FrontendCoreModule>) -> Result<(), St
         }
         m.funcs.retain(|f| !hidden(&f.name));
     }
-    let (mut order, mut identity, mut obj_size) = (false, false, false);
+    let (mut order, mut identity, mut obj_size, mut hash, mut string_hash) =
+        (false, false, false, false, false);
     let mut used = BTreeMap::new();
     for f in mods.iter().flat_map(|m| &m.funcs) {
         crate::lower::for_each_ref(&f.body, &mut |name| {
             order |= [COMPARE, ORDER, ORDERED].contains(&name.as_str());
             identity |= name == SAME;
             obj_size |= name == OBJ_SIZE;
+            hash |= name == HASH;
+            string_hash |= name == STRING_HASH;
         });
     }
-    if !order && !identity && !obj_size {
+    if !order && !identity && !obj_size && !hash && !string_hash {
         return Ok(());
     }
-    for f in mods.iter().flat_map(|m| &m.funcs) {
-        used_ctors(&f.body, &mut used);
-    }
-    let mut declared: BTreeMap<u32, (&str, usize)> = BTreeMap::new();
-    for c in mods.iter().flat_map(|m| &m.ctors) {
-        let entry = declared.entry(c.tag).or_insert((&c.name, c.arity));
-        entry.1 = entry.1.max(c.arity);
-    }
-    add_library_types(used.keys().copied(), &mut types)?;
-    let orders = Orders::read(&types);
-    let mut ctors: Vec<UsedCtor> = used
-        .iter()
-        .filter_map(|(tag, arities)| {
-            let (name, declared) = *declared.get(tag)?;
-            Some(UsedCtor {
-                name: name.to_owned(),
-                tag: *tag,
-                // Nothing builds a constructor without a number, so any number will do.
-                arity: arities.last().copied().unwrap_or(declared),
-                // An exception is in no type: its rank is its tag.
-                rank: match name {
-                    "None" | "Nil" | "Some" | "_Cons" => 0,
-                    _ => i64::from(*tag),
-                },
-                fields: orders.fields(*tag),
+    let mut ctors = Vec::new();
+    let mut pairs = Pairs {
+        special: BTreeMap::new(),
+        names: BTreeMap::new(),
+    };
+    if order || identity || obj_size || hash {
+        for f in mods.iter().flat_map(|m| &m.funcs) {
+            used_ctors(&f.body, &mut used);
+        }
+        let mut declared: BTreeMap<u32, (&str, usize)> = BTreeMap::new();
+        for c in mods.iter().flat_map(|m| &m.ctors) {
+            let entry = declared.entry(c.tag).or_insert((&c.name, c.arity));
+            entry.1 = entry.1.max(c.arity);
+        }
+        add_library_types(used.keys().copied(), &mut types)?;
+        let orders = Orders::read(&types);
+        ctors = used
+            .iter()
+            .filter_map(|(tag, arities)| {
+                let (name, declared) = *declared.get(tag)?;
+                Some(UsedCtor {
+                    name: name.to_owned(),
+                    tag: *tag,
+                    // Nothing builds a constructor without a number, so any number will do.
+                    arity: arities.last().copied().unwrap_or(declared),
+                    // An exception is in no type: its rank is its tag.
+                    rank: match name {
+                        "None" | "Nil" | "Some" | "_Cons" => 0,
+                        _ => i64::from(*tag),
+                    },
+                    fields: orders.fields(*tag),
+                })
             })
-        })
-        .collect();
-    let mut special = BTreeMap::new();
-    for with_arguments in [false, true] {
-        let mut own: Vec<&mut UsedCtor> = ctors
-            .iter_mut()
-            .filter(|c| (c.arity > 0) == with_arguments)
             .collect();
-        let (ranks, pairs) = ranks(&own.iter().map(|c| c.tag).collect(), &orders);
-        special.extend(pairs);
-        for c in &mut own {
-            if let Some(rank) = ranks.get(&c.tag) {
-                c.rank = *rank;
-            }
-            if with_arguments && c.rank < WITH_ARGUMENTS {
-                c.rank += WITH_ARGUMENTS;
+        let mut special = BTreeMap::new();
+        for with_arguments in [false, true] {
+            let mut own: Vec<&mut UsedCtor> = ctors
+                .iter_mut()
+                .filter(|c| (c.arity > 0) == with_arguments)
+                .collect();
+            let (ranks, spec) = ranks(&own.iter().map(|c| c.tag).collect(), &orders);
+            special.extend(spec);
+            for c in &mut own {
+                if let Some(rank) = ranks.get(&c.tag) {
+                    c.rank = *rank;
+                }
+                if with_arguments && c.rank < WITH_ARGUMENTS {
+                    c.rank += WITH_ARGUMENTS;
+                }
             }
         }
+        pairs = Pairs {
+            special,
+            names: orders.names,
+        };
     }
-    let pairs = Pairs {
-        special,
-        names: orders.names,
-    };
-    let module = comparison_module(&ctors, &pairs, order, identity, obj_size);
+    let module = comparison_module(&ctors, &pairs, order, identity, obj_size, hash, string_hash);
     mods.push(module);
     Ok(())
 }
@@ -500,13 +521,15 @@ struct Pairs {
     names: BTreeMap<u32, String>,
 }
 
-/// The module of the comparison functions: the orders when `order`, and `==` when `identity`.
+/// The module of the comparison and structural hash functions.
 fn comparison_module(
     ctors: &[UsedCtor],
     pairs: &Pairs,
     order: bool,
     identity: bool,
     obj_size: bool,
+    hash: bool,
+    string_hash: bool,
 ) -> FrontendCoreModule {
     let mut f = Fresh::with_prefix("Mimoid_compare__");
     let mut registry = CtorRegistry::new();
@@ -551,10 +574,13 @@ fn comparison_module(
             ),
         ));
     }
-    if order || obj_size {
+    if order || obj_size || hash {
         for (name, tag, _) in KINDS {
             registry.register_fixed(name, tag, 0);
         }
+    }
+    if hash || string_hash {
+        push_hash(&mut f, ctors, hash, &mut funcs);
     }
     if obj_size {
         let word_words = |len: FrontendExpr| p2(PrimOp::Div, p2(PrimOp::Add, len, int(8)), int(8));
@@ -907,4 +933,460 @@ fn push_order(
         immediates
     };
     funcs.push(simple_fn(name, true, params(), whole));
+}
+
+fn u32_mask(x: FrontendExpr) -> FrontendExpr {
+    p2(PrimOp::BitAnd, x, int(0xFFFF_FFFF))
+}
+
+fn mul_u32_const(f: &mut Fresh, x: FrontendExpr, c: u32) -> FrontendExpr {
+    let xn = f.fresh("_m");
+    let c_lo = int(i64::from(c & 0xFFFF));
+    let c_hi = int(i64::from(c >> 16));
+    let x_lo = p2(PrimOp::BitAnd, var(&xn), int(0xFFFF));
+    let x_hi = p2(PrimOp::LShr, var(&xn), int(16));
+    let lo = p2(PrimOp::Mul, x_lo.clone(), c_lo.clone());
+    let mid = p2(
+        PrimOp::BitAnd,
+        p2(
+            PrimOp::Add,
+            p2(PrimOp::Mul, x_hi, c_lo),
+            p2(PrimOp::Mul, x_lo, c_hi),
+        ),
+        int(0xFFFF),
+    );
+    let prod = u32_mask(p2(PrimOp::Add, lo, p2(PrimOp::Shl, mid, int(16))));
+    let_in(xn, u32_mask(x), prod)
+}
+
+fn rotl32(f: &mut Fresh, x: FrontendExpr, n: i64) -> FrontendExpr {
+    let xn = f.fresh("_r");
+    let left = u32_mask(p2(PrimOp::Shl, var(&xn), int(n)));
+    let right = p2(PrimOp::LShr, var(&xn), int(32 - n));
+    let_in(xn, u32_mask(x), p2(PrimOp::BitOr, left, right))
+}
+
+fn push_hash(
+    f: &mut Fresh,
+    ctors: &[UsedCtor],
+    full_hash: bool,
+    funcs: &mut Vec<mimoid::frontend_ir::FrontendFunc>,
+) {
+    // MurmurHash3 round (`runtime/hash.c`: `MIX` and `FINAL_MIX`).
+    let d1 = mul_u32_const(f, var("d"), 0xcc9e_2d51);
+    let d2 = rotl32(f, d1, 15);
+    let d3 = mul_u32_const(f, d2, 0x1b87_3593);
+    let h1 = u32_mask(p2(PrimOp::BitXor, u32_mask(var("h")), d3));
+    let h2 = rotl32(f, h1, 13);
+    let h3 = u32_mask(p2(PrimOp::Add, mul_u32_const(f, h2, 5), int(0xe654_6b64)));
+    funcs.push(simple_fn(HASH_MIX, false, vec!["h".into(), "d".into()], h3));
+
+    let hf0 = u32_mask(var("h"));
+    let hf1 = let_in(
+        "h0",
+        hf0,
+        p2(
+            PrimOp::BitXor,
+            var("h0"),
+            p2(PrimOp::LShr, var("h0"), int(16)),
+        ),
+    );
+    let hf2 = let_in("h1", hf1, mul_u32_const(f, var("h1"), 0x85eb_ca6b));
+    let hf3 = let_in(
+        "h2",
+        hf2,
+        p2(
+            PrimOp::BitXor,
+            var("h2"),
+            p2(PrimOp::LShr, var("h2"), int(13)),
+        ),
+    );
+    let hf4 = let_in("h3", hf3, mul_u32_const(f, var("h3"), 0xc2b2_ae35));
+    let hf5 = let_in(
+        "h4",
+        hf4,
+        p2(
+            PrimOp::BitAnd,
+            p2(
+                PrimOp::BitXor,
+                var("h4"),
+                p2(PrimOp::LShr, var("h4"), int(16)),
+            ),
+            int(0x3FFF_FFFF),
+        ),
+    );
+    funcs.push(simple_fn(HASH_FINAL, false, vec!["h".into()], hf5));
+
+    // String/bytes hashing (`caml_hash_mix_string`).
+    let byte_at = |offset: i64| {
+        p2(
+            PrimOp::BytesGet,
+            var("s"),
+            p2(PrimOp::Add, var("i"), int(offset)),
+        )
+    };
+    let word = p2(
+        PrimOp::BitOr,
+        byte_at(0),
+        p2(
+            PrimOp::BitOr,
+            p2(PrimOp::Shl, byte_at(1), int(8)),
+            p2(
+                PrimOp::BitOr,
+                p2(PrimOp::Shl, byte_at(2), int(16)),
+                p2(PrimOp::Shl, byte_at(3), int(24)),
+            ),
+        ),
+    );
+    let rem = p2(PrimOp::Sub, var("len"), var("i"));
+    let tail_word = p2(
+        PrimOp::BitOr,
+        byte_at(0),
+        p2(
+            PrimOp::BitOr,
+            if_else(
+                p2(PrimOp::Ge, var("rem"), int(2)),
+                p2(PrimOp::Shl, byte_at(1), int(8)),
+                int(0),
+            ),
+            if_else(
+                p2(PrimOp::Ge, var("rem"), int(3)),
+                p2(PrimOp::Shl, byte_at(2), int(16)),
+                int(0),
+            ),
+        ),
+    );
+    let len_xor = |hx: FrontendExpr| u32_mask(p2(PrimOp::BitXor, hx, u32_mask(var("len"))));
+    let tail = let_in(
+        "rem",
+        rem,
+        if_else(
+            p2(PrimOp::Eq, var("rem"), int(0)),
+            len_xor(var("h")),
+            len_xor(app(HASH_MIX, vec![var("h"), tail_word])),
+        ),
+    );
+    let str_loop = if_else(
+        p2(PrimOp::Le, p2(PrimOp::Add, var("i"), int(4)), var("len")),
+        app(
+            HASH_STR_LOOP,
+            vec![
+                app(HASH_MIX, vec![var("h"), word]),
+                var("s"),
+                p2(PrimOp::Add, var("i"), int(4)),
+                var("len"),
+            ],
+        ),
+        tail,
+    );
+    funcs.push(simple_fn(
+        HASH_STR_LOOP,
+        false,
+        vec!["h".into(), "s".into(), "i".into(), "len".into()],
+        str_loop,
+    ));
+    funcs.push(simple_fn(
+        HASH_STR,
+        false,
+        vec!["h".into(), "s".into()],
+        app(
+            HASH_STR_LOOP,
+            vec![var("h"), var("s"), int(0), p1(PrimOp::BytesLen, var("s"))],
+        ),
+    ));
+    funcs.push(simple_fn(
+        STRING_HASH,
+        true,
+        vec!["seed".into(), "s".into()],
+        app(
+            HASH_FINAL,
+            vec![app(HASH_STR, vec![u32_mask(var("seed")), var("s")])],
+        ),
+    ));
+
+    if !full_hash {
+        return;
+    }
+
+    // Integer hashing: matches OCaml 64-bit `caml_hash_mix_intnat` on 32-bit-range ints and also
+    // mixes upper 32 bits for 63/64-bit ints (`Int64.t`).
+    let int_lo = u32_mask(p2(PrimOp::BitOr, p2(PrimOp::Shl, var("x"), int(1)), int(1)));
+    let int_h1 = app(HASH_MIX, vec![var("h"), int_lo]);
+    let hi_sign = p2(PrimOp::AShr, var("x"), int(31));
+    let fits_i32 = if_else(
+        p2(PrimOp::Eq, hi_sign.clone(), int(0)),
+        bool_lit(true),
+        p2(PrimOp::Eq, hi_sign, int(-1)),
+    );
+    let int_hi = u32_mask(p2(PrimOp::LShr, var("x"), int(32)));
+    funcs.push(simple_fn(
+        HASH_INT,
+        false,
+        vec!["h".into(), "x".into()],
+        let_in(
+            "h1",
+            int_h1,
+            if_else(fits_i32, var("h1"), app(HASH_MIX, vec![var("h1"), int_hi])),
+        ),
+    ));
+
+    // Float hashing (`caml_hash_mix_float`): `-0.0` hashes like `0.0`, all `NaN`s canonicalize.
+    let fbits = if_else(
+        p2(PrimOp::FEq, var("x"), float_lit(0.0)),
+        int(0),
+        if_else(
+            p2(PrimOp::FNe, var("x"), var("x")),
+            int(0x7FF0_0000_0000_0001_u64 as i64),
+            p1(PrimOp::FloatToBits, var("x")),
+        ),
+    );
+    let float_body = let_in(
+        "bits",
+        fbits,
+        app(
+            HASH_MIX,
+            vec![
+                app(HASH_MIX, vec![var("h"), u32_mask(var("bits"))]),
+                u32_mask(p2(PrimOp::LShr, var("bits"), int(32))),
+            ],
+        ),
+    );
+    funcs.push(simple_fn(
+        HASH_FLOAT,
+        false,
+        vec!["h".into(), "x".into()],
+        float_body,
+    ));
+
+    // Enqueue elements of `arr` into `q` up to `max_q`.
+    let push_cond = if_else(
+        p2(PrimOp::Ge, var("i"), var("len")),
+        bool_lit(false),
+        p2(PrimOp::Lt, var("wr"), var("max_q")),
+    );
+    let push_step = let_in(
+        "_s",
+        prim(
+            PrimOp::ArraySet,
+            vec![
+                var("q"),
+                var("wr"),
+                p2(PrimOp::ArrayGet, var("arr"), var("i")),
+            ],
+        ),
+        app(
+            HASH_ARRAY_PUSH,
+            vec![
+                var("q"),
+                var("max_q"),
+                p2(PrimOp::Add, var("wr"), int(1)),
+                var("arr"),
+                p2(PrimOp::Add, var("i"), int(1)),
+                var("len"),
+            ],
+        ),
+    );
+    funcs.push(simple_fn(
+        HASH_ARRAY_PUSH,
+        false,
+        vec![
+            "q".into(),
+            "max_q".into(),
+            "wr".into(),
+            "arr".into(),
+            "i".into(),
+            "len".into(),
+        ],
+        if_else(push_cond, push_step, var("wr")),
+    ));
+
+    let next_iter = |wr_expr: FrontendExpr, dec: i64, h_expr: FrontendExpr| {
+        app(
+            HASH_LOOP,
+            vec![
+                var("q"),
+                var("max_q"),
+                var("rd1"),
+                wr_expr,
+                p2(PrimOp::Sub, var("num"), int(dec)),
+                h_expr,
+            ],
+        )
+    };
+    let enqueue_one = |val: FrontendExpr, dec: i64, h_expr: FrontendExpr| {
+        let wr_next = if_else(
+            p2(PrimOp::Lt, var("wr"), var("max_q")),
+            let_in(
+                "_eq",
+                prim(PrimOp::ArraySet, vec![var("q"), var("wr"), val]),
+                p2(PrimOp::Add, var("wr"), int(1)),
+            ),
+            var("wr"),
+        );
+        next_iter(wr_next, dec, h_expr)
+    };
+
+    let mut alts = Vec::new();
+    for (name, tag, kind) in KINDS {
+        let body = match kind {
+            Kind::Int => next_iter(var("wr"), 1, app(HASH_INT, vec![var("h"), var("v")])),
+            Kind::Float => next_iter(var("wr"), 1, app(HASH_FLOAT, vec![var("h"), var("v")])),
+            Kind::Text => next_iter(var("wr"), 1, app(HASH_STR, vec![var("h"), var("v")])),
+            Kind::Ref => {
+                let h_ref = app(HASH_MIX, vec![var("h"), int(1 << 10)]);
+                enqueue_one(p1(PrimOp::RefGet, var("v")), 1, h_ref)
+            }
+            Kind::Array => {
+                let arr_len = p1(PrimOp::ArrayLen, var("v"));
+                let header = u32_mask(p2(PrimOp::Shl, var("alen"), int(10)));
+                let wr_arr = app(
+                    HASH_ARRAY_PUSH,
+                    vec![
+                        var("q"),
+                        var("max_q"),
+                        var("wr"),
+                        var("v"),
+                        int(0),
+                        var("alen"),
+                    ],
+                );
+                let_in(
+                    "alen",
+                    arr_len,
+                    next_iter(wr_arr, 1, app(HASH_MIX, vec![var("h"), header])),
+                )
+            }
+            Kind::Functional => next_iter(var("wr"), 0, var("h")),
+            Kind::Constructor => unreachable!(),
+        };
+        alts.push(alt(tag, name, Vec::new(), body));
+    }
+
+    if let Some(c) = ctors.iter().find(|c| c.name == LAZY) {
+        let fields = (0..c.arity).map(|_| f.fresh("_u")).collect();
+        let forced = lazy_value::force_keeping_errors(f, var("v"));
+        let body = if_else(
+            lazy_value::is_known(f, var("v")),
+            enqueue_one(forced, 0, var("h")),
+            next_iter(var("wr"), 0, var("h")),
+        );
+        alts.push(alt(c.tag, &c.name, fields, body));
+    }
+
+    for c in ctors {
+        if c.name == LAZY || KINDS.iter().any(|(_, t, _)| *t == c.tag) {
+            continue;
+        }
+        if c.arity == 0 {
+            alts.push(alt(
+                c.tag,
+                &c.name,
+                Vec::new(),
+                next_iter(var("wr"), 1, app(HASH_INT, vec![var("h"), int(c.rank)])),
+            ));
+            continue;
+        }
+        let field_vars: Vec<String> = (0..c.arity).map(|_| f.fresh("_hf")).collect();
+        let ordered_indices: Vec<usize> = match &c.fields {
+            Fields::Declared(order) if order.len() == c.arity => order.clone(),
+            _ => (0..c.arity).collect(),
+        };
+        let header = (((c.arity as i64) << 10) | (c.rank & 0xFF)) & 0xFFFF_FFFF;
+        let h_hdr = app(HASH_MIX, vec![var("h"), int(header)]);
+        let wr_var = f.fresh("_wr");
+        let call = next_iter(var(&wr_var), 1, h_hdr);
+        let body = ordered_indices.into_iter().rev().fold(call, |rest, idx| {
+            let push = if_else(
+                p2(PrimOp::Lt, var(&wr_var), var("max_q")),
+                let_in(
+                    "_pf",
+                    prim(
+                        PrimOp::ArraySet,
+                        vec![var("q"), var(&wr_var), var(&field_vars[idx])],
+                    ),
+                    p2(PrimOp::Add, var(&wr_var), int(1)),
+                ),
+                var(&wr_var),
+            );
+            let_in(&wr_var, push, rest)
+        });
+        let init_wr = let_in(&wr_var, var("wr"), body);
+        alts.push(alt(c.tag, &c.name, field_vars, init_wr));
+    }
+
+    let dispatch = if_else(
+        small("v"),
+        next_iter(var("wr"), 1, app(HASH_INT, vec![var("h"), var("v")])),
+        case_expr(var("v"), alts, Some(next_iter(var("wr"), 0, var("h")))),
+    );
+    let loop_cond = if_else(
+        p2(PrimOp::Ge, var("rd"), var("wr")),
+        bool_lit(false),
+        p2(PrimOp::Gt, var("num"), int(0)),
+    );
+    let loop_body = if_else(
+        loop_cond,
+        let_in(
+            "v",
+            p2(PrimOp::ArrayGet, var("q"), var("rd")),
+            let_in("rd1", p2(PrimOp::Add, var("rd"), int(1)), dispatch),
+        ),
+        app(HASH_FINAL, vec![var("h")]),
+    );
+    funcs.push(simple_fn(
+        HASH_LOOP,
+        false,
+        vec![
+            "q".into(),
+            "max_q".into(),
+            "rd".into(),
+            "wr".into(),
+            "num".into(),
+            "h".into(),
+        ],
+        loop_body,
+    ));
+
+    let max_q_expr = if_else(
+        p2(PrimOp::Lt, var("limit"), int(1)),
+        int(1),
+        if_else(
+            p2(PrimOp::Gt, var("limit"), int(HASH_QUEUE_MAX)),
+            int(HASH_QUEUE_MAX),
+            var("limit"),
+        ),
+    );
+    let hash_body = if_else(
+        p2(PrimOp::Le, var("count"), int(0)),
+        app(HASH_FINAL, vec![u32_mask(var("seed"))]),
+        let_in(
+            "max_q",
+            max_q_expr,
+            let_in(
+                "q",
+                p2(PrimOp::ArrayNew, var("max_q"), int(0)),
+                let_in(
+                    "_q0",
+                    prim(PrimOp::ArraySet, vec![var("q"), int(0), var("obj")]),
+                    app(
+                        HASH_LOOP,
+                        vec![
+                            var("q"),
+                            var("max_q"),
+                            int(0),
+                            int(1),
+                            var("count"),
+                            u32_mask(var("seed")),
+                        ],
+                    ),
+                ),
+            ),
+        ),
+    );
+    funcs.push(simple_fn(
+        HASH,
+        true,
+        vec!["count".into(), "limit".into(), "seed".into(), "obj".into()],
+        hash_body,
+    ));
 }

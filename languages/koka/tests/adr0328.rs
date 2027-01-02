@@ -211,14 +211,15 @@ fun main()
 "#,
         "main.kk:5:18: `resume` inside a function value is not supported",
     );
-    assert_error(
+    // Sequential resumption in ordinary `ctl` clauses is allowed by ADR 0408.
+    assert_prints(
         r#"effect ch
   ctl pick(n : int) : int
 fun main()
   with ctl pick(k) { val a : () = resume(1); if k > 100 then resume(2) else a }
   println(pick(5))
 "#,
-        "main.kk:4:8: a clause with a `resume` after another `resume` is not supported",
+        "1\n",
     );
     assert_error(
         r#"effect ch

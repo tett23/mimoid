@@ -710,7 +710,15 @@ impl LowerCtx {
             } else if stops {
                 (HandlerKind::TailResumptive, resume_expr(body))
             } else {
-                match self.op_clause(clause, is_ctl, is_fun_op, body, &marker, &scope) {
+                match self.op_clause(
+                    clause,
+                    is_ctl,
+                    is_fun_op,
+                    body,
+                    &marker,
+                    &scope,
+                    &mut params,
+                ) {
                     Ok(clause) => clause,
                     Err(error) => {
                         let stop = self.stop_or_error(error)?.expr;
@@ -809,6 +817,7 @@ impl LowerCtx {
     }
 
     /// The clause `clause` of an operation, with the lowered `body`.
+    #[allow(clippy::too_many_arguments)]
     fn op_clause(
         &mut self,
         clause: &OpClause<'_>,
@@ -817,6 +826,7 @@ impl LowerCtx {
         mut body: FrontendExpr,
         marker: &str,
         scope: &BTreeSet<String>,
+        params: &mut Vec<String>,
     ) -> Result<(HandlerKind, FrontendExpr), String> {
         let tail = HandlerKind::TailResumptive;
         if clause.sort == OpSort::Fun {
@@ -885,22 +895,21 @@ impl LowerCtx {
                 let raise = self.unwind(marker, Exit::Raise, var(&x));
                 (tail, resume_expr(try_catch(body, x, raise)))
             }
-            _ => (
-                HandlerKind::GeneralCont,
-                self.clause_after_resume(clause.node, body, marker)?,
-            ),
+            _ => self.clause_after_resume(clause.node, body, marker, params)?,
         })
     }
 
     /// The body of a `ctl` clause that computes after a `resume`. What comes before the `resume`
     /// is computed first, and says where to go on: at the `resume`, with the variables that the
-    /// rest uses, or at the end of the clause, which unwinds.
+    /// rest uses, or at the end of the clause, which unwinds. Sequential `resume` calls in an
+    /// ordinary `ctl` clause (ADR 0408) keep the resumption as a reusable `CaptureCont` closure.
     fn clause_after_resume(
         &mut self,
         clause: &CstNode,
         body: FrontendExpr,
         marker: &str,
-    ) -> Result<FrontendExpr, String> {
+        params: &mut Vec<String>,
+    ) -> Result<(HandlerKind, FrontendExpr), String> {
         let mut split = Split {
             cx: self,
             marker,
@@ -909,28 +918,93 @@ impl LowerCtx {
             twice: false,
         };
         let at = clause.span.start;
-        let Some(before) = split.before(body, &mut Vec::new()) else {
+        let Some(before) = split.before(body.clone(), &mut Vec::new()) else {
             return Err(format!(
                 "{}:{}: unsupported `resume` in this position",
                 at.line, at.column
             ));
         };
         if split.twice {
-            return Err(format!(
-                "{}:{}: a clause with a `resume` after another `resume` is not supported",
-                at.line, at.column
-            ));
+            if !self.scope.has_main {
+                return Err(format!(
+                    "{}:{}: a clause with a `resume` after another `resume` is not supported",
+                    at.line, at.column
+                ));
+            }
+            return Ok(self.sequential_resume_clause(body, marker, params));
         }
         let stops = split.stops;
         let x = self.fresh.fresh("_ex");
         let raise = self.unwind(marker, Exit::Raise, var(&x));
         let next = self.fresh.fresh("_next");
         let end = resume_expr(var(&next));
-        Ok(let_in(
-            &next,
-            try_catch(before, x, raise),
-            case_expr(var(&next), stops, Some(end)),
+        Ok((
+            HandlerKind::GeneralCont,
+            let_in(
+                &next,
+                try_catch(before, x, raise),
+                case_expr(var(&next), stops, Some(end)),
+            ),
         ))
+    }
+
+    /// Lower an ordinary `ctl` clause with sequential direct `resume` calls (ADR 0408) via
+    /// `HandlerKind::CaptureCont`, keeping outer shared cells intact and unwinding inner
+    /// `finally` frames when a path finishes or throws before any `resume` runs.
+    fn sequential_resume_clause(
+        &mut self,
+        mut body: FrontendExpr,
+        marker: &str,
+        params: &mut Vec<String>,
+    ) -> (HandlerKind, FrontendExpr) {
+        let raw = self.fresh.fresh("_raw_resume");
+        params.push(raw.clone());
+        let resumed_flag = self.fresh.fresh("_seq_resumed");
+        let resume_clo = self.wrap_raw_deep_call(
+            &raw,
+            marker,
+            "_resume_value",
+            Some(&resumed_flag),
+            |cx, rv| cx.exit(Exit::Resumed, vec![var(rv)]),
+        );
+        let unwind_clo = self.wrap_raw_deep_call(
+            &raw,
+            marker,
+            "_unwind_payload",
+            Some(&resumed_flag),
+            |cx, pv| cx.exit(Exit::Unwind, vec![var(marker), var(pv)]),
+        );
+        let resume_var = self.fresh.fresh("_seq_resume");
+        let unwind_var = self.fresh.fresh("_seq_unwind");
+        map_resumes(&mut body, &mut |arg| call_clo(var(&resume_var), vec![arg]));
+
+        let val_var = self.fresh.fresh("_seq_val");
+        let done_payload = self.exit(Exit::Done, vec![var(&val_var)]);
+        let ok_branch = let_in(
+            &val_var,
+            body,
+            if_else(
+                prim(PrimOp::RefGet, vec![var(&resumed_flag)]),
+                var(&val_var),
+                call_clo(var(&unwind_var), vec![done_payload]),
+            ),
+        );
+        let ex_var = self.fresh.fresh("_ex");
+        let raise_payload = self.exit(Exit::Raise, vec![var(&ex_var)]);
+        let err_branch = if_else(
+            prim(PrimOp::RefGet, vec![var(&resumed_flag)]),
+            throw_expr(var(&ex_var)),
+            call_clo(var(&unwind_var), vec![raise_payload]),
+        );
+        let guarded = try_catch(ok_branch, ex_var, err_branch);
+        let body = let_in(unwind_var, unwind_clo, guarded);
+        let body = let_in(resume_var, resume_clo, body);
+        let body = let_in(
+            resumed_flag,
+            prim(PrimOp::RefNew, vec![bool_lit(false)]),
+            body,
+        );
+        (HandlerKind::CaptureCont, body)
     }
 
     fn exit_ctor(&mut self, ctor: Exit) -> (String, u32) {
@@ -998,17 +1072,21 @@ impl LowerCtx {
         try_catch(body, x, received)
     }
 
-    /// Build the `(resume, resume_shallow, finalize)` closure triple for a `raw ctl` clause's
-    /// `rcontext` (ADR 0463, ADR 0464). All three share the same `__EffRawCtx(deep, shallow)`
-    /// capture and one-shot consumption flag.
-    fn wrap_raw_resume(&mut self, raw: &str, marker: &str) -> FrontendExpr {
+    fn wrap_raw_deep_call(
+        &mut self,
+        raw: &str,
+        marker: &str,
+        param_prefix: &str,
+        resumed_flag: Option<&str>,
+        make_exit: impl FnOnce(&mut Self, &str) -> FrontendExpr,
+    ) -> FrontendExpr {
         self.ctors
             .register_fixed("__EffRawCtx".to_owned(), mimoid::mcore::TAG_EFF_RAW_CTX, 2);
-        let rv = self.fresh.fresh("_resume_value");
+        let arg = self.fresh.fresh(param_prefix);
         let deep = self.fresh.fresh("_raw_deep");
         let shallow = self.fresh.fresh("_raw_shallow");
-        let resumed = self.exit(Exit::Resumed, vec![var(&rv)]);
-        let call = call_clo(var(&deep), vec![resumed]);
+        let exit_val = make_exit(self, &arg);
+        let call = call_clo(var(&deep), vec![exit_val]);
         let unpacked = case_expr(
             var(raw),
             vec![FrontendAlt {
@@ -1019,9 +1097,25 @@ impl LowerCtx {
             }],
             None,
         );
-        let body = self.receive(marker, unpacked);
-        let clo_scope = BTreeSet::from([raw.to_owned(), marker.to_owned()]);
-        self.lift_closure(vec![rv], body, &clo_scope)
+        let received = self.receive(marker, unpacked);
+        let mut clo_scope = BTreeSet::from([raw.to_owned(), marker.to_owned()]);
+        let body = if let Some(flag) = resumed_flag {
+            clo_scope.insert(flag.to_owned());
+            let mark = prim(PrimOp::RefSet, vec![var(flag), bool_lit(true)]);
+            then(&mut self.fresh, mark, received)
+        } else {
+            received
+        };
+        self.lift_closure(vec![arg], body, &clo_scope)
+    }
+
+    /// Build the `(resume, resume_shallow, finalize)` closure triple for a `raw ctl` clause's
+    /// `rcontext` (ADR 0463, ADR 0464). All three share the same `__EffRawCtx(deep, shallow)`
+    /// capture and one-shot consumption flag.
+    fn wrap_raw_resume(&mut self, raw: &str, marker: &str) -> FrontendExpr {
+        self.wrap_raw_deep_call(raw, marker, "_resume_value", None, |cx, rv| {
+            cx.exit(Exit::Resumed, vec![var(rv)])
+        })
     }
 
     fn wrap_raw_context(&mut self, raw: &str, marker: &str) -> FrontendExpr {
