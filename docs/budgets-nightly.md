@@ -17,3 +17,5 @@
 | peg-hs の実行時のライブラリの命令数 | JSON を構文解析し、木を CBOR で書く命令数の、`UArray` だけを段 2 の前の作りの写しに替えたものに対する比（倍） | <= | 1.05 | `bin/adr0205-ratio peg-runtime` | [ADR 0205 A5](adr/0205-add-haskell-arrays.md) |
 | 1 行の Scala 3 のプログラムのコンパイルの CPU 時間 | 構文エラーで終わる入力に対する、CPU 時間の比（倍、5 回の中央値） | <= | 3 | `bin/adr0484-library-ratio scala3` | [ADR 0484 A1](adr/0484-embed-library-syntax-trees-in-four-frontends.md) |
 | 1 行の F# のプログラムのコンパイルの CPU 時間 | 構文エラーで終わる入力に対する、CPU 時間の比（倍、5 回の中央値） | <= | 3 | `bin/adr0484-library-ratio fsharp` | [ADR 0484 A1](adr/0484-embed-library-syntax-trees-in-four-frontends.md) |
+| 1 行の Koka のプログラムのコンパイルの CPU 時間 | 構文エラーで終わる入力に対する、CPU 時間の比（倍、5 回の中央値） | <= | 3 | `bin/adr0484-library-ratio koka` | [ADR 0484 A1](adr/0484-embed-library-syntax-trees-in-four-frontends.md) |
+| 1 行の OCaml のプログラムのコンパイルの CPU 時間 | 構文エラーで終わる入力に対する、CPU 時間の比（倍、5 回の中央値） | <= | 3 | `bin/adr0484-library-ratio ocaml` | [ADR 0484 A1](adr/0484-embed-library-syntax-trees-in-four-frontends.md) |

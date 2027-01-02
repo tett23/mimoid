@@ -2,7 +2,8 @@
 # Compare the CPU time to compile a program of one line with that of an input that ends with a
 # syntax error, which costs the start of the compiler and the loading of the grammar
 # (ADR 0484 A1).
-#   usage: adr0484-library-ratio scala3|fsharp
+#   usage: adr0484-library-ratio scala3|fsharp|koka|ocaml
+# Koka and OCaml need the sources of scripts/fetch-lang-libs.sh.
 # Prints the ratio of the medians of five runs.
 set -eu
 
@@ -21,8 +22,20 @@ printfn "hi"'
     error='module Hi
 let x = ('
     ;;
+  koka)
+    file=hi.kk
+    program='fun main()
+  println("hi")'
+    error='fun main()
+  println("hi"'
+    ;;
+  ocaml)
+    file=hi.ml
+    program='let () = print_endline "hi"'
+    error='let () = print_endline ('
+    ;;
   *)
-    echo "usage: adr0484-library-ratio scala3|fsharp" >&2
+    echo "usage: adr0484-library-ratio scala3|fsharp|koka|ocaml" >&2
     exit 2
     ;;
 esac
