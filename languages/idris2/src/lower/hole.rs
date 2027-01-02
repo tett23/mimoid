@@ -1,14 +1,15 @@
 //! The values of `_` and `%search` in expressions (ADR 0323, section 4).
 
-use super::check::{Env, Local, Prim};
+use super::check::{Env, Local, Prim, builtin_ctor_type, normalize_ty};
 use super::dpair::inside;
 use super::number::literal;
-use super::{Binding, LowerCtx, TypedExpr, make_con, unit, with_prim};
+use super::tables::Tables;
+use super::{Binding, LowerCtx, Resolved, TypedExpr, make_con, unit, with_prim};
 use mimoid_lang_common::exact;
-use mimoid_lang_common::ir::var;
+use mimoid_lang_common::ir::{bool_lit, var};
 use mimoid_lang_common::peghs::CstNode;
 use mimoid_lang_common::types::{Constraint, Dict, Literal, Ty};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// `_` or `%search` at a place that the checker reached.
 #[derive(Clone)]
@@ -22,6 +23,9 @@ pub(super) struct Hole {
     /// Whether nothing reads the value at run time.
     pub erased: bool,
     pub env: Env,
+    pub erased_locals: BTreeSet<String>,
+    pub local_ids: BTreeMap<String, usize>,
+    pub shown_ids: BTreeMap<String, usize>,
     pub givens: Vec<(Constraint, Option<String>)>,
 }
 
@@ -36,6 +40,27 @@ pub(super) enum HoleValue {
     Number(Prim, Vec<u64>),
     /// The `Nat` that is the given number of `S` around a variable.
     Plus(String, u64),
+    /// A constructor application (`True`, `Just 3`, `Nil`, `C x y`, ...).
+    Con {
+        name: String,
+        args: Vec<HoleValue>,
+    },
+}
+
+impl HoleValue {
+    pub(super) fn collect_wilds(&self, out: &mut BTreeSet<String>) {
+        match self {
+            Self::Variable(x) | Self::Plus(x, _) if x.starts_with("%wild_") => {
+                out.insert(x.clone());
+            }
+            Self::Con { args, .. } => {
+                for a in args {
+                    a.collect_wilds(out);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// The `Atom` that `n` consists of, if it is `_` or `%search`.
@@ -98,9 +123,68 @@ pub(super) fn is_equality(ty: &Ty) -> bool {
     matches!(head, Ty::Con(c) if matches!(c.as_str(), "Equal" | "===" | "~=~"))
 }
 
+fn prim_of_ty(t: &Tables, ty: &Ty) -> Option<Prim> {
+    let ty = normalize_ty(t, ty);
+    match ty {
+        Ty::Con(c) => Prim::named(c.rsplit('.').next().unwrap_or(&c)),
+        _ => None,
+    }
+}
+
+fn find_ctor_sig(t: &Tables, name: &str) -> Option<(String, Ty)> {
+    if let Some(f) = t.ctor_types.get(name) {
+        return Some((name.to_owned(), f.ty.clone()));
+    }
+    if let Some(f) = builtin_ctor_type(name) {
+        return Some((name.to_owned(), f.ty));
+    }
+    let short = name.rsplit('.').next().unwrap_or(name);
+    if let Some(f) = builtin_ctor_type(short) {
+        return Some((short.to_owned(), f.ty));
+    }
+    t.ctor_types
+        .iter()
+        .find(|(sym, _)| {
+            sym.strip_suffix(short)
+                .is_some_and(|rest| rest.is_empty() || rest.ends_with("__"))
+        })
+        .map(|(sym, f)| (sym.clone(), f.ty.clone()))
+}
+
+fn ctor_explicit_params(ty: &Ty) -> Vec<(bool, Ty)> {
+    let mut out = Vec::new();
+    let mut cur = ty;
+    while let Ty::Pi {
+        implicit,
+        quantity,
+        dom,
+        cod,
+        ..
+    } = cur
+    {
+        if !*implicit {
+            let erased = *quantity == mimoid_lang_common::types::Quantity::Zero
+                || is_kind(dom)
+                || is_equality(dom);
+            out.push((erased, (**dom).clone()));
+        }
+        cur = cod;
+    }
+    out
+}
+
 /// The value `value` of the type `ty`, where the variables of `env` show which variables stand for
-/// them in the types.
-pub(super) fn written_value(value: &Ty, ty: Option<Prim>, env: &Env) -> Option<HoleValue> {
+/// them in the types. Enforces non-erased (`!erased_locals`) and unshadowed (`local_ids`/`shown_ids`).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn written_value(
+    value: &Ty,
+    ty: Option<Prim>,
+    env: &Env,
+    erased_locals: &BTreeSet<String>,
+    local_ids: &BTreeMap<String, usize>,
+    shown_ids: &BTreeMap<String, usize>,
+    t: &Tables,
+) -> Option<HoleValue> {
     if ty == Some(Prim::Nat) {
         let (mut n, mut inner) = (0, value);
         while let Ty::App(s, next) = inner
@@ -113,7 +197,7 @@ pub(super) fn written_value(value: &Ty, ty: Option<Prim>, env: &Env) -> Option<H
             return Some(HoleValue::Number(Prim::Nat, vec![n]));
         }
         if n > 0 {
-            return match written_value(inner, ty, env)? {
+            return match written_value(inner, ty, env, erased_locals, local_ids, shown_ids, t)? {
                 HoleValue::Variable(x) => Some(HoleValue::Plus(x, n)),
                 HoleValue::Number(ty, words) => {
                     Some(HoleValue::Number(ty, vec![words[0].checked_add(n)?]))
@@ -123,13 +207,65 @@ pub(super) fn written_value(value: &Ty, ty: Option<Prim>, env: &Env) -> Option<H
         }
     }
     match value {
-        Ty::Var(v) => env
-            .iter()
-            .find(|(_, local)| matches!(local, Local::Dependent(_, Some(shown)) if shown == v))
-            .map(|(x, _)| HoleValue::Variable(x.clone())),
+        Ty::Var(v) => {
+            if let Some((x, _)) = env.iter().find(|(x, local)| {
+                matches!(local, Local::Dependent(_, Some(shown)) if shown == v)
+                    && !erased_locals.contains(*x)
+                    && shown_ids
+                        .get(v)
+                        .is_none_or(|orig| local_ids.get(*x) == Some(orig))
+            }) {
+                return Some(HoleValue::Variable(x.clone()));
+            }
+            None
+        }
         Ty::Lit(Literal::Int(n)) => {
             let n = u64::try_from(*n).ok()?;
             Some(HoleValue::Number(ty?, vec![n]))
+        }
+        Ty::Con(_) | Ty::App(_, _) => {
+            let (head, args) = value.spine();
+            let Ty::Con(cname) = head else {
+                return None;
+            };
+            if matches!(cname.as_str(), "True" | "False") && args.is_empty() {
+                return Some(HoleValue::Con {
+                    name: cname.clone(),
+                    args: Vec::new(),
+                });
+            }
+            if matches!(cname.as_str(), "Refl" | "Oh") && args.is_empty() {
+                return Some(HoleValue::Con {
+                    name: cname.clone(),
+                    args: Vec::new(),
+                });
+            }
+            let (csym, cty) = find_ctor_sig(t, cname)?;
+            let params = ctor_explicit_params(&cty);
+            if args.len() != params.len() {
+                return None;
+            }
+            let mut arg_vals = Vec::with_capacity(args.len());
+            for (arg, (erased, dom)) in args.iter().zip(params) {
+                if erased {
+                    arg_vals.push(HoleValue::Empty);
+                } else {
+                    arg_vals.push(written_value(
+                        arg,
+                        prim_of_ty(t, &dom),
+                        env,
+                        erased_locals,
+                        local_ids,
+                        shown_ids,
+                        t,
+                    )?);
+                }
+            }
+            let _ = csym;
+            Some(HoleValue::Con {
+                name: cname.clone(),
+                args: arg_vals,
+            })
         }
         _ => None,
     }
@@ -157,25 +293,56 @@ impl LowerCtx {
             .hole(atom)
             .cloned()
             .ok_or_else(|| undecided(atom))?;
+        self.lower_hole_value(atom, &value, env)
+    }
+
+    pub(super) fn lower_hole_value(
+        &mut self,
+        at: &CstNode,
+        value: &HoleValue,
+        env: &BTreeMap<String, Binding>,
+    ) -> Result<TypedExpr, String> {
         Ok(match value {
             HoleValue::Empty => TypedExpr::scalar(unit()), // ADR 0307: nothing reads it
             HoleValue::Refl => {
                 let tag = self.ctors.get_or_register("Refl", 0);
                 TypedExpr::scalar(make_con(tag, "Refl", Vec::new()))
             }
-            HoleValue::Dict(d) => TypedExpr::scalar(self.lower_dict_expr(&d)),
-            HoleValue::Variable(x) => variable(atom, env, &x)?,
+            HoleValue::Dict(d) => TypedExpr::scalar(self.lower_dict_expr(d)),
+            HoleValue::Variable(x) => variable(at, env, x)?,
             HoleValue::Plus(x, n) => {
-                let x = variable(atom, env, &x)?.expr;
-                let sum = exact::add(&mut self.fresh, x, exact::lit(n.into()));
+                let x = variable(at, env, x)?.expr;
+                let sum = exact::add(&mut self.fresh, x, exact::lit((*n).into()));
                 with_prim(Some(Prim::Nat), TypedExpr::scalar(sum))
             }
             HoleValue::Number(ty, words) => {
-                let e = match ty {
-                    Prim::Nat => exact::lit_words(false, words),
-                    ty => literal(ty, false, words),
+                let e = match *ty {
+                    Prim::Nat => exact::lit_words(false, words.clone()),
+                    ty => literal(ty, false, words.clone()),
                 };
-                with_prim(Some(ty), TypedExpr::scalar(e))
+                with_prim(Some(*ty), TypedExpr::scalar(e))
+            }
+            HoleValue::Con { name, args } => {
+                if matches!(name.as_str(), "True" | "False") && args.is_empty() {
+                    return Ok(TypedExpr::scalar(bool_lit(name == "True")));
+                }
+                let mut lowered = Vec::with_capacity(args.len());
+                for a in args {
+                    lowered.push(self.lower_hole_value(at, a, env)?.expr);
+                }
+                let (sym, tag, _arity) = match self.resolve(at, name, env) {
+                    Ok(Resolved::Ctor { sym, tag, arity }) => (sym, tag, arity),
+                    _ => {
+                        let short = name.rsplit('.').next().unwrap_or(name);
+                        if let Some((sym, tag, arity)) = self.builtin_ctor(short) {
+                            (sym, tag, arity)
+                        } else {
+                            let tag = self.ctors.get_or_register(name, lowered.len());
+                            (name.clone(), tag, lowered.len())
+                        }
+                    }
+                };
+                TypedExpr::scalar(make_con(tag, sym, lowered))
             }
         })
     }

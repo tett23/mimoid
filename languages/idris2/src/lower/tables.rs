@@ -399,6 +399,12 @@ pub(super) struct Tables {
     pub hints: BTreeSet<String>,
     /// Functions declared with multiplicity `0` (ADR 0336).
     pub zero_fns: BTreeSet<String>,
+    /// Eligible runtime implicit parameters of functions, by symbol (ADR 0336).
+    pub fn_implicits: BTreeMap<String, Vec<super::implicits::ImplicitParam>>,
+    /// Needed mask aligned with `fn_implicits`, by symbol (ADR 0336).
+    pub fn_needed_implicits: BTreeMap<String, Vec<bool>>,
+    /// Call/read summaries used to compute `fn_needed_implicits` across modules (ADR 0336).
+    pub fn_implicit_analyses: BTreeMap<String, super::implicits::FnCallAnalysis>,
 }
 
 impl Tables {
@@ -418,12 +424,32 @@ impl Tables {
             .values_mut()
             .chain(self.fn_types.values_mut());
         let fields = self.records.values_mut().flat_map(|r| &mut r.fields);
+        let imp_tys = self
+            .fn_implicits
+            .values_mut()
+            .flat_map(|ps| ps.iter_mut().map(|p| &mut p.ty));
         for ty in signatures
             .map(|f| &mut f.ty)
             .chain(fields.map(|(_, ty)| ty))
+            .chain(imp_tys)
         {
             qualify(ty, &names);
         }
+    }
+
+    pub(super) fn passed_implicits(
+        &self,
+        sym: &str,
+    ) -> Vec<(usize, super::implicits::ImplicitParam)> {
+        let Some(imps) = self.fn_implicits.get(sym) else {
+            return Vec::new();
+        };
+        let mask = self.fn_needed_implicits.get(sym);
+        imps.iter()
+            .enumerate()
+            .filter(|(i, _)| mask.and_then(|m| m.get(*i).copied()).unwrap_or(false))
+            .map(|(i, p)| (i, p.clone()))
+            .collect()
     }
 
     pub fn interfaces(&self) -> BTreeMap<String, Interface> {
@@ -461,6 +487,8 @@ fn canonical_key(canonical: &str) -> (ModulePath, String) {
 const US: char = '\u{1f}';
 const RS: char = '\u{1e}';
 const GS: char = '\u{1d}';
+const FS: char = '\u{1c}';
+const S5: char = '\u{1b}';
 
 pub(super) const TYPE_PREFIX: &str = "%ty:";
 pub(super) const TYPEDEF_PREFIX: &str = "%tdef:";
@@ -474,6 +502,9 @@ pub(super) const PRELUDE_ID: &str = "Prelude.id";
 const MAX_TYPE_LIST_DEPTH: usize = 64;
 pub(super) const IFACE_PREFIX: &str = "%iface:";
 pub(super) const FN_PREFIX: &str = "%fn:";
+pub(super) const FN_IMP_PREFIX: &str = "%fimp:";
+pub(super) const FN_IMP_ANA_PREFIX: &str = "%fana:";
+pub(super) const FN_ZERO_PREFIX: &str = "%fzero:";
 pub(super) const CTOR_PREFIX: &str = "%ctor:";
 pub(super) const REC_PREFIX: &str = "%rec:";
 pub(super) const IMPL_PREFIX: &str = "%impl:";
@@ -614,6 +645,197 @@ pub(super) fn dec_fn_type(s: &str) -> Option<FnType> {
             .map(dec_constraint)
             .collect::<Option<Vec<_>>>()?,
     })
+}
+
+fn enc_hex(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() * 2);
+    for b in s.as_bytes() {
+        use std::fmt::Write;
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+fn dec_hex(s: &str) -> Option<String> {
+    if !s.len().is_multiple_of(2) {
+        return None;
+    }
+    let bytes = (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok())
+        .collect::<Option<Vec<_>>>()?;
+    String::from_utf8(bytes).ok()
+}
+
+fn enc_implicit_param(p: &super::implicits::ImplicitParam) -> String {
+    let kind = match &p.kind {
+        super::implicits::ImplicitKind::Plain => "p".to_owned(),
+        super::implicits::ImplicitKind::Auto => "a".to_owned(),
+        super::implicits::ImplicitKind::Default(src) => format!("d{}", enc_hex(src)),
+    };
+    format!("{}{GS}{}{GS}{kind}", p.name, p.ty.encode())
+}
+
+fn dec_implicit_param(s: &str) -> Option<super::implicits::ImplicitParam> {
+    let mut parts = s.splitn(3, GS);
+    let name = parts.next()?.to_owned();
+    let ty = Ty::decode(parts.next()?)?;
+    let kind_s = parts.next()?;
+    let kind = if kind_s == "p" {
+        super::implicits::ImplicitKind::Plain
+    } else if kind_s == "a" {
+        super::implicits::ImplicitKind::Auto
+    } else {
+        let h = kind_s.strip_prefix('d')?;
+        super::implicits::ImplicitKind::Default(dec_hex(h)?)
+    };
+    Some(super::implicits::ImplicitParam { name, ty, kind })
+}
+
+fn enc_fn_implicits(imps: &[super::implicits::ImplicitParam]) -> String {
+    enc_list(imps.iter().map(enc_implicit_param))
+}
+
+fn dec_fn_implicits(s: &str) -> Option<Vec<super::implicits::ImplicitParam>> {
+    dec_list(s).into_iter().map(dec_implicit_param).collect()
+}
+
+fn enc_usize_list(xs: &[usize], sep: char) -> String {
+    xs.iter()
+        .map(usize::to_string)
+        .collect::<Vec<_>>()
+        .join(&sep.to_string())
+}
+
+fn dec_usize_list(s: &str, sep: char) -> Option<Vec<usize>> {
+    if s.is_empty() {
+        return Some(Vec::new());
+    }
+    s.split(sep).map(|p| p.parse::<usize>().ok()).collect()
+}
+
+fn enc_call_edge(e: &super::implicits::ImplicitCallEdge) -> String {
+    let exact = e.target_exact.as_deref().unwrap_or("");
+    let qual = e
+        .target_qual
+        .as_ref()
+        .map(ModulePath::dotted)
+        .unwrap_or_default();
+    let imps = e
+        .target_imports
+        .iter()
+        .map(ModulePath::dotted)
+        .collect::<Vec<_>>()
+        .join(&FS.to_string());
+    let named = e
+        .named_deps
+        .iter()
+        .map(|(n, ds)| format!("{n}{S5}{}", enc_usize_list(ds, ',')))
+        .collect::<Vec<_>>()
+        .join(&FS.to_string());
+    let raw_reads = e
+        .raw_arg_reads
+        .iter()
+        .map(|(pos, ds)| format!("{pos}{S5}{}", enc_usize_list(ds, ',')))
+        .collect::<Vec<_>>()
+        .join(&FS.to_string());
+    let arg_deps = e
+        .arg_type_deps
+        .iter()
+        .map(|ds| enc_usize_list(ds, ','))
+        .collect::<Vec<_>>()
+        .join(&FS.to_string());
+    let wilds = enc_usize_list(&e.wild_positions, ',');
+    let ret = enc_usize_list(&e.return_deps, ',');
+    [
+        exact.to_owned(),
+        qual,
+        e.target_name.clone(),
+        imps,
+        named,
+        raw_reads,
+        arg_deps,
+        wilds,
+        ret,
+    ]
+    .join(&GS.to_string())
+}
+
+fn dec_call_edge(s: &str) -> Option<super::implicits::ImplicitCallEdge> {
+    let parts: Vec<&str> = s.split(GS).collect();
+    if parts.len() != 9 {
+        return None;
+    }
+    let target_exact = (!parts[0].is_empty()).then(|| parts[0].to_owned());
+    let target_qual = (!parts[1].is_empty()).then(|| ModulePath::from_dotted(parts[1]));
+    let target_name = parts[2].to_owned();
+    let target_imports = if parts[3].is_empty() {
+        Vec::new()
+    } else {
+        parts[3].split(FS).map(ModulePath::from_dotted).collect()
+    };
+    let named_deps = if parts[4].is_empty() {
+        Vec::new()
+    } else {
+        parts[4]
+            .split(FS)
+            .map(|entry| {
+                let (n, ds) = entry.split_once(S5)?;
+                Some((n.to_owned(), dec_usize_list(ds, ',')?))
+            })
+            .collect::<Option<Vec<_>>>()?
+    };
+    let raw_arg_reads = if parts[5].is_empty() {
+        Vec::new()
+    } else {
+        parts[5]
+            .split(FS)
+            .map(|entry| {
+                let (p, ds) = entry.split_once(S5)?;
+                Some((p.parse::<usize>().ok()?, dec_usize_list(ds, ',')?))
+            })
+            .collect::<Option<Vec<_>>>()?
+    };
+    let arg_type_deps = if parts[6].is_empty() {
+        Vec::new()
+    } else {
+        parts[6]
+            .split(FS)
+            .map(|ds| dec_usize_list(ds, ','))
+            .collect::<Option<Vec<_>>>()?
+    };
+    let wild_positions = dec_usize_list(parts[7], ',')?;
+    let return_deps = dec_usize_list(parts[8], ',')?;
+    Some(super::implicits::ImplicitCallEdge {
+        target_exact,
+        target_qual,
+        target_name,
+        target_imports,
+        named_deps,
+        raw_arg_reads,
+        arg_type_deps,
+        wild_positions,
+        return_deps,
+    })
+}
+
+fn enc_fn_analysis(a: &super::implicits::FnCallAnalysis) -> String {
+    let dir: String = a
+        .direct
+        .iter()
+        .map(|b| if *b { '1' } else { '0' })
+        .collect();
+    format!("{dir}{US}{}", enc_list(a.calls.iter().map(enc_call_edge)))
+}
+
+fn dec_fn_analysis(s: &str) -> Option<super::implicits::FnCallAnalysis> {
+    let (dir, calls_s) = s.split_once(US)?;
+    let direct = dir.chars().map(|c| c == '1').collect();
+    let calls = dec_list(calls_s)
+        .into_iter()
+        .map(dec_call_edge)
+        .collect::<Option<Vec<_>>>()?;
+    Some(super::implicits::FnCallAnalysis { direct, calls })
 }
 
 fn enc_typedef(d: &TypeDef) -> Option<String> {
@@ -1250,6 +1472,8 @@ impl LowerCtx {
             }
         }
         let mut impl_index = 0usize;
+        let mut local_imp_kinds: BTreeMap<String, Vec<(String, super::implicits::ImplicitKind)>> =
+            BTreeMap::new();
         for (ns, td) in top_decls {
             self.cur_ns = ns.clone();
             if let Some(dd) = td.child_rule("DataDecl") {
@@ -1261,6 +1485,7 @@ impl LowerCtx {
             } else if let Some(lc) = td.child_rule("LocalClaim")
                 && let Some(tyd) = lc.child_rule("TyDecls")
             {
+                let kinds = super::implicits::read_implicit_kinds(tyd.child_rule("TypeExpr"));
                 let fty = self.read_fn_type(tyd.child_rule("TypeExpr"), &t);
                 let fty = self.block_fn_type(td, fty, &t);
                 let is_zero_claim = super::erased::is_zero(lc);
@@ -1272,6 +1497,7 @@ impl LowerCtx {
                     if is_zero_claim {
                         t.zero_fns.insert(sym.clone());
                     }
+                    local_imp_kinds.insert(sym.clone(), kinds.clone());
                     t.fn_types.insert(sym, fty.clone());
                 }
             }
@@ -1412,6 +1638,43 @@ impl LowerCtx {
                 }
             }
         }
+        for (sym, kinds) in local_imp_kinds {
+            if let Some(f) = t.fn_types.get(&sym) {
+                let imps = super::implicits::extract_fn_implicits(&f.ty, &kinds);
+                t.fn_implicits.insert(sym, imps);
+            }
+        }
+        let mut fn_groups: BTreeMap<(ModulePath, String), Vec<&CstNode>> = BTreeMap::new();
+        for (ns, td) in top_decls {
+            if let Some(def) = td.child_rule("Definition")
+                && let Some(lhs) = extract_clause_lhs(def, &t.fixities)
+            {
+                fn_groups
+                    .entry((ns.clone(), lhs.head))
+                    .or_default()
+                    .push(def);
+            }
+        }
+        let local_syms = BTreeMap::new();
+        for ((ns, head), (sym, _, _)) in &self.mod_fns {
+            if t.fn_implicits.contains_key(sym)
+                && let Some(clauses) = fn_groups.get(&(ns.clone(), head.clone()))
+            {
+                let a = super::implicits::analyze_fn_clauses(
+                    &t,
+                    &self.file_modules,
+                    ns,
+                    &self.imports,
+                    sym,
+                    clauses,
+                    &local_syms,
+                );
+                t.fn_implicit_analyses.insert(sym.clone(), a);
+            }
+        }
+        let analyses = t.fn_implicit_analyses.clone();
+        let env_opt = (!self.names.modules.is_empty()).then_some(&*self.names);
+        super::implicits::solve_needed_implicits(&mut t, &analyses, env_opt);
         self.tables = std::rc::Rc::new(t);
         Ok(())
     }
@@ -1509,6 +1772,28 @@ impl LowerCtx {
                     if let (Some(fsym), Some(f)) = (fsym, dec_fn_type(sym)) {
                         t.fn_types.insert(fsym, f);
                     }
+                } else if let Some(fname) = n.name.strip_prefix(FN_IMP_PREFIX) {
+                    let fsym = names
+                        .iter()
+                        .find(|o| {
+                            o.name == fname && !matches!(o.kind, NameKind::Constructor { .. })
+                        })
+                        .map(|o| o.symbol.clone());
+                    if let (Some(fsym), Some(imps)) = (fsym, dec_fn_implicits(sym)) {
+                        t.fn_implicits.insert(fsym, imps);
+                    }
+                } else if let Some(fname) = n.name.strip_prefix(FN_IMP_ANA_PREFIX) {
+                    let fsym = names
+                        .iter()
+                        .find(|o| {
+                            o.name == fname && !matches!(o.kind, NameKind::Constructor { .. })
+                        })
+                        .map(|o| o.symbol.clone());
+                    if let (Some(fsym), Some(ana)) = (fsym, dec_fn_analysis(sym)) {
+                        t.fn_implicit_analyses.insert(fsym, ana);
+                    }
+                } else if n.name.starts_with(FN_ZERO_PREFIX) {
+                    t.zero_fns.insert(sym.to_owned());
                 } else if let Some(cname) = n.name.strip_prefix(CTOR_PREFIX) {
                     let csym = names
                         .iter()
@@ -1647,6 +1932,34 @@ impl LowerCtx {
                         out.push((
                             ns.clone(),
                             hidden(format!("{FN_PREFIX}{raw}"), enc_fn_type(f), public),
+                        ));
+                    }
+                    if let Some(imps) = t.fn_implicits.get(&fsym)
+                        && !imps.is_empty()
+                    {
+                        out.push((
+                            ns.clone(),
+                            hidden(
+                                format!("{FN_IMP_PREFIX}{raw}"),
+                                enc_fn_implicits(imps),
+                                public,
+                            ),
+                        ));
+                    }
+                    if let Some(ana) = t.fn_implicit_analyses.get(&fsym) {
+                        out.push((
+                            ns.clone(),
+                            hidden(
+                                format!("{FN_IMP_ANA_PREFIX}{raw}"),
+                                enc_fn_analysis(ana),
+                                public,
+                            ),
+                        ));
+                    }
+                    if t.zero_fns.contains(&fsym) {
+                        out.push((
+                            ns.clone(),
+                            hidden(format!("{FN_ZERO_PREFIX}{raw}"), fsym.clone(), public),
                         ));
                     }
                     if t.hints.contains(&fsym) {

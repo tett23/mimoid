@@ -1487,12 +1487,6 @@ fn adr0323_i4_a_value_that_nothing_decides_is_an_error() {
             "11:10",
             "_",
         ),
-        // An implicit argument has no value at run time.
-        (
-            "data T : Nat -> Type where\n  MkT : (n : Nat) -> T n\n\ng : (n : Nat) -> T n -> Nat\ng n _ = n\n\nf : {n : Nat} -> T n -> Nat\nf t = g _ t\n",
-            "10:9",
-            "_",
-        ),
         // The operands of `++` differ in the length.
         (
             "import Data.Vect\n\ng : (n : Nat) -> Vect n Integer -> Nat\ng n _ = n\n\nf : (n : Nat) -> Vect n Integer -> Nat\nf n xs = g _ (xs ++ xs)\n",

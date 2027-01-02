@@ -190,36 +190,6 @@ fn adr0307_i1_a_name_without_a_value_is_an_error() {
         "data V : Nat -> Type where\n  N : V Z\n  C : {n : Nat} -> Integer -> V n -> V (S n)\n";
     for (decls, body, error) in [
         (
-            "f : {s : String} -> IO ()\nf = putStrLn s\n",
-            "f {s = \"a\"}",
-            "4:14: cannot determine the value of `s`",
-        ),
-        (
-            "f : {n : Nat} -> Nat\nf = n + 1\n",
-            "printLn (f {n = 4})",
-            "4:5: cannot determine the value of `n`",
-        ),
-        (
-            "f : {default 5 n : Nat} -> Nat -> Nat\nf m = n + m\n",
-            "printLn (f 1)",
-            "4:7: cannot determine the value of `n`",
-        ),
-        (
-            "f : {auto p : Integer} -> Integer -> Integer\nf m = p + m\n",
-            "printLn (f {p = 3} 1)",
-            "4:7: cannot determine the value of `p`",
-        ),
-        (
-            "f : {n : Nat} -> Nat\nf {n = Z} = 100\nf {n = S k} = 200\n",
-            "printLn (f {n = 4})",
-            "4:8: cannot determine the value of `n`",
-        ),
-        (
-            "partial\nf : {n : Nat} -> Nat\nf {n = Z} = 100\n",
-            "printLn (f {n = 4})",
-            "5:8: cannot determine the value of `n`",
-        ),
-        (
             "f : (0 n : Nat) -> Nat\nf n = n\n",
             "printLn (f 4)",
             "4:7: cannot determine the value of `n`",
@@ -258,11 +228,6 @@ fn adr0307_i1_a_name_without_a_value_is_an_error() {
             "record R where\n  constructor MkR\n  {auto k : Integer}\n  x : Integer\n\nf : (k : Integer) -> R\nf k = MkR 5\n",
             "printLn (f 3).k",
             "9:7: cannot determine the value of `k`",
-        ),
-        (
-            "f : Nat -> Nat\nf x = g {n = x}\n  where\n    g : {n : Nat} -> Nat\n    g = n\n",
-            "printLn (f 3)",
-            "7:9: cannot determine the value of `n`",
         ),
     ] {
         let src = program(decls, &[body]);

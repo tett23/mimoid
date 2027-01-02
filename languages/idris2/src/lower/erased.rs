@@ -44,7 +44,7 @@ impl Erased {
         kind: Kind::Value,
         zero: true,
     };
-    const VALUE: Self = Self {
+    pub(super) const VALUE: Self = Self {
         kind: Kind::Value,
         zero: false,
     };
@@ -219,7 +219,7 @@ pub(super) fn is_zero(n: &CstNode) -> bool {
 }
 
 /// The variables of the pattern `n`.
-fn variables(n: &CstNode) -> Vec<String> {
+pub(super) fn variables(n: &CstNode) -> Vec<String> {
     let mut out: Vec<_> = n.find_all("Name").into_iter().map(clean_idr_name).collect();
     if n.kind == "Name" {
         out.push(clean_idr_name(n));
@@ -378,6 +378,40 @@ impl LowerCtx {
         out.extend(vars.into_iter().map(|v| (v, part)));
     }
 
+    pub(super) fn implicit_names_excluding(
+        ba: &CstNode,
+        outer: &BTreeMap<String, Binding>,
+        passed: &[super::implicits::ImplicitParam],
+    ) -> (Vec<(String, Erased)>, Option<Tested>) {
+        let mut out = Vec::new();
+        let mut tested = None;
+        let args = ba.child_rules("NamedArg");
+        for arg in &args {
+            let Some(name) = arg.child_rule("SimpleNamedArg") else {
+                continue;
+            };
+            let name = name.collect_text().trim().to_owned();
+            if passed.iter().any(|p| p.name == name) {
+                continue;
+            }
+            let of = match outer.get(&name) {
+                Some(Binding::Erased(e)) => *e,
+                _ => Erased::VALUE,
+            };
+            match arg.child_rule("TypeExpr") {
+                Some(p) => Self::implicit_pattern(p, &name, of, &mut out, &mut tested),
+                None => out.push((name, of)),
+            }
+        }
+        if args.is_empty()
+            && let Some(p) = ba.child_rule("TypeExpr")
+        {
+            let name = p.collect_text().trim().to_owned();
+            Self::implicit_pattern(p, &name, Erased::VALUE, &mut out, &mut tested);
+        }
+        (out, tested)
+    }
+
     /// `outer` with the names that the implicit arguments of the left side `lhs` bind, and the
     /// first pattern of an implicit argument that only some values match.
     pub(super) fn with_implicit_names(
@@ -385,12 +419,21 @@ impl LowerCtx {
         lhs: &CstNode,
         outer: &BTreeMap<String, Binding>,
     ) -> (BTreeMap<String, Binding>, Option<Tested>) {
+        self.with_implicit_names_excluding(lhs, outer, &[])
+    }
+
+    pub(super) fn with_implicit_names_excluding(
+        &self,
+        lhs: &CstNode,
+        outer: &BTreeMap<String, Binding>,
+        passed: &[super::implicits::ImplicitParam],
+    ) -> (BTreeMap<String, Binding>, Option<Tested>) {
         let mut env = outer.clone();
         let mut tested = None;
         if let Some(lhs) = extract_clause_lhs_from_ca(lhs, &self.fixities) {
             for arg in &lhs.args {
                 if let ClauseArg::Brace(ba) = arg {
-                    let (names, test) = Self::implicit_names(ba, outer);
+                    let (names, test) = Self::implicit_names_excluding(ba, outer, passed);
                     env.extend(names.into_iter().map(|(n, e)| (n, Binding::Erased(e))));
                     tested = tested.or(test);
                 }

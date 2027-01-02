@@ -364,7 +364,28 @@ impl LowerCtx {
             }
             "Expr" => n.child_rule("OpExpr"),
             "OpExpr" => n.child_rule("OpExprBase"),
-            "OpExprBase" if n.child_rule("OpTail").is_none() => n.child_rule("AppExpr"),
+            "OpExprBase" => {
+                let Some(ae) = n.child_rule("AppExpr") else {
+                    return Ty::Undetermined;
+                };
+                let Some(tail) = n.child_rule("OpTail") else {
+                    return self.pattern_type(ae, t, name_wild);
+                };
+                if let (Some(op), Some(e)) = (tail.child_rule("IOperator"), tail.child_rule("Expr"))
+                {
+                    let op = op.collect_text();
+                    let op = op.trim();
+                    let op = op
+                        .strip_prefix('`')
+                        .and_then(|s| s.strip_suffix('`'))
+                        .unwrap_or(op)
+                        .trim();
+                    let lhs = self.pattern_type(ae, t, name_wild);
+                    let rhs = self.pattern_type(e, t, name_wild);
+                    return Ty::apps(Ty::con(op), vec![lhs, rhs]);
+                }
+                return Ty::Undetermined;
+            }
             "AppExpr" => {
                 let args = n.child_rules("ArgExpr");
                 let Some(head) = n.child_rule("SimpleExpr") else {
@@ -418,6 +439,25 @@ impl LowerCtx {
     /// variables of the pattern stand for themselves, and `_` gets `%wild_<offset>`.
     pub(super) fn pattern_index(&mut self, n: &CstNode, t: &Tables) -> Ty {
         self.pattern_type(n, t, true)
+    }
+
+    /// Type-level value of an expression node (for `{n = e}` implicit arguments), keeping
+    /// visible `Local::Dependent` variables and constructors/literals.
+    pub(super) fn expr_type_value(&mut self, n: &CstNode, t: &Tables, env: &Env) -> Ty {
+        let value = self.pattern_type(n, t, false);
+        let mut vars = Vec::new();
+        value.free_vars(&mut vars);
+        let vars = vars
+            .into_iter()
+            .map(|v| {
+                let repl = match env.get(&v) {
+                    Some(Local::Dependent(_, Some(shown))) => Ty::var(shown),
+                    _ => Ty::Undetermined,
+                };
+                (v, repl)
+            })
+            .collect();
+        value.subst_vars(&vars)
     }
 
     /// The value a pattern gives to what it matches. What its variables hold is undetermined.
