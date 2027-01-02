@@ -4,6 +4,9 @@ package scala.collection {
     def next(): A
     def toList: List[A] = scala.runtime.MapOps.iterToList(this, Nil)
     def collectFirst[B](pf: A => B): Option[B] = scala.runtime.MapOps.iterCollectFirst(this, pf)
+    def map[B](f: A => B): Iterator[B] = new scala.runtime.MappedIterator[A, B](this, f)
+    def filter(p: A => Boolean): Iterator[A] = new scala.runtime.FilteredIterator[A](this, p)
+    def zipWithIndex: Iterator[(A, Int)] = new scala.runtime.ZipWithIndexIterator[A](this)
   }
 
   trait Iterable[+A] {
@@ -87,6 +90,71 @@ package scala.runtime {
       case h :: t =>
         cur = t
         h
+    }
+  }
+
+  class MappedIterator[A, B](private val it: scala.collection.Iterator[A], private val f: A => B)
+      extends scala.collection.Iterator[B] {
+    def hasNext: Boolean = it.hasNext
+    def next(): B = f(it.next())
+  }
+
+  class FilteredIterator[A](private val it: scala.collection.Iterator[A], private val p: A => Boolean)
+      extends scala.collection.Iterator[A] {
+    private var buffered: Option[A] = None
+
+    private def fill(): Unit = {
+      while buffered.isEmpty && it.hasNext do {
+        val candidate = it.next()
+        if p(candidate) then buffered = Some(candidate)
+      }
+    }
+
+    def hasNext: Boolean = {
+      fill()
+      buffered.nonEmpty
+    }
+
+    def next(): A = {
+      fill()
+      buffered match {
+        case Some(v) =>
+          buffered = None
+          v
+        case None => throw new NoSuchElementException("next on empty iterator")
+      }
+    }
+  }
+
+  class ZipWithIndexIterator[A](private val it: scala.collection.Iterator[A])
+      extends scala.collection.Iterator[(A, Int)] {
+    private var idx: Int = 0
+    def hasNext: Boolean = it.hasNext
+    def next(): (A, Int) = {
+      val v = it.next()
+      val i = idx
+      idx = i + 1
+      (v, i)
+    }
+  }
+
+  class SlidingIterator[A](private var cur: List[A], private val size: Int, private var started: Boolean)
+      extends scala.collection.Iterator[List[A]] {
+    private var remaining: Int = cur.length
+
+    def hasNext: Boolean =
+      if !started then remaining > 0
+      else remaining >= size
+
+    def next(): List[A] = {
+      if !hasNext then throw new NoSuchElementException("next on empty iterator")
+      else {
+        started = true
+        val window = cur.take(size)
+        cur = cur.tail
+        remaining = remaining - 1
+        window
+      }
     }
   }
 }

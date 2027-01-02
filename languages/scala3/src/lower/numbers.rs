@@ -462,6 +462,7 @@ impl LowerCtx {
             "cwd" => Some(read_into_opt(f, "rt_cwd_into", None)),
             "home_dir" => Some(read_into_opt(f, "rt_home_into", None)),
             "realpath" => Some(read_into_opt(f, "rt_realpath_into", Some(next()?))),
+            "arg_into" => Some(read_into_opt(f, "rt_arg_into", Some(next()?))),
             "nan" => float(float_lit(f64::NAN)),
             "infinity" => float(float_lit(f64::INFINITY)),
             "ratio" => float(crate::runtime::ratio(next()?, next()?)),

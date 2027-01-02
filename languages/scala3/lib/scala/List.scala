@@ -88,6 +88,85 @@ package scala.collection.immutable {
     case h :: t => listMkStringAcc(t, sep, acc + h + sep)
   }
 
+  private def listToArrayFill[A](xs: List[A], arr: Array[A], i: Int): Array[A] = xs match {
+    case Nil => arr
+    case h :: t =>
+      arr(i) = h
+      listToArrayFill(t, arr, i + 1)
+  }
+
+  private def listZipWithIndex[A](xs: List[A], idx: Int, acc: List[(A, Int)]): List[(A, Int)] =
+    xs match {
+      case Nil => listReverseAcc(acc, Nil)
+      case h :: t => listZipWithIndex(t, idx + 1, (h, idx) :: acc)
+    }
+
+  private def listIndexOf[A](xs: List[A], elem: A, idx: Int): Int = xs match {
+    case Nil => -1
+    case h :: t => if h == elem then idx else listIndexOf(t, elem, idx + 1)
+  }
+
+  private def listGroupAdd[A, K](
+    entries: List[(K, List[A])],
+    key: K,
+    value: A,
+    acc: List[(K, List[A])],
+  ): List[(K, List[A])] = entries match {
+    case Nil => listReverseAcc(acc, (key, value :: Nil) :: Nil)
+    case (k, vs) :: t =>
+      if k == key then listAppend(listReverseAcc(acc, Nil), (k, value :: vs) :: t)
+      else listGroupAdd(t, key, value, (k, vs) :: acc)
+  }
+
+  private def listGroupReverse[A, K](entries: List[(K, List[A])]): List[(K, List[A])] =
+    entries match {
+      case Nil => Nil
+      case (k, vs) :: t => (k, listReverseAcc(vs, Nil)) :: listGroupReverse(t)
+    }
+
+  private def listGroupBy[A, K](
+    xs: List[A],
+    f: A => K,
+    acc: List[(K, List[A])],
+  ): List[(K, List[A])] = xs match {
+    case Nil => listGroupReverse(acc)
+    case h :: t => listGroupBy(t, f, listGroupAdd(acc, f(h), h, Nil))
+  }
+
+  private def listSplitAt[A](xs: List[A], n: Int, acc: List[A]): (List[A], List[A]) =
+    if n <= 0 then (listReverseAcc(acc, Nil), xs)
+    else xs match {
+      case Nil => (listReverseAcc(acc, Nil), Nil)
+      case h :: t => listSplitAt(t, n - 1, h :: acc)
+    }
+
+  private def listMergeBy[A, B](
+    xs: List[A],
+    ys: List[A],
+    f: A => B,
+    ord: scala.math.Ordering[B],
+    acc: List[A],
+  ): List[A] = (xs, ys) match {
+    case (Nil, _) => listAppend(listReverseAcc(acc, Nil), ys)
+    case (_, Nil) => listAppend(listReverseAcc(acc, Nil), xs)
+    case (xh :: xt, yh :: yt) =>
+      if ord.compare(f(xh), f(yh)) <= 0 then listMergeBy(xt, ys, f, ord, xh :: acc)
+      else listMergeBy(xs, yt, f, ord, yh :: acc)
+  }
+
+  private def listSortBy[A, B](
+    xs: List[A],
+    len: Int,
+    f: A => B,
+    ord: scala.math.Ordering[B],
+  ): List[A] =
+    if len <= 1 then xs
+    else {
+      val half = len / 2
+      val (left, right) = listSplitAt(xs, half, Nil)
+      listMergeBy(listSortBy(left, half, f, ord), listSortBy(right, len - half, f, ord), f, ord, Nil)
+    }
+
   object List {
     def empty[A]: List[A] = Nil
     def fill[A](n: Int)(elem: => A): List[A] =
@@ -137,5 +216,15 @@ package scala.collection.immutable {
     def take(n: Int): List[A] = listTake(xs, n)
     def drop(n: Int): List[A] = listDrop(xs, n)
     def mkString(sep: String): String = listMkStringAcc(xs, sep, "")
+    def toArray: Array[A] = listToArrayFill(xs, new Array[A](listLength(xs, 0)), 0)
+    def sliding(size: Int): scala.collection.Iterator[List[A]] =
+      if size <= 0 then throw new IllegalArgumentException("size must be positive")
+      else new scala.runtime.SlidingIterator[A](xs, size, false)
+    def zipWithIndex: List[(A, Int)] = listZipWithIndex(xs, 0, Nil)
+    def indexOf(elem: A): Int = listIndexOf(xs, elem, 0)
+    def groupBy[K](f: A => K): scala.collection.immutable.Map[K, List[A]] =
+      new scala.collection.immutable.ListMap[K, List[A]](listGroupBy(xs, f, Nil))
+    def sortBy[B](f: A => B)(using ord: scala.math.Ordering[B]): List[A] =
+      listSortBy(xs, listLength(xs, 0), f, ord)
   }
 }

@@ -67,6 +67,10 @@ pub const EMBEDDED: &[(&str, &str)] = &[
         "scala/Source.scala",
         include_str!("../lib/scala/Source.scala"),
     ),
+    (
+        "scala/Regex.scala",
+        include_str!("../lib/scala/Regex.scala"),
+    ),
 ];
 
 pub(crate) const STDLIB_INPUT_BASE: usize = 10_000;

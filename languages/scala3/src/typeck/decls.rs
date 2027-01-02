@@ -137,7 +137,7 @@ pub(super) struct Extension {
 #[derive(Debug, Default)]
 pub(super) struct Decls {
     /// The definitions of packages and objects, and the constructors, by symbol.
-    pub defs: BTreeMap<String, Sig>,
+    pub defs: BTreeMap<String, Vec<Sig>>,
     /// The classes by symbol, and the objects by [`object_type`].
     pub classes: BTreeMap<String, Class>,
     pub extensions: Vec<Extension>,
@@ -299,7 +299,11 @@ impl Infer {
                 }
             }
             None => {
-                self.decls.defs.insert(sig.key.clone(), sig);
+                self.decls
+                    .defs
+                    .entry(sig.key.clone())
+                    .or_default()
+                    .push(sig);
             }
         }
     }
@@ -494,7 +498,11 @@ impl Infer {
                 class.add(field.clone(), Sig::value(String::new(), Some(ty)));
             }
             if kind == ClassKind::CaseClass {
-                self.decls.defs.insert(symbol.clone(), class.ctor.clone());
+                self.decls
+                    .defs
+                    .entry(symbol.clone())
+                    .or_default()
+                    .push(class.ctor.clone());
                 class.cases.push(Case {
                     name,
                     symbol: symbol.clone(),
@@ -532,9 +540,11 @@ impl Infer {
             let module = self.ctx.module_path.child(&own_name);
             self.ctx.enter_module(module, false)
         });
+        let saved_class = self.ctx.current_class.replace(symbol.clone());
         for stat in template_stats(node) {
             self.statement(stat, Some(&symbol));
         }
+        self.ctx.current_class = saved_class;
         if let Some(outer) = outer {
             self.ctx.leave_module(outer);
         }
@@ -573,7 +583,11 @@ impl Infer {
                 case.child_rules("Id").len()
             };
             for (symbol, name, _) in symbols.by_ref().take(names) {
-                self.decls.defs.insert(symbol.clone(), ctor.clone());
+                self.decls
+                    .defs
+                    .entry(symbol.clone())
+                    .or_default()
+                    .push(ctor.clone());
                 cases.push(Case {
                     name,
                     tag: ctor_hash(&symbol),

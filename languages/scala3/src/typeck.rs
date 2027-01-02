@@ -263,6 +263,7 @@ pub fn normalize_con_name(raw: &str) -> String {
     let trimmed = raw.trim();
     match trimmed {
         "scala.util.NotGiven" | "NotGiven" => "NotGiven".to_owned(),
+        "scala.math.Ordering" | "Ordering" => "Ordering".to_owned(),
         "scala.Predef.=:=" | "=:=" => "=:=".to_owned(),
         "java.util.Set" | "scala.runtime.JSet" => "JSet".to_owned(),
         "java.util.List" | "scala.runtime.JList" => "JList".to_owned(),
@@ -456,6 +457,17 @@ pub fn parse_type_text(txt: &str, type_vars: &BTreeSet<String>) -> Ty {
     let t = txt.trim();
     if t.is_empty() {
         return Ty::Undetermined;
+    }
+    if let Some(inner) = t.strip_prefix('(').and_then(|s| s.strip_suffix(')'))
+        && split_top_level_commas(inner).len() >= 2
+        && !t.contains("=>")
+    {
+        let parts = split_top_level_commas(inner);
+        let mut cur = Ty::Con(format!("_Tuple{}", parts.len()));
+        for part in parts {
+            cur = Ty::app(cur, parse_type_text(part, type_vars));
+        }
+        return cur;
     }
     if let Some((head_raw, args_raw)) = t.split_once('[')
         && let Some(inner) = args_raw.strip_suffix(']')
