@@ -1,6 +1,6 @@
 # ADR 0483: 節のサンクとクロージャの中の `resume` を、要求した場所で再開する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
