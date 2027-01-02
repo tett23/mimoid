@@ -1,6 +1,6 @@
 # ADR 0486: F# の条件付きコンパイル指令と定義シンボルオプションを処理する
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

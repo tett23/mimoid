@@ -2,6 +2,7 @@
 
 use crate::library::library_trees;
 use crate::number::{Number, Value};
+use crate::preproc::{FSharpCompileOptions, preprocess_source};
 use crate::typeck::{
     ARRAY, BIGINT, BOOL, CHAR, CULTURE_INFO, ENUMERATOR, EXN, FLOAT, FLOAT32, HASH_SET, INT,
     InlineTypeck, LAZY, LIST, NUMBER_STYLES, NumericBound, ParamSpec, REGEX, REGEX_MATCH,
@@ -18,7 +19,7 @@ use mimoid::frontend_ir::{FrontendAlt, FrontendCoreModule, FrontendExpr, Fronten
 use mimoid_lang_common::ast_kit::{
     Pat, PatArm, collect_free_vars, compile_pat_arms_or, resolve_group_captures,
 };
-use mimoid_lang_common::cli::ModuleFrontend;
+use mimoid_lang_common::cli::{ModuleFrontend, SourceText, compile_program, with_source_path};
 use mimoid_lang_common::escape;
 use mimoid_lang_common::exact;
 use mimoid_lang_common::infer::{RuntimeKind, TypeTable, is_determined, place_of};
@@ -149,8 +150,45 @@ fn grammar() -> Result<&'static PeghsGrammar, String> {
 }
 
 pub fn dump_cst(source: &str) -> Result<String, String> {
-    let out = grammar()?.parse_cst(source, FSHARP_TRIVIA)?;
+    dump_cst_with_options(source, &FSharpCompileOptions::default())
+}
+
+/// Render the CST of `source` after preprocessing with `options.defines` (ADR 0486).
+pub fn dump_cst_with_options(
+    source: &str,
+    options: &FSharpCompileOptions,
+) -> Result<String, String> {
+    let preprocessed = preprocess_source(source, &options.defines)?;
+    let out = grammar()?.parse_cst(&preprocessed, FSHARP_TRIVIA)?;
     Ok(out.cst.debug_tree(8))
+}
+
+/// Preprocess all inputs with `options.defines`, attaching each source path to errors (ADR 0486).
+pub fn preprocess_sources(
+    sources: &[SourceText],
+    options: &FSharpCompileOptions,
+) -> Result<Vec<SourceText>, String> {
+    sources
+        .iter()
+        .map(|src| {
+            let text = preprocess_source(&src.text, &options.defines)
+                .map_err(|e| with_source_path(&src.path, &e))?;
+            Ok(SourceText {
+                path: src.path.clone(),
+                text,
+                encoding: src.encoding,
+            })
+        })
+        .collect()
+}
+
+/// Compile a whole F# program after conditional compilation preprocessing with `options` (ADR 0486).
+pub fn compile_program_with_options(
+    sources: &[SourceText],
+    options: &FSharpCompileOptions,
+) -> Result<Vec<FrontendCoreModule>, String> {
+    let prepared = preprocess_sources(sources, options)?;
+    compile_program(&FRONTEND, &prepared)
 }
 
 /// The F# frontend for the two-phase CLI driver (ADR 0052, ADR 0079).
@@ -765,7 +803,8 @@ fn with_fsharp_core(
 }
 
 pub fn parse(source: &str) -> Result<CstNode, String> {
-    Ok(grammar()?.parse_cst(source, FSHARP_TRIVIA)?.cst)
+    let preprocessed = preprocess_source(source, &BTreeSet::new())?;
+    Ok(grammar()?.parse_cst(&preprocessed, FSHARP_TRIVIA)?.cst)
 }
 
 /// The modules and names one file defines (ADR 0052): each `namespace` and the `module A.B`

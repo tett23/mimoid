@@ -3150,6 +3150,13 @@ F# の `string`、`%O`、`%A` は、値の型を使って文字列を作る。�
 一行が 80 文字を超える `%A` は、.NET が入れる改行を作れないので、伝言を書いてプログラムを止める。改行できる所が無い一つの文字列は、長くてもそのまま書く。
 幅、精度、`0` をつけた `%A` は、部分のある型では誤りにする。`private` か `internal` の型と、`StructuredFormatDisplay` をつけた型の `%A` も誤りにする。
 
+F# の条件付きコンパイル指令（`#if`、`#elif`、`#else`、`#endif`）は、構文解析の前に前処理で評価し、指令行と偽の分岐を元の改行を保った空行へ置き換える（[ADR 0486](adr/0486-define-fsharp-conditional-compilation-symbols.md)）。
+既定の定義済みシンボルは `COMPILED` の 1 つだけであり、`DEBUG`、`TRACE`、`NET`、`NETCOREAPP`、`INTERACTIVE`、`FSHARP`、`true`、および `false` を含む未定義の識別子は偽と評価する。
+条件式は `!`、`&&`、`||`（優先順位 `!` > `&&` > `||`）、括弧 `(...)`、および行末の `//` コメントを受け付け、有効な分岐にある文字列リテラルと入れ子のブロックコメント `(* ... *)` の中の `#` 行は指令として扱わない。
+
+`mimoid-fsharp` の CLI は `-d:<symbol>`、`--define:<symbol>`、`-d <symbol>`、および `--define <symbol>` を繰り返し受け取り、`;` や `,` で分割せずに識別子 `[A-Za-z_][A-Za-z0-9_]*` を定義集合へ追加する（`--dump-cst` でも同じ定義集合を適用する）。
+閉じられていない `#if`、対応の無い `#elif` / `#else` / `#endif`、`#else` 後の `#elif` / `#else`、構文不正な条件式、および不正な `-d` / `--define` 指定は、すべて非 0 終了のエラーで拒否する。
+
 ### Haskell の入出力
 
 `System.IO`、`System.Environment`、`Data.Text.IO`、`Data.ByteString` の入出力は、モジュール `GHC.Internal.IO` の上に書く（[ADR 0196](adr/0196-write-haskell-handles-to-their-own-files.md)）。
