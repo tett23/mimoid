@@ -4,7 +4,7 @@
 use super::exceptions::{ARGUMENT, OUT_OF_RANGE, raise};
 use super::{LowerCtx, TAG_CONS, TAG_NIL, TAG_TUPLE2, TypedExpr, error_at};
 use crate::typeck::{
-    ARRAY, BOOL, DICTIONARY, INT, LIST, RESIZE_ARRAY, UNIT, argument_of, of, two_arguments_of,
+    ARRAY, BOOL, DICTIONARY, INT, LIST, RESIZE_ARRAY, UNIT, argument_of, dictionary_args, of,
 };
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, PrimOp as P};
 use mimoid_lang_common::ir::{
@@ -483,13 +483,11 @@ impl LowerCtx {
             [arg] if is_unit(arg) || arg.ty.as_ref() == Some(&Ty::con(INT)) => empty(),
             _ => return Err(error_at(node, "unsupported call of `Dictionary`")),
         };
-        let out = TypedExpr::scalar(expr);
-        Ok(
-            match expected_ty.filter(|t| two_arguments_of(t, DICTIONARY).is_some()) {
-                Some(ty) => out.of_type(ty),
-                None => out,
-            },
-        )
+        let out = TypedExpr::scalar(expr).with_type_name(Some(DICTIONARY.to_owned()));
+        Ok(match expected_ty.filter(|t| dictionary_args(t).is_some()) {
+            Some(ty) => out.of_type(ty),
+            None => out,
+        })
     }
 
     pub(super) fn dictionary_count(&mut self, recv: TypedExpr) -> TypedExpr {
@@ -501,7 +499,7 @@ impl LowerCtx {
         let (k_ty, v_ty) = recv
             .ty
             .as_ref()
-            .and_then(|t| two_arguments_of(t, DICTIONARY))
+            .and_then(dictionary_args)
             .map(|(k, v)| (Some(k.clone()), Some(v.clone())))
             .unwrap_or((key.ty.clone(), None));
         let try_get = self.dict_list_try_get(k_ty.as_ref());
@@ -516,7 +514,7 @@ impl LowerCtx {
         let k_ty = recv
             .ty
             .as_ref()
-            .and_then(|t| two_arguments_of(t, DICTIONARY))
+            .and_then(dictionary_args)
             .map(|(k, _)| k.clone())
             .or(key.ty.clone());
         let try_get = self.dict_list_try_get(k_ty.as_ref());
@@ -538,7 +536,7 @@ impl LowerCtx {
         let (k_ty, v_ty) = recv
             .ty
             .as_ref()
-            .and_then(|t| two_arguments_of(t, DICTIONARY))
+            .and_then(dictionary_args)
             .map(|(k, v)| (Some(k.clone()), Some(v.clone())))
             .unwrap_or((key.ty.clone(), None));
         let try_get = self.dict_list_try_get(k_ty.as_ref());
@@ -568,7 +566,7 @@ impl LowerCtx {
         let k_ty = recv
             .ty
             .as_ref()
-            .and_then(|t| two_arguments_of(t, DICTIONARY))
+            .and_then(dictionary_args)
             .map(|(k, _)| k.clone())
             .or_else(|| {
                 arg.ty
@@ -626,7 +624,7 @@ impl LowerCtx {
         let k_ty = recv
             .ty
             .as_ref()
-            .and_then(|t| two_arguments_of(t, DICTIONARY))
+            .and_then(dictionary_args)
             .map(|(k, _)| k.clone())
             .or(key.ty.clone());
         let remove = self.dict_list_remove(k_ty.as_ref());

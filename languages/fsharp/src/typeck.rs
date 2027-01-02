@@ -334,7 +334,13 @@ pub(crate) fn number_styles_value(path: &[String]) -> Option<i64> {
 pub(crate) const HASH_SET: &str = "System.Collections.Generic.HashSet";
 pub(crate) const RESIZE_ARRAY: &str = "System.Collections.Generic.List";
 pub(crate) const DICTIONARY: &str = "System.Collections.Generic.Dictionary";
+pub(crate) const IDICTIONARY: &str = "System.Collections.Generic.IDictionary";
 pub(crate) const ENUMERATOR: &str = "__Sequence.__Enumerator`1";
+
+/// The key and value types of `Dictionary<'K, 'V>` or `IDictionary<'K, 'V>`.
+pub(crate) fn dictionary_args(ty: &Ty) -> Option<(&Ty, &Ty)> {
+    two_arguments_of(ty, DICTIONARY).or_else(|| two_arguments_of(ty, IDICTIONARY))
+}
 
 /// Whether `path` is `HashSet`, `Generic.HashSet`, `Collections.Generic.HashSet`, or
 /// `System.Collections.Generic.HashSet` (with optional `` `1 `` generic arity suffix).
@@ -907,7 +913,7 @@ impl<'a> Infer<'a> {
     /// Whether values of other types are passed where `ty` is needed.
     fn accepts_subtypes(&self, ty: &Ty) -> bool {
         match ty.head_con() {
-            Some(OBJ | SEQ) => true,
+            Some(OBJ | SEQ | IDICTIONARY) => true,
             Some(c) => self
                 .type_def(c)
                 .is_some_and(|d| matches!(d.kind, Kind::Class)),
@@ -920,6 +926,12 @@ impl<'a> Infer<'a> {
     fn is_subtype(&mut self, node: &CstNode, wanted: &Ty, actual: &Ty) -> bool {
         if matches!(actual, Ty::Meta(_)) || !self.accepts_subtypes(wanted) {
             return false;
+        }
+        if let (Some((wk, wv)), Some((ak, av))) = (
+            two_arguments_of(wanted, IDICTIONARY),
+            two_arguments_of(actual, DICTIONARY),
+        ) {
+            return self.same(node, wk, ak) && self.same(node, wv, av);
         }
         match (argument_of(wanted, SEQ), actual) {
             (Some(item), Ty::App(f, a)) if matches!(&**f, Ty::Con(c) if [LIST, ARRAY, "Set"].contains(&c.as_str())) => {
