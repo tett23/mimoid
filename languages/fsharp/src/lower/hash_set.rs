@@ -43,7 +43,7 @@ impl LowerCtx {
         }
     }
 
-    fn hash_set_eq_fn(&mut self, elem_ty: Option<&Ty>) -> String {
+    pub(super) fn hash_set_eq_fn(&mut self, elem_ty: Option<&Ty>) -> String {
         let key = match elem_ty {
             Some(ty) => format!("hashset_eq:{ty}"),
             None => "hashset_eq:unknown".to_owned(),
@@ -139,7 +139,7 @@ impl LowerCtx {
         })
     }
 
-    fn hash_set_list_len(&mut self) -> String {
+    pub(super) fn hash_set_list_len(&mut self) -> String {
         self.runtime("hashset_list_len", |ctx, name| {
             let body = case_expr(
                 var("xs"),

@@ -90,28 +90,38 @@ impl LowerCtx {
     /// `e` with the type that the inference found for the expression at `place`. Where the
     /// type is not known, `e` keeps what the lowering knows about it.
     pub(super) fn typed(&mut self, place: Place, e: TypedExpr) -> TypedExpr {
-        let Some(table) = self.active_table().cloned() else {
-            return e;
+        let (ty, change_from, is_converted) = {
+            let Some(table) = self.active_table() else {
+                return e;
+            };
+            (
+                table.get(place).cloned(),
+                table.change(place).map(|c| c.from.clone()),
+                table.is_converted(place),
+            )
         };
-        let change = table.change(place).map(|c| c.from.clone());
-        if let Some(from) = change.filter(|_| table.get(place).is_some_and(boxes::is_object)) {
+        if let Some(from) = change_from
+            .as_ref()
+            .filter(|_| ty.as_ref().is_some_and(boxes::is_object))
+        {
             return if e.ty.as_ref().is_some_and(boxes::is_object) {
                 e
             } else {
-                let known = e.ty.clone().unwrap_or(from);
+                let known = e.ty.clone().unwrap_or_else(|| from.clone());
                 self.as_object(&known, e.expr)
             };
         }
-        let to = table.get(place).filter(|t| t.head_con() == Some(SEQ));
-        if let (Some(to), Some(change)) = (to.cloned(), table.change(place)) {
-            let from = change.from.clone();
-            return self.as_sequence(&from, &to, e);
+        if let (Some(to), Some(from)) = (
+            ty.as_ref().filter(|t| t.head_con() == Some(SEQ)),
+            change_from.as_ref(),
+        ) {
+            return self.as_sequence(from, to, e);
         }
-        if table.is_converted(place) {
+        if is_converted {
             let expr = promote_if_needed(e.expr, e.is_float, true);
             return TypedExpr::float(expr).of_type(&Ty::con(FLOAT));
         }
-        match table.get(place) {
+        match ty.as_ref() {
             Some(ty) => e.of_type(ty),
             None => e,
         }

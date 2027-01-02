@@ -12,6 +12,7 @@ pub(crate) mod standalone;
 
 pub(crate) use functor::DERIVED_CONTEXT;
 
+use crate::extensions::ExtensionSet;
 use crate::infer::declared_fixities;
 use crate::lower::{CborParserFn, parse_module, parse_module_with_parser};
 use crate::normalize::INFIX_CON;
@@ -27,6 +28,9 @@ pub(crate) const STANDALONE: &str = "StandaloneDeriving";
 
 /// Marks the body of an instance that has the methods of the type inside the newtype (ADR 0221).
 pub(crate) const VIA_NEWTYPE: &str = "ViaNewtype";
+
+/// Marks the body of an instance generated with `DeriveAnyClass` (ADR 0467).
+pub(crate) const VIA_ANYCLASS: &str = "ViaAnyClass";
 
 struct DataShape {
     name: String,
@@ -576,6 +580,8 @@ enum Derived {
     Code(String),
     /// The methods are those of the type inside the newtype.
     Newtype,
+    /// An empty instance resolved through class defaults / `DefaultSignatures` (ADR 0467).
+    AnyClass,
     Nothing,
 }
 
@@ -589,14 +595,35 @@ struct Stock<'a> {
     module: &'a str,
     /// Whether the module has `StrictData`.
     strict_data: bool,
+    /// Whether the deriving module has `DeriveAnyClass`.
+    derive_any_class: bool,
     /// The arguments of the type in the head of a standalone declaration.
     args: Option<Vec<String>>,
 }
 
+const STOCK_CLASSES: &[&str] = &[
+    "Bounded",
+    "Data",
+    "Enum",
+    "Eq",
+    "Foldable",
+    "Functor",
+    "Generic",
+    "Generic1",
+    "Ix",
+    "Lift",
+    "Ord",
+    "Read",
+    "Show",
+    "Traversable",
+    "Typeable",
+];
+
 /// Whether `deriving` with `strategy` takes the methods of the class `class`, an unqualified
 /// name, from the type inside a newtype. The classes of which GHC does the same in another way
-/// have code of their own.
-pub(crate) fn uses_newtype(class: &str, strategy: Option<&str>) -> bool {
+/// have code of their own. When `DeriveAnyClass` is on, non-stock classes choose `anyclass`
+/// over `newtype` unless `newtype` strategy is explicit (ADR 0467).
+pub(crate) fn uses_newtype(class: &str, strategy: Option<&str>, derive_any_class: bool) -> bool {
     const OWN_CODE: &[&str] = &[
         "Data",
         "Foldable",
@@ -611,7 +638,7 @@ pub(crate) fn uses_newtype(class: &str, strategy: Option<&str>) -> bool {
     ];
     match strategy {
         Some(s) => s == "newtype",
-        None => !OWN_CODE.contains(&class),
+        None => !OWN_CODE.contains(&class) && (!derive_any_class || STOCK_CLASSES.contains(&class)),
     }
 }
 
@@ -621,10 +648,13 @@ fn derive(class: &str, strategy: Option<&str>, t: &Stock<'_>) -> Result<Derived,
     let is_newtype = t.dd.kind == "NewtypeDecl";
     match strategy {
         Some("anyclass") => {
-            return Err(format!(
-                "deriving anyclass for '{}' is not supported",
-                s.name
-            ));
+            if !t.derive_any_class {
+                return Err(format!(
+                    "deriving anyclass for '{}' is not supported (enable DeriveAnyClass)",
+                    s.name
+                ));
+            }
+            return Ok(Derived::AnyClass);
         }
         Some("newtype") if !is_newtype => {
             return Err(format!(
@@ -647,7 +677,7 @@ fn derive(class: &str, strategy: Option<&str>, t: &Stock<'_>) -> Result<Derived,
         }
         _ => {}
     }
-    if is_newtype && uses_newtype(class, strategy) {
+    if is_newtype && uses_newtype(class, strategy, t.derive_any_class) {
         return Ok(Derived::Newtype);
     }
     Ok(Derived::Code(match class {
@@ -665,6 +695,9 @@ fn derive(class: &str, strategy: Option<&str>, t: &Stock<'_>) -> Result<Derived,
         // Every type has the instance (ADR 0190).
         "Typeable" => return Ok(Derived::Nothing),
         other => {
+            if strategy.is_none() && t.derive_any_class {
+                return Ok(Derived::AnyClass);
+            }
             return Err(format!(
                 "deriving {other} for '{}' is not supported (ADR 0049)",
                 s.name
@@ -699,11 +732,11 @@ fn mark_context(d: &mut CstNode) {
     }
 }
 
-/// Marks the body of the instance `d` with [`VIA_NEWTYPE`]. The inference finds its context.
-fn mark_newtype(d: &mut CstNode) {
+/// Marks the body of the instance `d` with `markers`.
+fn mark_body(d: &mut CstNode, markers: &[&str]) {
     for body in d.children.iter_mut().flat_map(|c| &mut c.children) {
         if body.kind == "InstBody" {
-            for marker in [DERIVED_CONTEXT, VIA_NEWTYPE] {
+            for marker in markers {
                 body.children.push(rule_node(marker, body.span));
             }
         }
@@ -763,15 +796,17 @@ pub fn derived_instances_with(
     root: &CstNode,
     parse_fn: &mut dyn FnMut(&str) -> Result<CstNode, String>,
 ) -> Result<CstNode, String> {
-    add_derived_instances(root.clone(), false, parse_fn)
+    add_derived_instances(root.clone(), &ExtensionSet::default(), parse_fn)
 }
 
 /// [`derived_instances_with`] without a copy of the module.
 pub(crate) fn add_derived_instances(
     mut root: CstNode,
-    strict_data: bool,
+    extensions: &ExtensionSet,
     parse_fn: &mut dyn FnMut(&str) -> Result<CstNode, String>,
 ) -> Result<CstNode, String> {
+    let strict_data = extensions.is_on("StrictData");
+    let derive_any_class = extensions.is_on("DeriveAnyClass");
     let decls = crate::infer::top_decls(&root);
     let fixities: BTreeMap<String, Fixity> = declared_fixities(&decls).into_iter().collect();
     let module = crate::program::module_name(&root);
@@ -781,6 +816,8 @@ pub(crate) fn add_derived_instances(
     let mut places: Vec<(usize, Pos)> = Vec::new();
     // The indexes in `places` of the instances with the methods of the type inside a newtype.
     let mut via_newtype = BTreeSet::new();
+    // The indexes in `places` of the instances generated with `DeriveAnyClass`.
+    let mut via_anyclass = BTreeSet::new();
     for td in decls {
         let Some(dd) = td
             .child_rule("DataDecl")
@@ -804,6 +841,7 @@ pub(crate) fn add_derived_instances(
             fixities: &fixities,
             module: &module,
             strict_data,
+            derive_any_class,
             args: None,
         };
         for dv in dvs {
@@ -812,7 +850,7 @@ pub(crate) fn add_derived_instances(
                 let class = text(c);
                 let derived = derive(base_of(&class), strategy.as_deref(), &stock)?;
                 if let Some(cd) = constrained_ctor
-                    && !matches!(derived, Derived::Nothing)
+                    && !matches!(derived, Derived::Nothing | Derived::AnyClass)
                 {
                     return Err(format!(
                         "cannot derive an instance for '{}': the constructor '{}' has type variables or a context of its own",
@@ -827,9 +865,17 @@ pub(crate) fn add_derived_instances(
                         let args: String = args.iter().map(|a| format!(" {}", text(a))).collect();
                         format!("instance {class}{args} {}\n", applied(&s))
                     }
+                    Derived::AnyClass => {
+                        via_anyclass.insert(places.len());
+                        let args: String = args.iter().map(|a| format!(" {}", text(a))).collect();
+                        format!("instance {class}{args} {}\n", applied(&s))
+                    }
                     Derived::Nothing => continue,
                 };
-                if !args.is_empty() && !via_newtype.contains(&places.len()) {
+                if !args.is_empty()
+                    && !via_newtype.contains(&places.len())
+                    && !via_anyclass.contains(&places.len())
+                {
                     return Err(format!("the class '{class}' has only one argument"));
                 }
                 places.push((src.lines().count() + 1, c.span.start));
@@ -863,7 +909,9 @@ pub(crate) fn add_derived_instances(
                     }
                     mark_context(&mut d);
                     if class.is_some_and(|i| via_newtype.contains(&i)) {
-                        mark_newtype(&mut d);
+                        mark_body(&mut d, &[DERIVED_CONTEXT, VIA_NEWTYPE]);
+                    } else if class.is_some_and(|i| via_anyclass.contains(&i)) {
+                        mark_body(&mut d, &[DERIVED_CONTEXT, VIA_ANYCLASS]);
                     }
                     d
                 })

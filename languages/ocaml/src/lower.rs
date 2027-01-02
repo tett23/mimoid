@@ -776,11 +776,21 @@ fn extend_name_env(env: &mut Rc<NameEnv>, extra: Vec<ModuleEntry>) {
     if extra.is_empty() {
         return;
     }
-    let mut modules: Vec<ModuleEntry> = env.modules.values().cloned().collect();
-    modules.extend(extra);
+    let mut modules: BTreeMap<ModulePath, ModuleEntry> = env.modules.clone();
+    for mut entry in extra {
+        if let Some(prev) = modules.get(&entry.path) {
+            for (k, v) in &prev.labels {
+                entry.labels.entry(k.clone()).or_insert_with(|| v.clone());
+            }
+            if entry.signature_public.is_none() {
+                entry.signature_public.clone_from(&prev.signature_public);
+            }
+        }
+        modules.insert(entry.path.clone(), entry);
+    }
     let iface = ModuleInterface {
         input_index: 0,
-        modules,
+        modules: modules.into_values().collect(),
     };
     *env = Rc::new(NameEnv::from_interfaces(&[iface]));
 }
@@ -1989,6 +1999,10 @@ struct LowerCtx {
     cafs: Vec<String>,
     /// What the top level of this file runs, in the order written.
     init: Vec<InitStep>,
+    /// Local bindings captured by a `let module` structure or functor argument expression.
+    local_module_env: Option<(BTreeMap<String, Binding>, BTreeSet<String>)>,
+    /// Extra SSA capture variables prepended to local-module / functor functions.
+    sym_caps: BTreeMap<String, Vec<String>>,
     /// Whether a module inside an expression is being lowered: its values are computed at
     /// each reference (ADR 0285).
     in_local_module: bool,
@@ -2164,6 +2178,8 @@ impl LowerCtx {
             eta_cache: BTreeMap::new(),
             cafs: Vec::new(),
             init: Vec::new(),
+            local_module_env: None,
+            sym_caps: BTreeMap::new(),
             in_local_module: false,
             frames,
             opens,
@@ -2269,6 +2285,14 @@ impl LowerCtx {
     /// A name defined by several top-level `let`s gets one symbol per definition: the last
     /// one the symbol of the name, the others a symbol of their own (ADR 0064).
     fn register_items(&mut self, items: &[&CstNode]) {
+        self.register_items_inner(items, None);
+    }
+
+    fn register_items_inner(
+        &mut self,
+        items: &[&CstNode],
+        claimed: Option<&BTreeMap<String, usize>>,
+    ) {
         let mut defs: BTreeMap<String, Vec<usize>> = BTreeMap::new();
         let mut pending_externs: Vec<(String, usize, ExternInfo)> = Vec::new();
         for si in items {
@@ -2306,7 +2330,8 @@ impl LowerCtx {
             }
         }
         for (name, ds) in defs {
-            if ds.len() < 2 {
+            let is_claimed = claimed.is_some_and(|c| c.contains_key(&name));
+            if ds.len() < 2 && !is_claimed {
                 continue;
             }
             let last = ds.len() - 1;
@@ -2314,10 +2339,11 @@ impl LowerCtx {
                 .into_iter()
                 .enumerate()
                 .map(|(k, at)| {
-                    let sym = if k == last {
+                    let sym = if k == last && !is_claimed {
                         self.top_sym(&name)
                     } else {
-                        self.top_sym(&format!("{name}__shadowed{k}"))
+                        let suffix = self.fresh.fresh("");
+                        self.top_sym(&format!("{name}__shadowed{k}_{suffix}"))
                     };
                     (at, sym)
                 })
@@ -2600,15 +2626,23 @@ impl LowerCtx {
         let mut names: Vec<ExportedName> = self
             .module_fns
             .iter()
-            .map(|(name, &arity)| ExportedName {
-                name: name.clone(),
-                symbol: self.top_sym(name),
-                kind: if arity == 0 {
-                    NameKind::Value
-                } else {
-                    NameKind::Function { arity }
-                },
-                public: true,
+            .map(|(name, &arity)| {
+                let symbol = self
+                    .frames
+                    .last()
+                    .and_then(|f| f.defs.get(name))
+                    .and_then(|ds| ds.last())
+                    .map_or_else(|| self.top_sym(name), |(_, sym, _)| sym.clone());
+                ExportedName {
+                    name: name.clone(),
+                    symbol,
+                    kind: if arity == 0 {
+                        NameKind::Value
+                    } else {
+                        NameKind::Function { arity }
+                    },
+                    public: true,
+                }
             })
             .collect();
         names.extend(self.exception_exports());
@@ -2693,12 +2727,17 @@ impl LowerCtx {
                     } else if let Some(body) = struct_of(me) {
                         let arg_name = format!("__arg_{idx}_{}", self.fresh.fresh(""));
                         let arg_path = target.child(&arg_name);
+                        let outer_frames = if self.in_local_module {
+                            self.frames_in_expression()
+                        } else {
+                            self.frames.as_ref().clone()
+                        };
                         self.lower_module_body_at(
                             &arg_path,
                             body,
                             self.aliases.clone(),
                             &[],
-                            &self.frames.clone(),
+                            &outer_frames,
                         )?;
                         arg_aliases.insert(pname.clone(), arg_path);
                     } else if let Some((sub_c, sub_a)) = parse_functor_app(me) {
@@ -2792,7 +2831,8 @@ impl LowerCtx {
             extend_name_env(&mut self.env, vec![declared]);
         }
         let arg_aliases = self.bind_functor_args(node, target, def, args)?;
-        if let Some(body) = struct_of(&def.body) {
+        let saved_local_module_env = self.local_module_env.take();
+        let res = if let Some(body) = struct_of(&def.body) {
             let is_of_library = self.is_of_library(def);
             let outside = std::mem::replace(&mut self.library_code, is_of_library);
             let res = self.lower_module_body_at(
@@ -2824,7 +2864,9 @@ impl LowerCtx {
             Ok(())
         } else {
             Err(unsupported_declaration(&def.body))
-        }
+        };
+        self.local_module_env = saved_local_module_env;
+        res
     }
 
     /// Whether `def` is a functor of the standard library that no input defines again.
@@ -2853,11 +2895,17 @@ impl LowerCtx {
             self.opens.push(def.owner_module.clone());
         }
         self.aliases.extend(arg_aliases);
+        let saved_fns = self.module_fns.clone();
+        let saved_shadow = std::mem::take(&mut self.shadow);
         let items = try_flat_items(body)?;
-        self.register_items(&items);
+        self.register_items_inner(&items, Some(&saved_fns));
         let saved_frames = std::mem::replace(&mut self.frames, with_new_frame(&def.scope));
         let res = self.lower_structure(body);
         let included = std::mem::replace(&mut self.frames, saved_frames);
+        self.shadow = saved_shadow;
+        for (k, v) in saved_fns {
+            self.module_fns.insert(k, v);
+        }
         for (name, defs) in included.last().map(|f| &f.defs).into_iter().flatten() {
             if let Some((_, sym, arity)) = defs.last() {
                 self.push_def(name, sym.clone(), *arity);
@@ -3003,14 +3051,18 @@ impl LowerCtx {
         };
         let sym = self.def_sym(&name, name_offset(pd));
         self.fn_ret_float.insert(sym.clone(), info.ret_float);
-        let f = match externs::lookup(&info.prim) {
-            Some(build) => extern_fn(&mut self.fresh, &sym, &info, build),
-            None => stub_extern_func(
-                &mut self.fresh,
-                &sym,
-                info.arity,
-                &format!("unsupported external `{}`", info.prim),
-            ),
+        let f = if info.prim == "caml_obj_tag" {
+            compare::obj_tag(&mut self.ctors, &sym)
+        } else {
+            match externs::lookup(&info.prim) {
+                Some(build) => extern_fn(&mut self.fresh, &sym, &info, build),
+                None => stub_extern_func(
+                    &mut self.fresh,
+                    &sym,
+                    info.arity,
+                    &format!("unsupported external `{}`", info.prim),
+                ),
+            }
         };
         self.funcs.push(f);
         Ok(())
@@ -3624,6 +3676,146 @@ impl LowerCtx {
         }
     }
 
+    /// Whether `name` is already bound in the current module frame or active local opens.
+    fn resolve_in_current_frame(&self, name: &str) -> bool {
+        let is_value = |k: &NameKind| matches!(k, NameKind::Function { .. } | NameKind::Value);
+        let foreign = |m: &ModulePath| self.env.lookup_public_kind(m, name, is_value).is_some();
+        if let Some(base) = self.local_open_base
+            && self.opens[base.min(self.opens.len())..]
+                .iter()
+                .rev()
+                .any(foreign)
+        {
+            return true;
+        }
+        self.frames.last().is_some_and(|f| {
+            f.find(name, |m| foreign(m).then(|| (String::new(), 0)))
+                .is_some()
+        })
+    }
+
+    fn captured_local_binding(&self, name: &str) -> Option<Binding> {
+        let (outer_env, _) = self.local_module_env.as_ref()?;
+        if self.resolve_in_current_frame(name) {
+            return None;
+        }
+        outer_env.get(name).cloned()
+    }
+
+    fn sym_captures(&self, sym: &str) -> Vec<String> {
+        self.sym_caps.get(sym).cloned().unwrap_or_default()
+    }
+
+    fn merged_local_module_env(
+        &self,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> (BTreeMap<String, Binding>, BTreeSet<String>) {
+        let Some((outer_env, outer_scope)) = &self.local_module_env else {
+            return (env.clone(), scope.clone());
+        };
+        let mut merged_env = outer_env
+            .iter()
+            .filter(|(k, _)| !self.resolve_in_current_frame(k))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect::<BTreeMap<_, _>>();
+        for (k, v) in env {
+            merged_env.insert(k.clone(), v.clone());
+        }
+        let mut merged_scope = outer_scope.clone();
+        merged_scope.extend(scope.iter().cloned());
+        (merged_env, merged_scope)
+    }
+
+    fn propagate_local_module_captures(
+        &mut self,
+        first_func: usize,
+        outer_scope: &BTreeSet<String>,
+    ) {
+        if outer_scope.is_empty() || first_func >= self.funcs.len() {
+            return;
+        }
+        let funcs = &mut self.funcs[first_func..];
+        let mut by_name: BTreeMap<String, usize> = BTreeMap::new();
+        for (i, f) in funcs.iter().enumerate() {
+            by_name.insert(f.name.clone(), i);
+        }
+        let mut caps: Vec<BTreeSet<String>> = Vec::with_capacity(funcs.len());
+        let mut edges: Vec<Vec<usize>> = Vec::with_capacity(funcs.len());
+        for f in funcs.iter() {
+            let bound: BTreeSet<String> = f.params.iter().cloned().collect();
+            let mut fvs = BTreeSet::new();
+            collect_free_vars(&f.body, &bound, &mut fvs);
+            fvs.retain(|v| outer_scope.contains(v));
+            caps.push(fvs);
+            let mut refs = Vec::new();
+            collect_refs(&f.body, &mut refs);
+            edges.push(
+                refs.iter()
+                    .filter_map(|r| by_name.get(r).copied())
+                    .collect(),
+            );
+        }
+        loop {
+            let mut changed = false;
+            for i in 0..funcs.len() {
+                for &j in &edges[i] {
+                    if i != j {
+                        let reached = caps[j].clone();
+                        let before = caps[i].len();
+                        caps[i].extend(reached);
+                        changed |= caps[i].len() != before;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        let mut added_caps: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (f, needed) in funcs.iter_mut().zip(caps) {
+            let extra: Vec<String> = needed
+                .into_iter()
+                .filter(|v| !f.params.contains(v))
+                .collect();
+            if !extra.is_empty() {
+                let mut new_params = extra.clone();
+                new_params.append(&mut f.params);
+                f.params = new_params;
+                let mut new_types =
+                    vec![mimoid::frontend_ir::FrontendValType::Unknown; extra.len()];
+                new_types.append(&mut f.param_types);
+                f.param_types = new_types;
+                self.sym_caps.insert(f.name.clone(), extra.clone());
+                added_caps.insert(f.name.clone(), extra);
+            }
+        }
+        if added_caps.is_empty() {
+            return;
+        }
+        self.eta_cache
+            .retain(|sym, eta| !added_caps.contains_key(sym) && !added_caps.contains_key(eta));
+        for f in funcs.iter_mut() {
+            for_each_expr_mut(&mut f.body, &mut |e| match e {
+                FrontendExpr::App { func, args, .. } => {
+                    if let Some(extra) = added_caps.get(func) {
+                        let mut new_args: Vec<FrontendExpr> = extra.iter().map(var).collect();
+                        new_args.append(args);
+                        *args = new_args;
+                    }
+                }
+                FrontendExpr::Closure { func, captures } => {
+                    if let Some(extra) = added_caps.get(func) {
+                        let mut new_caps: Vec<FrontendExpr> = extra.iter().map(var).collect();
+                        new_caps.append(captures);
+                        *captures = new_caps;
+                    }
+                }
+                _ => {}
+            });
+        }
+    }
+
     /// Resolve a function or value reference that is not a local variable: the latest binding,
     /// `open` or `include` before it that has the name, in this module, then in the enclosing
     /// modules outward, then `Stdlib` (ADR 0285); a qualified path through its module (ADR
@@ -3704,7 +3896,12 @@ impl LowerCtx {
                 return Err(unsupported_declaration(b));
             };
             let (funcs, etas) = (self.funcs.len(), is_rec.then(|| self.eta_cache.clone()));
-            let (env, scope) = (BTreeMap::new(), BTreeSet::new());
+            let (env, scope) = (
+                BTreeMap::new(),
+                self.local_module_env
+                    .as_ref()
+                    .map_or_else(BTreeSet::new, |(_, s)| s.clone()),
+            );
             self.want_type_of_binding(b);
             let res = self.lower_seq_expr(se, &env, &scope)?;
             let declared = self.read_labels(&env, |r| r.declared(b));
@@ -3770,7 +3967,10 @@ impl LowerCtx {
         let saved_mod_vars = self.local_mod_vars.clone();
         let saved_packages = self.local_packages.clone();
         let mut env = BTreeMap::new();
-        let mut scope = BTreeSet::new();
+        let mut scope = self
+            .local_module_env
+            .as_ref()
+            .map_or_else(BTreeSet::new, |(_, s)| s.clone());
         let (mut pnames, pat_params) = match sb.child_rule("FunParams") {
             Some(fp) => {
                 let calls = labels::body_with_calls(
@@ -4428,7 +4628,7 @@ impl LowerCtx {
     fn is_redefined(&self, library: &str, name: &str, env: &BTreeMap<String, Binding>) -> bool {
         let is_value = |k: &NameKind| matches!(k, NameKind::Function { .. } | NameKind::Value);
         let path = if library == stdlib::STDLIB {
-            if env.contains_key(name) {
+            if env.contains_key(name) || self.captured_local_binding(name).is_some() {
                 return true;
             }
             vec![name.to_owned()]
@@ -4685,38 +4885,46 @@ impl LowerCtx {
     ) -> Result<TypedExpr, String> {
         if path.len() == 1 {
             let raw = &path[0];
-            if let Some(Binding::LocalFn {
-                sym,
-                caps,
-                arity,
-                ret_float,
-            }) = env.get(raw).cloned()
+            if let Some(binding) = env
+                .get(raw)
+                .cloned()
+                .or_else(|| self.captured_local_binding(raw))
             {
-                let mut arg_exprs: Vec<FrontendExpr> = args.into_iter().map(|a| a.expr).collect();
-                if arg_exprs.len() < arity {
-                    let rem = arity - arg_exprs.len();
-                    return Ok(TypedExpr::scalar(
-                        self.partial_app_closure(&sym, arg_exprs, caps, rem),
-                    ));
+                match binding {
+                    Binding::LocalFn {
+                        sym,
+                        caps,
+                        arity,
+                        ret_float,
+                    } => {
+                        let mut arg_exprs: Vec<FrontendExpr> =
+                            args.into_iter().map(|a| a.expr).collect();
+                        if arg_exprs.len() < arity {
+                            let rem = arity - arg_exprs.len();
+                            return Ok(TypedExpr::scalar(
+                                self.partial_app_closure(&sym, arg_exprs, caps, rem),
+                            ));
+                        }
+                        if arg_exprs.len() > arity {
+                            let rest = arg_exprs.split_off(arity);
+                            let mut full_args: Vec<FrontendExpr> = caps.iter().map(var).collect();
+                            full_args.extend(arg_exprs);
+                            return Ok(TypedExpr::scalar(call_closure(app(sym, full_args), rest)));
+                        }
+                        let mut full_args: Vec<FrontendExpr> = caps.iter().map(var).collect();
+                        full_args.extend(arg_exprs);
+                        return Ok(TypedExpr {
+                            expr: app(sym, full_args),
+                            is_float: ret_float,
+                        });
+                    }
+                    Binding::Val { var: v, .. } => {
+                        return Ok(TypedExpr::scalar(call_closure(
+                            var(&v),
+                            args.into_iter().map(|a| a.expr).collect(),
+                        )));
+                    }
                 }
-                if arg_exprs.len() > arity {
-                    let rest = arg_exprs.split_off(arity);
-                    let mut full_args: Vec<FrontendExpr> = caps.iter().map(var).collect();
-                    full_args.extend(arg_exprs);
-                    return Ok(TypedExpr::scalar(call_closure(app(sym, full_args), rest)));
-                }
-                let mut full_args: Vec<FrontendExpr> = caps.iter().map(var).collect();
-                full_args.extend(arg_exprs);
-                return Ok(TypedExpr {
-                    expr: app(sym, full_args),
-                    is_float: ret_float,
-                });
-            }
-            if let Some(Binding::Val { var: v, .. }) = env.get(raw) {
-                return Ok(TypedExpr::scalar(call_closure(
-                    var(v),
-                    args.into_iter().map(|a| a.expr).collect(),
-                )));
             }
         }
 
@@ -4735,22 +4943,24 @@ impl LowerCtx {
                 return self.lower_format_forwarder_call(&sym, args);
             }
             let ret_f = self.check_extern(&sym, fn_node)?;
+            let caps = self.sym_captures(&sym);
             let mut arg_exprs: Vec<FrontendExpr> = args.into_iter().map(|a| a.expr).collect();
             if arg_exprs.len() < arity {
                 let rem = arity - arg_exprs.len();
-                return Ok(TypedExpr::scalar(self.partial_app_closure(
-                    &sym,
-                    arg_exprs,
-                    Vec::new(),
-                    rem,
-                )));
+                return Ok(TypedExpr::scalar(
+                    self.partial_app_closure(&sym, arg_exprs, caps, rem),
+                ));
             }
             if arg_exprs.len() > arity {
                 let rest = arg_exprs.split_off(arity);
-                return Ok(TypedExpr::scalar(call_closure(app(sym, arg_exprs), rest)));
+                let mut full_args: Vec<FrontendExpr> = caps.iter().map(var).collect();
+                full_args.extend(arg_exprs);
+                return Ok(TypedExpr::scalar(call_closure(app(sym, full_args), rest)));
             }
+            let mut full_args: Vec<FrontendExpr> = caps.iter().map(var).collect();
+            full_args.extend(arg_exprs);
             return Ok(TypedExpr {
-                expr: app(sym, arg_exprs),
+                expr: app(sym, full_args),
                 is_float: ret_f,
             });
         }
@@ -4866,6 +5076,8 @@ impl LowerCtx {
         let to_string = joined.ends_with("sprintf") || joined == "Format.kasprintf";
         let out = if to_string {
             unit()
+        } else if joined == "Format.kfprintf" && before.len() >= 2 {
+            var(&before[1])
         } else if let Some(out) = before.first() {
             var(out)
         } else {
@@ -4922,6 +5134,14 @@ impl LowerCtx {
                 Some(k) => call_closure(var(k), vec![s]),
                 None => s,
             }
+        } else if joined == "Format.kfprintf" {
+            let cont = call_closure(var(&before[0]), vec![out.clone()]);
+            if text.is_empty() {
+                cont
+            } else {
+                let write = self.write_format(joined, &out, concat(text));
+                let_in(self.fresh.fresh("_fw"), write, cont)
+            }
         } else if text.is_empty() {
             unit()
         } else {
@@ -4938,7 +5158,7 @@ impl LowerCtx {
         let (module, name, arity) = match joined {
             "Format.printf" => ("Stdlib", "print_string", 1),
             "Printf.eprintf" | "Format.eprintf" => ("Stdlib", "prerr_string", 1),
-            "Format.fprintf" => ("Format", "pp_print_string", 2),
+            "Format.fprintf" | "Format.kfprintf" => ("Format", "pp_print_string", 2),
             "Printf.fprintf" => ("Stdlib", "output_string", 2),
             "Printf.bprintf" => ("Buffer", "add_string", 2),
             _ => ("", "", 0),
@@ -5104,7 +5324,7 @@ impl LowerCtx {
             {
                 return self.lower_format_call(joined, arg_nodes, args, 1).map(Some);
             }
-            "Printf.ikfprintf" if args.len() >= 3 => {
+            "Printf.ikfprintf" | "Format.kfprintf" if args.len() >= 3 => {
                 return self.lower_format_call(joined, arg_nodes, args, 2).map(Some);
             }
             "raise" if args.len() == 1 => {
@@ -5602,26 +5822,40 @@ impl LowerCtx {
                 self.bind_module_alias(mb, alias_name, &target)?;
             } else if let Some((_, body)) = nested_struct(lsi) {
                 self.in_local_module = true;
+                let saved_lme = self.local_module_env.clone();
+                let (merged_env, merged_scope) = self.merged_local_module_env(env, scope);
+                let first_func = self.funcs.len();
+                self.local_module_env = Some((merged_env, merged_scope.clone()));
                 let local_mod = self
                     .module_path
                     .child(&self.fresh.fresh(&format!("__lm_{name}")));
-                self.lower_module_body_at(
+                let lowered = self.lower_module_body_at(
                     &local_mod,
                     body,
                     self.aliases.clone(),
                     std::slice::from_ref(&self.module_path.clone()),
                     &self.frames_in_expression(),
-                )?;
+                );
+                self.local_module_env = saved_lme;
+                lowered?;
+                self.propagate_local_module_captures(first_func, &merged_scope);
                 self.aliases.insert(name, local_mod);
             } else if let Some(mb_body) = mb_body
                 && let Some((callee, args)) = parse_functor_app(mb_body)
             {
                 self.in_local_module = true;
+                let saved_lme = self.local_module_env.clone();
+                let (merged_env, merged_scope) = self.merged_local_module_env(env, scope);
+                let first_func = self.funcs.len();
+                self.local_module_env = Some((merged_env, merged_scope.clone()));
                 let def = self.resolve_functor_ref(mb, &callee)?;
                 let local_mod = self
                     .module_path
                     .child(&self.fresh.fresh(&format!("__lm_{name}")));
-                self.lower_functor_inst(mb, &local_mod, &def, &args)?;
+                let lowered = self.lower_functor_inst(mb, &local_mod, &def, &args);
+                self.local_module_env = saved_lme;
+                lowered?;
+                self.propagate_local_module_captures(first_func, &merged_scope);
                 self.aliases.insert(name, local_mod);
             } else {
                 return Err(unsupported_declaration(mb));
@@ -6449,7 +6683,10 @@ impl LowerCtx {
         if let Some(vl) = sa.child_rule("ValLongident") {
             let path = val_longident_path(vl);
             if path.len() == 1
-                && let Some(b) = env.get(&path[0]).cloned()
+                && let Some(b) = env
+                    .get(&path[0])
+                    .cloned()
+                    .or_else(|| self.captured_local_binding(&path[0]))
             {
                 return Ok(self.eval_binding(&b));
             }
@@ -6462,13 +6699,14 @@ impl LowerCtx {
             if let Some((sym, arity)) = self.resolve_value(&path) {
                 self.reject_format_forwarder_value(&sym)?;
                 let ret_f = self.check_extern(&sym, vl)?;
+                let caps = self.sym_captures(&sym);
                 if arity == 0 {
                     return Ok(TypedExpr {
-                        expr: app(sym, Vec::new()),
+                        expr: app(sym, caps.into_iter().map(var).collect()),
                         is_float: ret_f,
                     });
                 }
-                return Ok(TypedExpr::scalar(self.eta_closure(&sym, Vec::new(), arity)));
+                return Ok(TypedExpr::scalar(self.eta_closure(&sym, caps, arity)));
             }
             return Err(unresolved_name(vl));
         }
@@ -6521,13 +6759,23 @@ impl LowerCtx {
             let value = if let Some(e) = rf.child_rule("Expr") {
                 let value = self.lower_expr(e, env, scope)?;
                 self.use_value(e, &place, value, env, scope)?.expr
-            } else if let Some(b) = env.get(&name).cloned() {
+            } else if let Some(b) = env
+                .get(&name)
+                .cloned()
+                .or_else(|| self.captured_local_binding(&name))
+            {
                 self.eval_binding(&b).expr
             } else if let Some((sym, 0)) = self.resolve_value(std::slice::from_ref(&name)) {
-                app(sym, Vec::new())
-            } else if let Some((sym, _)) = self.resolve_value(std::slice::from_ref(&name)) {
+                let caps = self.sym_captures(&sym);
+                app(sym, caps.into_iter().map(var).collect())
+            } else if let Some((sym, arity)) = self.resolve_value(std::slice::from_ref(&name)) {
                 self.reject_format_forwarder_value(&sym)?;
-                var(&sym)
+                let caps = self.sym_captures(&sym);
+                if caps.is_empty() {
+                    var(&sym)
+                } else {
+                    self.eta_closure(&sym, caps, arity)
+                }
             } else {
                 self.unknown_expr("record field", rf).expr
             };

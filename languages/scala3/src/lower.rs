@@ -28,8 +28,8 @@ use mimoid_lang_common::escape;
 use mimoid_lang_common::infer::place_of;
 use mimoid_lang_common::ir::{
     CtorRegistry, Fresh, app, bool_lit, call_closure, case_expr, clean_sym, ctor_hash, float_lit,
-    if_else, int, let_in, make_con, make_module, perform, prim, rt_host_effect, rt_println,
-    simple_fn, str_lit, throw_expr, try_catch, unit, unsupported, var,
+    host_call, if_else, int, let_in, make_con, make_module, perform, prim, rt_host_effect,
+    rt_println, simple_fn, str_lit, throw_expr, try_catch, unit, unsupported, var,
 };
 use mimoid_lang_common::names::{
     ExportedName, ModuleEntry, ModuleInterface, ModulePath, NameEnv, NameKind, generated_symbol,
@@ -81,6 +81,8 @@ const PRINT_WRITER: &str = "scala__runtime__PrintWriter";
 const ATOMIC_LONG: &str = "scala__runtime__AtomicLong";
 const WRITER: &str = "scala__runtime__Writer";
 const BYTE_BUFFER: &str = "scala__runtime__ByteBuffer";
+const JPATH: &str = "scala__runtime__JPath";
+const RANDOM: &str = "scala__util__Random";
 const JITERATOR: &str = "scala__runtime__JIterator";
 const JITERABLE: &str = "scala__runtime__JIterable";
 const JLIST: &str = "scala__runtime__JList";
@@ -248,6 +250,7 @@ pub fn compile_source(
             .host_effects
             .push(rt_host_effect("rt_hput_bytes", &params));
     }
+    crate::classes::register_used_host_effects(&mut module);
     Ok(module)
 }
 
@@ -3382,6 +3385,42 @@ impl LowerCtx {
             }
             return Err(unresolved_at(node, raw));
         }
+        for cand in self.expand_stdlib_candidates(parts) {
+            match cand.join(".").as_str() {
+                "System.currentTimeMillis" | "java.lang.System.currentTimeMillis" => {
+                    return Ok(TypedExpr::scalar(prim(
+                        PrimOp::Div,
+                        vec![
+                            host_call(None, "rt_realtime_now", Vec::new()),
+                            int(1_000_000),
+                        ],
+                    ))
+                    .with_ty(Ty::Con("Long".to_owned())));
+                }
+                "System.nanoTime" | "java.lang.System.nanoTime" => {
+                    return Ok(
+                        TypedExpr::scalar(host_call(None, "rt_monotonic_now", Vec::new()))
+                            .with_ty(Ty::Con("Long".to_owned())),
+                    );
+                }
+                "Random.nextLong"
+                | "scala.util.Random.nextLong"
+                | "Random.nextInt"
+                | "scala.util.Random.nextInt"
+                | "Random.nextBoolean"
+                | "scala.util.Random.nextBoolean"
+                | "Random.nextFloat"
+                | "scala.util.Random.nextFloat"
+                | "Random.nextDouble"
+                | "scala.util.Random.nextDouble" => {
+                    let method = cand.last().map(String::as_str).unwrap_or_default();
+                    let inst =
+                        TypedExpr::inst(app(format!("{RANDOM}__default"), Vec::new()), RANDOM);
+                    return self.lower_method_call(inst, method, Vec::new(), node);
+                }
+                _ => {}
+            }
+        }
         match parts.join(".").as_str() {
             "java.lang.Math.PI" => return Ok(TypedExpr::float(float_lit(std::f64::consts::PI))),
             "java.lang.Math.E" => return Ok(TypedExpr::float(float_lit(std::f64::consts::E))),
@@ -4285,6 +4324,8 @@ impl LowerCtx {
                 "java.io.PrintWriter" => PRINT_WRITER,
                 "java.util.concurrent.atomic.AtomicLong" => ATOMIC_LONG,
                 "java.nio.ByteBuffer" => BYTE_BUFFER,
+                "java.nio.file.Path" => JPATH,
+                "java.util.Random" => RANDOM,
                 "java.util.Iterator" => JITERATOR,
                 "java.lang.Iterable" => JITERABLE,
                 "java.util.List" => JLIST,
@@ -9144,6 +9185,59 @@ impl LowerCtx {
     }
 
     /// Lower vararg calls to stdlib `Map`/`Set`/`LazyList` factories with runtime type tags.
+    fn lower_random_method(
+        &mut self,
+        recv: TypedExpr,
+        method: &str,
+        args: Vec<TypedExpr>,
+    ) -> Option<TypedExpr> {
+        match (method, args.as_slice()) {
+            ("nextInt", []) => {
+                let out = self.call_direct_member(&format!("{RANDOM}__nextInt"), vec![recv.expr]);
+                Some(TypedExpr {
+                    ty: Ty::Con("Int".to_owned()),
+                    ..out
+                })
+            }
+            ("nextInt", [bound]) => {
+                let out = self.call_direct_member(
+                    &format!("{RANDOM}__nextIntBounded"),
+                    vec![recv.expr, bound.expr.clone()],
+                );
+                Some(TypedExpr {
+                    ty: Ty::Con("Int".to_owned()),
+                    ..out
+                })
+            }
+            ("nextLong", []) => {
+                let out = self.call_direct_member(&format!("{RANDOM}__nextLong"), vec![recv.expr]);
+                Some(TypedExpr {
+                    ty: Ty::Con("Long".to_owned()),
+                    ..out
+                })
+            }
+            ("nextBoolean", []) => {
+                let out =
+                    self.call_direct_member(&format!("{RANDOM}__nextBoolean"), vec![recv.expr]);
+                Some(TypedExpr::boolean(out.expr))
+            }
+            ("nextFloat", []) => {
+                let out = self.call_direct_member(&format!("{RANDOM}__nextFloat"), vec![recv.expr]);
+                Some(TypedExpr::single(out.expr))
+            }
+            ("nextDouble", []) => {
+                let out =
+                    self.call_direct_member(&format!("{RANDOM}__nextDouble"), vec![recv.expr]);
+                Some(TypedExpr::float(out.expr))
+            }
+            ("setSeed", [seed]) => Some(self.call_direct_member(
+                &format!("{RANDOM}__setSeed"),
+                vec![recv.expr, seed.expr.clone()],
+            )),
+            _ => None,
+        }
+    }
+
     fn try_lower_collection_ctor(&mut self, dotted: &str, args: &[TypedExpr]) -> Option<TypedExpr> {
         let sym = match dotted {
             "scala.collection.mutable.Map" => MUT_MAP,
@@ -9265,6 +9359,81 @@ impl LowerCtx {
             "ByteBuffer.wrap" | "java.nio.ByteBuffer.wrap" if args.len() == 1 => {
                 let made = app(format!("{BYTE_BUFFER}__new"), vec![args[0].expr.clone()]);
                 Some(TypedExpr::inst(made, BYTE_BUFFER.to_owned()))
+            }
+            "Thread.sleep" | "java.lang.Thread.sleep" if args.len() == 1 || args.len() == 2 => {
+                let module = ModulePath::from_dotted("scala.runtime.ThreadCompat");
+                let (fn_name, call_args) = if args.len() == 1 {
+                    ("sleep", vec![args[0].expr.clone()])
+                } else {
+                    (
+                        "sleepNanos",
+                        vec![args[0].expr.clone(), args[1].expr.clone()],
+                    )
+                };
+                Some(
+                    TypedExpr::scalar(app(qualified_symbol(&module, fn_name), call_args))
+                        .with_ty(Ty::Con("Unit".to_owned())),
+                )
+            }
+            "System.currentTimeMillis" | "java.lang.System.currentTimeMillis"
+                if args.is_empty() =>
+            {
+                Some(
+                    TypedExpr::scalar(prim(
+                        PrimOp::Div,
+                        vec![
+                            host_call(None, "rt_realtime_now", Vec::new()),
+                            int(1_000_000),
+                        ],
+                    ))
+                    .with_ty(Ty::Con("Long".to_owned())),
+                )
+            }
+            "System.nanoTime" | "java.lang.System.nanoTime" if args.is_empty() => Some(
+                TypedExpr::scalar(host_call(None, "rt_monotonic_now", Vec::new()))
+                    .with_ty(Ty::Con("Long".to_owned())),
+            ),
+            "Path.of" | "java.nio.file.Path.of" | "Paths.get" | "java.nio.file.Paths.get"
+                if !args.is_empty() =>
+            {
+                let mut it = args.into_iter().map(|a| a.expr);
+                let first = it.next()?;
+                let joined = it.fold(first, |acc, part| {
+                    prim(
+                        PrimOp::Append,
+                        vec![prim(PrimOp::Append, vec![acc, str_lit("/")]), part],
+                    )
+                });
+                let made = app(format!("{JPATH}__new"), vec![joined]);
+                Some(TypedExpr::inst(made, JPATH.to_owned()))
+            }
+            "Random" | "Random.apply" | "scala.util.Random" | "scala.util.Random.apply"
+                if args.len() <= 1 =>
+            {
+                let (fn_name, call_args) = match args.into_iter().next() {
+                    Some(seed) => ("makeSeeded", vec![seed.expr]),
+                    None => ("make", Vec::new()),
+                };
+                Some(TypedExpr::inst(
+                    app(format!("{RANDOM}__{fn_name}"), call_args),
+                    RANDOM.to_owned(),
+                ))
+            }
+            "Random.nextLong"
+            | "scala.util.Random.nextLong"
+            | "Random.nextInt"
+            | "scala.util.Random.nextInt"
+            | "Random.nextBoolean"
+            | "scala.util.Random.nextBoolean"
+            | "Random.nextFloat"
+            | "scala.util.Random.nextFloat"
+            | "Random.nextDouble"
+            | "scala.util.Random.nextDouble"
+            | "Random.setSeed"
+            | "scala.util.Random.setSeed" => {
+                let method = joined.rsplit('.').next()?;
+                let inst = TypedExpr::inst(app(format!("{RANDOM}__default"), Vec::new()), RANDOM);
+                self.lower_random_method(inst, method, args)
             }
             "List"
             | "scala.List"
@@ -9785,6 +9954,26 @@ impl LowerCtx {
                 ..out
             });
         }
+        if recv.class_sym.as_deref() == Some(JPATH) {
+            match (method, args.as_slice()) {
+                ("toRealPath", []) => {
+                    let out =
+                        self.call_direct_member(&format!("{JPATH}__toRealPath"), vec![recv.expr]);
+                    return Ok(TypedExpr::inst(out.expr, JPATH.to_owned()));
+                }
+                ("toString", []) => {
+                    let out =
+                        self.call_direct_member(&format!("{JPATH}__toString"), vec![recv.expr]);
+                    return Ok(TypedExpr::text(out.expr));
+                }
+                _ => {}
+            }
+        }
+        if recv.class_sym.as_deref() == Some(RANDOM)
+            && let Some(out) = self.lower_random_method(recv.clone(), method, args.clone())
+        {
+            return Ok(out);
+        }
         if recv.class_sym.as_deref() == Some(BAOS) {
             match (method, args.as_slice()) {
                 ("write", [arg]) => {
@@ -9868,6 +10057,23 @@ impl LowerCtx {
         if method == "substring" && recv.is_text() && matches!(args.len(), 1 | 2) {
             let args = args.into_iter().map(|a| a.expr).collect();
             return Ok(Self::substring(recv, args));
+        }
+        if matches!(
+            method,
+            "startsWith" | "endsWith" | "stripPrefix" | "stripSuffix"
+        ) && recv.is_text()
+            && args.len() == 1
+        {
+            let module = ModulePath::from_dotted("scala.runtime.Numbers");
+            let call = app(
+                qualified_symbol(&module, method),
+                vec![recv.expr, args[0].expr.clone()],
+            );
+            return Ok(if matches!(method, "startsWith" | "endsWith") {
+                TypedExpr::boolean(call)
+            } else {
+                TypedExpr::text(call)
+            });
         }
         if method == "compareTo" && recv.is_text() && args.len() == 1 {
             let module = ModulePath::from_dotted("scala.runtime.StringOrder");
@@ -10244,6 +10450,21 @@ impl LowerCtx {
                 ty: Ty::Con(ty.to_owned()),
                 ..out
             });
+        }
+        if recv.class_sym.as_deref() == Some(JPATH) {
+            if prop == "toRealPath" {
+                let out = self.call_direct_member(&format!("{JPATH}__toRealPath"), vec![recv.expr]);
+                return Ok(TypedExpr::inst(out.expr, JPATH.to_owned()));
+            }
+            if prop == "toString" {
+                let out = self.call_direct_member(&format!("{JPATH}__toString"), vec![recv.expr]);
+                return Ok(TypedExpr::text(out.expr));
+            }
+        }
+        if recv.class_sym.as_deref() == Some(RANDOM)
+            && let Some(out) = self.lower_random_method(recv.clone(), prop, Vec::new())
+        {
+            return Ok(out);
         }
         if recv.class_sym.as_deref() == Some(BAOS)
             && matches!(prop, "size" | "toByteArray" | "reset" | "toString")

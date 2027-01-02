@@ -1,3 +1,7 @@
+{-# LANGUAGE CPP #-}
+#ifdef MIMOID_GHC_GENERICS
+{-# LANGUAGE DefaultSignatures, EmptyCase, FlexibleContexts, TypeOperators #-}
+#endif
 -- |
 -- Module      :  Control.DeepSeq.Internal
 -- Copyright   :  (c) The University of Glasgow 2001-2009
@@ -73,6 +77,9 @@ module Control.DeepSeq.Internal (
 
 import Prelude (Ratio, denominator, numerator)
 import Prelude
+#ifdef MIMOID_GHC_GENERICS
+import GHC.Generics
+#endif
 
 infixr 0 $!!
 
@@ -240,7 +247,36 @@ class NFData a where
   -- > {-# LANGUAGE BangPatterns #-}
   -- > instance NFData Colour where rnf !_ = ()
   rnf :: a -> ()
+#ifdef MIMOID_GHC_GENERICS
+  default rnf :: (Generic a, GNFData (Rep a)) => a -> ()
+  rnf = grnf . from
+#else
   {-# MIMOID_REQUIRED rnf #-}
+#endif
+
+#ifdef MIMOID_GHC_GENERICS
+class GNFData f where
+  grnf :: f a -> ()
+
+instance GNFData V1 where
+  grnf x = case x of {}
+
+instance GNFData U1 where
+  grnf U1 = ()
+
+instance NFData a => GNFData (K1 i a) where
+  grnf = rnf . unK1
+
+instance GNFData a => GNFData (M1 i c a) where
+  grnf = grnf . unM1
+
+instance (GNFData a, GNFData b) => GNFData (a :*: b) where
+  grnf (x :*: y) = grnf x `seq` grnf y
+
+instance (GNFData a, GNFData b) => GNFData (a :+: b) where
+  grnf (L1 x) = grnf x
+  grnf (R1 x) = grnf x
+#endif
 
 -- | A class of functors that can be fully evaluated.
 --

@@ -6388,6 +6388,7 @@ fn emit_standalone_host_dispatch(
                 | "rt_hget_some_into"
                 | "rt_hput_bytes"
                 | "rt_monotonic_now"
+                | "rt_realtime_now"
         );
         if !is_known {
             continue;
@@ -6398,9 +6399,10 @@ fn emit_standalone_host_dispatch(
         asm.jcc_label(Cc::Ne, next_arm);
 
         match op.as_str() {
-            "rt_monotonic_now" => {
+            "rt_monotonic_now" | "rt_realtime_now" => {
+                let clock_id = i64::from(op == "rt_monotonic_now");
                 let unavailable = asm.new_label();
-                asm.mov_ri64(RDI, 1); // CLOCK_MONOTONIC
+                asm.mov_ri64(RDI, clock_id); // CLOCK_REALTIME (0) or CLOCK_MONOTONIC (1)
                 asm.lea_m64(RSI, RBP, STAT_DISP); // struct timespec
                 asm.mov_ri64(RAX, 228); // sys_clock_gettime
                 asm.syscall();
@@ -6806,7 +6808,7 @@ fn emit_standalone_host_dispatch_windows(
             "rt_putstr" | "rt_does_file_exist" => 0i64,
             "rt_path_is_symlink" | "rt_file_size" | "rt_read_file_into" | "rt_hget_some_into"
             | "rt_hput_bytes" => -3i64,
-            "rt_monotonic_now" => i64::MIN,
+            "rt_monotonic_now" | "rt_realtime_now" => i64::MIN,
             _ => continue,
         };
         let next_arm = asm.new_label();

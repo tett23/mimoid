@@ -364,3 +364,43 @@ main = do
         "True\nFalse\nJust 7\n",
     );
 }
+
+#[test]
+fn double_floor_and_ceiling() {
+    assert_prints(
+        r#"module Main
+
+roundDouble : Num a => Double -> a
+roundDouble v =
+  let f  := floor v
+      v' := if v - f < 0.5 then f else ceiling v
+   in fromInteger $ cast v'
+
+main : IO ()
+main = do
+  printLn (map floor [3.9, -1.2, -0.5, -0.0, 1.0e20, -1.0e20, 1.0 / 0.0, -1.0 / 0.0, 0.0 / 0.0])
+  printLn (map ceiling [3.1, -1.9, -0.5, -0.0, 1.0e20, -1.0e20, 1.0 / 0.0, -1.0 / 0.0, 0.0 / 0.0])
+  printLn [the Int (roundDouble 2.3), roundDouble 2.5, roundDouble (-2.3), roundDouble (-2.7)]
+"#,
+        "[3.0, -2.0, -1.0, -0.0, 1e20, -1e20, +inf.0, -inf.0, +nan.0]\n\
+         [4.0, -1.0, -0.0, -0.0, 1e20, -1e20, +inf.0, -inf.0, +nan.0]\n\
+         [2, 3, -2, -3]\n",
+    );
+}
+
+#[test]
+fn double_pow() {
+    assert_prints(
+        r#"module Main
+
+main : IO ()
+main = do
+  printLn [pow 2.0 3.0, pow 2.0 1.5, pow 2.0 (-1.0), pow 2.0 0.0, pow (-2.0) 3.0, pow (-2.0) 0.5, pow 0.0 0.0, pow (-0.0) (-1.0), pow 1.0 (0.0 / 0.0), pow (0.0 / 0.0) 0.0]
+  printLn [pow (-1.0) (1.0 / 0.0), pow (-1.0) (-1.0 / 0.0), pow (-1.0 / 0.0) (-3.0), pow (-1.0 / 0.0) (-2.0), pow (-1.0 / 0.0) 3.0, pow (-0.0) 3.0, pow (-0.0) 2.0, pow (-0.0) (-2.0)]
+  printLn (map (pow 2) [0.0, 1.0, 2.0, 3.0])
+"#,
+        "[8.0, 2.8284271247461903, 0.5, 1.0, -8.0, +nan.0, 1.0, -inf.0, 1.0, 1.0]\n\
+         [1.0, 1.0, -0.0, 0.0, -inf.0, -0.0, 0.0, +inf.0]\n\
+         [1.0, 2.0, 4.0, 8.0]\n",
+    );
+}

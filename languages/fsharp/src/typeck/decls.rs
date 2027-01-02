@@ -4,8 +4,9 @@ use super::patterns::split_path;
 use super::syntax::constant;
 use super::{EXN, Expected, INT, Infer, Kind, TypeDef, UNIT, names_of, tuple};
 use crate::lower::{
-    ParsedMemberHead, binding_head, collect_type_member_defns, declared_key, exception_name,
-    find_first_token_kind, getter_of, is_rec_module, nested_module, only_child_rule,
+    ActiveKind, ParsedMemberHead, binding_head, collect_type_member_defns, declared_key,
+    exception_name, extract_member_param_specs, extract_primary_ctor_param_specs,
+    find_first_token_kind, getter_of, is_rec_module, module_abbrev, nested_module, only_child_rule,
     parse_member_binding_head, plain_name, setter_of, type_parameter_names, type_parameters,
 };
 use mimoid_lang_common::infer::{
@@ -112,6 +113,11 @@ impl Infer<'_> {
                     let is_rec = self.names.is_rec() || is_rec_module(d);
                     self.module(path, &inner, is_rec);
                     self.display.is_private = outer;
+                } else if let Some((alias, target)) = module_abbrev(d)
+                    && let Some(resolved) = self.names.resolve_module_ref(&target, false)
+                {
+                    self.names
+                        .declare_module_abbrev(&alias, d.span.end.offset, resolved);
                 }
             }
             "ExceptionDefn" => self.exception(item),
@@ -260,7 +266,9 @@ impl Infer<'_> {
             .cases_of(sym)
             .into_iter()
             .filter_map(|(name, c)| {
-                let (ctor, _, arity) = c.ctor.as_ref()?;
+                let ActiveKind::Choice { ctor, arity, .. } = &c.kind else {
+                    return None;
+                };
                 Some((name.clone(), ctor.clone(), *arity, c.params))
             })
             .collect();
@@ -507,6 +515,47 @@ impl Infer<'_> {
         let vars = Vec::new();
         self.file.values.insert(symbol.clone(), Scheme { vars, ty });
         let path = self.names.module_path.child(&exception_name(&name));
+        let exc_type = path.dotted();
+        if let Some(members) = ed.child_rule("MembersAt") {
+            let mut def = TypeDef {
+                bases: vec![Ty::con(EXN)],
+                ..TypeDef::default()
+            };
+            for (i, (_, fty)) in fields.iter().enumerate() {
+                def.members
+                    .insert(format!("Data{i}"), Scheme::mono(fty.clone()));
+            }
+            let mut checked = Vec::new();
+            for md in members.child_rules("MemberDefn") {
+                let Some(core) = md.child_rule("MemberCore") else {
+                    continue;
+                };
+                if let Some((mname, mty)) = self.signature(core) {
+                    def.members.insert(mname.clone(), Scheme::mono(mty.clone()));
+                    checked.push((core, mname, mty));
+                }
+            }
+            self.file.types.insert(exc_type.clone(), def);
+            let this = Ty::con(&exc_type);
+            for (core, _, mty) in &checked {
+                self.type_vars.clear();
+                if let Some(p) = core.child_rule("AutoProperty") {
+                    let t = self.body(p.child_rule("Block"), None);
+                    self.same(p, mty, &t);
+                } else if let Some(b) = core.child_rule("MemberBinding") {
+                    self.member_body(b, core.has_token("static"), &this, mty);
+                }
+            }
+            let generalized: Vec<(String, Scheme)> = checked
+                .into_iter()
+                .map(|(_, mname, mty)| (mname, self.generalize(&mty, false)))
+                .collect();
+            if let Some(def) = self.file.types.get_mut(&exc_type) {
+                for (mname, scheme) in generalized {
+                    def.members.insert(mname, scheme);
+                }
+            }
+        }
         let case = DataCase {
             name,
             symbol,
@@ -518,7 +567,7 @@ impl Infer<'_> {
             cases: vec![case],
             display: Display::default(),
         };
-        self.file.data.insert(path.dotted(), data);
+        self.file.data.insert(exc_type, data);
     }
 
     /// The names and the types of the fields of the union case `c`.
@@ -599,32 +648,64 @@ impl Infer<'_> {
                 type_vars: std::mem::take(&mut self.type_vars),
             });
         }
-        let members: Vec<(String, bool, Scheme, Vec<Ty>)> = d
+        for (name, is_static, scheme, written, specs) in d
             .members
             .iter()
             .map(|m| {
-                let ty = if overloaded.contains(&m.name) {
-                    Ty::Undetermined
-                } else {
-                    m.ty.clone()
-                };
                 let vars = d.params.iter().cloned().chain(names_of(&m.written));
                 let vars = vars.collect();
                 let written = m.written.clone();
-                (m.name.clone(), m.is_static, Scheme { vars, ty }, written)
+                let specs = m
+                    .core
+                    .child_rule("MemberBinding")
+                    .and_then(|mb| parse_member_binding_head(mb, m.is_static))
+                    .and_then(|head| extract_member_param_specs(&head.param_aps));
+                (
+                    m.name.clone(),
+                    m.is_static,
+                    Scheme {
+                        vars,
+                        ty: m.ty.clone(),
+                    },
+                    written,
+                    specs,
+                )
             })
-            .collect();
-        for (name, is_static, scheme, written) in members {
+            .collect::<Vec<_>>()
+        {
+            if overloaded.contains(&name) {
+                if let Some(def) = self.definition(d) {
+                    def.overloads.entry(name.clone()).or_default().push(scheme);
+                    def.overload_written
+                        .entry(name.clone())
+                        .or_default()
+                        .push(written);
+                    def.members
+                        .entry(name)
+                        .or_insert_with(|| Scheme::mono(Ty::Undetermined));
+                }
+                continue;
+            }
             if is_static {
                 let sym = self.names.top_sym(&format!("{}.{name}", d.name));
                 if !written.is_empty() {
                     self.file.written.insert(sym.clone(), written.clone());
+                }
+                if let Some(specs) = &specs
+                    && !specs.is_empty()
+                {
+                    self.file.param_specs.insert(sym.clone(), specs.clone());
                 }
                 self.file.values.insert(sym, scheme.clone());
             }
             if let Some(def) = self.definition(d) {
                 if !written.is_empty() {
                     def.written.insert(name.clone(), written);
+                }
+                if let Some(specs) = specs
+                    && !specs.is_empty()
+                {
+                    def.member_param_specs.insert(name.clone(), specs);
                 }
                 def.members.insert(name, scheme);
             }
@@ -635,8 +716,16 @@ impl Infer<'_> {
         if primary.is_none() && !others {
             return;
         }
-        if primary.is_some_and(|p| p.child_rule("Pattern").is_some()) {
-            d.ctor = self.s.fresh();
+        let ctor_specs = primary.and_then(extract_primary_ctor_param_specs);
+        if let Some(p) = primary.and_then(|pc| pc.child_rule("Pattern")) {
+            d.ctor = if ctor_specs
+                .as_ref()
+                .is_some_and(|s| s.iter().any(|p| p.optional))
+            {
+                self.annotated(p)
+            } else {
+                self.s.fresh()
+            };
         }
         let arg = if others {
             Ty::Undetermined
@@ -644,6 +733,11 @@ impl Infer<'_> {
             d.ctor.clone()
         };
         let sym = self.names.top_sym(&d.name);
+        if let Some(specs) = ctor_specs
+            && !specs.is_empty()
+        {
+            self.file.param_specs.insert(sym.clone(), specs);
+        }
         let scheme = Scheme {
             vars: d.params.clone(),
             ty: Ty::arrow(arg, d.this.clone()),
@@ -687,9 +781,14 @@ impl Infer<'_> {
         if let Some(b) = core.child_rule("MemberBinding") {
             let head = parse_member_binding_head(b, core.has_token("static"))?;
             let is_generic = !head.type_params.is_empty();
-            let params = head.param_aps.iter().map(|p| match is_generic {
-                true => self.annotated(p),
-                false => self.s.fresh(),
+            let has_opt = extract_member_param_specs(&head.param_aps)
+                .is_some_and(|specs| specs.iter().any(|s| s.optional));
+            let params = head.param_aps.iter().map(|p| {
+                if is_generic || has_opt {
+                    self.annotated(p)
+                } else {
+                    self.s.fresh()
+                }
             });
             let params = params.collect();
             let result = match annotated_result(b) {
@@ -842,12 +941,38 @@ impl Infer<'_> {
     }
 
     fn generalize_members(&mut self, d: Declared) {
+        let mut overload_idx: BTreeMap<String, usize> = BTreeMap::new();
         for m in &d.members {
             let inline = m.core.has_token("inline");
             let (generalized, written) = self.generalize_written(&m.ty, &m.written, inline);
             let Some(def) = self.definition(&d) else {
                 return;
             };
+            if def.overloads.contains_key(&m.name) {
+                let idx = *overload_idx
+                    .entry(m.name.clone())
+                    .and_modify(|c| *c += 1)
+                    .or_insert(0);
+                if let Some(list) = def.overloads.get_mut(&m.name)
+                    && let Some(slot) = list.get_mut(idx)
+                {
+                    slot.ty = generalized.ty.clone();
+                    for var in generalized.vars {
+                        if !slot.vars.contains(&var) {
+                            slot.vars.push(var);
+                        }
+                    }
+                    let ty = slot.ty.clone();
+                    if !written.is_empty()
+                        && let Some(wlist) = def.overload_written.get_mut(&m.name)
+                        && let Some(wslot) = wlist.get_mut(idx)
+                    {
+                        *wslot = written;
+                    }
+                    self.share(&ty);
+                }
+                continue;
+            }
             let Some(scheme) = def.members.get_mut(&m.name) else {
                 continue;
             };

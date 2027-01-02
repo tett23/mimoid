@@ -59,6 +59,15 @@ pub const EMBEDDED: &[(&str, &str)] = &[
         "scala/CollectionCompat.scala",
         include_str!("../lib/scala/CollectionCompat.scala"),
     ),
+    (
+        "scala/Random.scala",
+        include_str!("../lib/scala/Random.scala"),
+    ),
+    ("scala/Sys.scala", include_str!("../lib/scala/Sys.scala")),
+    (
+        "scala/Source.scala",
+        include_str!("../lib/scala/Source.scala"),
+    ),
 ];
 
 /// The files below `trees`, which `cargo run --example gen_library_trees` writes (ADR 0484).
@@ -356,8 +365,19 @@ fn collect_expr_refs(e: &FrontendExpr, fn_refs: &mut Vec<String>, ctor_refs: &mu
             FrontendExpr::Jump { args, .. }
             | FrontendExpr::Prim { args, .. }
             | FrontendExpr::BuiltinCall { args, .. }
-            | FrontendExpr::HostCall { args, .. }
-            | FrontendExpr::Perform { args, .. } => {
+            | FrontendExpr::HostCall { args, .. } => {
+                for a in args {
+                    stack.push(a);
+                }
+            }
+            FrontendExpr::Perform { eff, op, args, .. } => {
+                if eff.is_none()
+                    && let Some(base) = op
+                        .strip_suffix(crate::classes::VAL_GET_OP_SUFFIX)
+                        .or_else(|| op.strip_suffix(crate::classes::VAL_SET_OP_SUFFIX))
+                {
+                    fn_refs.push(format!("{base}{}", crate::classes::VAL_INIT_SUFFIX));
+                }
                 for a in args {
                     stack.push(a);
                 }

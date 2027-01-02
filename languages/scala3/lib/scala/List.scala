@@ -122,6 +122,9 @@ package scala.collection.immutable {
     def foreach[U](f: A => U): Unit = listForeach(xs, f)
     def flatMap[B](f: A => List[B]): List[B] = listFlatMap(xs, f)
     def filter(p: A => Boolean): List[A] = listFilter(xs, p)
+    def filterNot(p: A => Boolean): List[A] = listFilter(xs, x => !p(x))
+    def reverseIterator: scala.collection.Iterator[A] =
+      new scala.runtime.ListIterator[A](listReverseAcc(xs, Nil))
     def foldLeft[B](z: B)(op: (B, A) => B): B = listFoldLeft(xs, z, op)
     def appended(elem: A): List[A] = listAppend(xs, elem :: Nil)
     def :+(elem: A): List[A] = listAppend(xs, elem :: Nil)

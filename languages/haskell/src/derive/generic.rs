@@ -6,6 +6,8 @@ use crate::normalize::INFIX_CON;
 use crate::types::Assoc;
 use mimoid_lang_common::peghs::CstNode;
 
+const G: &str = "MimoidDerive.Generics.";
+
 /// `parts` in halves, of which the right one has one more part if their number is odd.
 fn balanced(parts: &[String], op: &str, none: &str) -> String {
     match parts {
@@ -14,7 +16,7 @@ fn balanced(parts: &[String], op: &str, none: &str) -> String {
         _ => {
             let (l, r) = parts.split_at(parts.len() / 2);
             let (l, r) = (balanced(l, op, none), balanced(r, op, none));
-            format!("({l} {P}{op} {r})")
+            format!("({l} {G}{op} {r})")
         }
     }
 }
@@ -26,9 +28,9 @@ fn injected(e: String, i: usize, n: usize) -> String {
     }
     let left = n / 2;
     if i < left {
-        format!("({P}L1 {})", injected(e, i, left))
+        format!("({G}L1 {})", injected(e, i, left))
     } else {
-        format!("({P}R1 {})", injected(e, i - left, n - left))
+        format!("({G}R1 {})", injected(e, i - left, n - left))
     }
 }
 
@@ -119,12 +121,12 @@ pub(super) fn derive(t: &Stock<'_>, one: bool) -> Result<String, String> {
                 "DecidedLazy"
             };
             let field_rep = if one {
-                format!("{P}Par1")
+                format!("{G}Par1")
             } else {
-                format!("({P}Rec0 {ty})")
+                format!("({G}Rec0 {ty})")
             };
             selectors.push(format!(
-                "({P}S1 ('{P}MetaSel {name} '{P}NoSourceUnpackedness '{P}{source} '{P}{decided}) {field_rep})"
+                "({G}S1 ('{G}MetaSel {name} '{G}NoSourceUnpackedness '{G}{source} '{G}{decided}) {field_rep})"
             ));
         }
         let fixity = if cd.child_rule(INFIX_CON).is_some() {
@@ -137,32 +139,32 @@ pub(super) fn derive(t: &Stock<'_>, one: bool) -> Result<String, String> {
                 Assoc::Right => "Right",
                 Assoc::Non => "Not",
             };
-            format!("('{P}InfixI '{P}{assoc}Associative {prec})")
+            format!("('{G}InfixI '{G}{assoc}Associative {prec})")
         } else {
-            format!("'{P}PrefixI")
+            format!("'{G}PrefixI")
         };
         sums.push(format!(
-            "({P}C1 ('{P}MetaCons {} {fixity} {}) {})",
+            "({G}C1 ('{G}MetaCons {} {fixity} {}) {})",
             literal(bare_name(c)),
             promoted_bool(!fields.is_empty()),
-            balanced(&selectors, ":*:", &format!("{P}U1"))
+            balanced(&selectors, ":*:", &format!("{G}U1"))
         ));
         let values: Vec<String> = (0..*n)
-            .map(|i| format!("({P}M1 ({P}{field_ctor} a{i}))"))
+            .map(|i| format!("({G}M1 ({G}{field_ctor} a{i}))"))
             .collect();
-        let product = format!("({P}M1 {})", balanced(&values, ":*:", &format!("{P}U1")));
+        let product = format!("({G}M1 {})", balanced(&values, ":*:", &format!("{G}U1")));
         let value = injected(product, i, s.ctors.len());
         let con = pat(c, *n, "a");
-        from.push_str(&format!("  {from_name} {con} = {P}M1 {value}\n"));
-        to.push_str(&format!("  {to_name} ({P}M1 {value}) = {con}\n"));
+        from.push_str(&format!("  {from_name} {con} = {G}M1 {value}\n"));
+        to.push_str(&format!("  {to_name} ({G}M1 {value}) = {con}\n"));
     }
     if s.ctors.is_empty() {
-        from = format!("  from x = {P}M1 (case x of {{ }})\n");
-        to = format!("  to ({P}M1 x) = case x of {{ }}\n");
+        from = format!("  from x = {G}M1 (case x of {{ }})\n");
+        to = format!("  to ({G}M1 x) = case x of {{ }}\n");
     }
-    let rep = balanced(&sums, ":+:", &format!("{P}V1"));
+    let rep = balanced(&sums, ":+:", &format!("{G}V1"));
     Ok(format!(
-        "instance {P}{class} {ty} where\n  type {P}{rep_type} {ty} = {P}D1 ('{P}MetaData {} {} \"main\" {}) {rep}\n{from}{to}",
+        "instance {G}{class} {ty} where\n  type {G}{rep_type} {ty} = {G}D1 ('{G}MetaData {} {} \"main\" {}) {rep}\n{from}{to}",
         literal(bare_name(&s.name)),
         literal(t.module),
         promoted_bool(is_newtype)

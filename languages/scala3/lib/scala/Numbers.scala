@@ -21,6 +21,27 @@ package scala.runtime {
 
     def substringFrom(s: String, from: Int): String = substring(s, from, s.length)
 
+    def startsWith(s: String, prefix: String): Boolean = {
+      val plen = prefix.length
+      if plen > s.length then false
+      else __mimoid_scala_slice(s, 0, plen) == prefix
+    }
+
+    def endsWith(s: String, suffix: String): Boolean = {
+      val slen = suffix.length
+      val len = s.length
+      if slen > len then false
+      else __mimoid_scala_slice(s, len - slen, slen) == suffix
+    }
+
+    def stripPrefix(s: String, prefix: String): String =
+      if startsWith(s, prefix) then __mimoid_scala_slice(s, prefix.length, s.length - prefix.length)
+      else s
+
+    def stripSuffix(s: String, suffix: String): String =
+      if endsWith(s, suffix) then __mimoid_scala_slice(s, 0, s.length - suffix.length)
+      else s
+
     // Whether `c` is the zero of a set of decimal digits of Unicode.
     private def isZero(c: Int): Boolean = c match {
       case 1632 | 1776 | 1984 | 2406 | 2534 | 2662 | 2790 | 2918 | 3046 | 3174 | 3302 | 3430 | 3558 => true

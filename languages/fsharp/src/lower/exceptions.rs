@@ -390,7 +390,11 @@ impl LowerCtx {
             self.private_names.insert(name.clone());
         }
         let start = ed.span.start.offset;
-        self.declare_case(name, start, start, (sym, tag, arity));
+        self.declare_case(name.clone(), start, start, (sym.clone(), tag, arity));
+        if let Some(members) = ed.child_rule("MembersAt") {
+            let exc_tname = self.module_path.child(&exception_name(&name)).dotted();
+            self.register_exception_members(&exc_tname, &sym, tag, arity, members);
+        }
     }
 
     /// The declared exception of the function `symbol` for `args`: its fields, or one tuple of
@@ -423,7 +427,7 @@ impl LowerCtx {
     /// The function that makes an exception of `exception E of ...`.
     pub(super) fn lower_exception_defn(&mut self, ed: &CstNode) -> Result<(), String> {
         let unsupported = || unsupported_declaration(ed);
-        if ed.child_rule("LongIdent").is_some() || ed.has_token("with") {
+        if ed.child_rule("LongIdent").is_some() {
             return Err(unsupported());
         }
         let name = find_first_token_kind(ed, "IdentText").ok_or_else(unsupported)?;
@@ -433,13 +437,21 @@ impl LowerCtx {
             .get(&name)
             .cloned()
             .ok_or_else(unsupported)?;
+        let path = self.module_path.child(&exception_name(&name)).dotted();
+        let message_override = if let Some(members) = ed.child_rule("MembersAt") {
+            self.lower_exception_members(ed, &path, &sym, tag, arity, members)?
+        } else {
+            None
+        };
         let params: Vec<String> = (0..arity).map(|i| format!("_field{i}")).collect();
         let fields = make_con(tag, sym.clone(), params.iter().map(var).collect());
-        let path = self.module_path.child(&exception_name(&name)).dotted();
         let case = TypedExpr::scalar(var("_case")).of_type(&Ty::con(&path));
-        let text = self
-            .structured_text(case, true, true)
-            .map_err(|why| error_at(ed, &why))?;
+        let text = match message_override {
+            Some(msg_sym) => app(msg_sym, vec![var("_case")]),
+            None => self
+                .structured_text(case, true, true)
+                .map_err(|why| error_at(ed, &why))?,
+        };
         let scope = BTreeSet::from(["_case".to_owned()]);
         let text = self.lift_closure(vec!["__unit".to_owned()], text, &scope);
         let name = str_lit(self.runtime_name(&name));

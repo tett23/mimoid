@@ -201,10 +201,11 @@ impl LowerCtx {
                     .ok_or_else(|| unresolved_name(module))?;
                 self.reject_format_forwarder_value(&symbol)?;
                 self.check_extern(&symbol, module)?;
+                let caps = self.sym_captures(&symbol);
                 Ok(if arity == 0 {
-                    app(symbol, Vec::new())
+                    app(symbol, caps.into_iter().map(var).collect())
                 } else {
-                    self.eta_closure(&symbol, Vec::new(), arity)
+                    self.eta_closure(&symbol, caps, arity)
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;

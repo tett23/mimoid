@@ -45,10 +45,6 @@ fn a_value_whose_text_is_not_known_is_an_error() {
             "Main.fs:2:20: cannot determine the type for `%A`",
         ),
         (
-            "type E = A = 1\nlet f (e: E) = string e",
-            "Main.fs:3:16: unsupported `string` of the type `Main.E`",
-        ),
-        (
             "type private T = { X: int }\nlet private f (t: T) = printfn \"%A\" t",
             "Main.fs:3:24: unsupported `%A` of the type `Main.T`",
         ),

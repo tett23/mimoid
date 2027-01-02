@@ -20,6 +20,7 @@ const COMPARE: &str = "Mimoid_compare__compare";
 const ORDER: &str = "Mimoid_compare__order";
 /// `==` for two values.
 const SAME: &str = "Mimoid_compare__same";
+pub(crate) const OBJ_SIZE: &str = "Mimoid_compare__obj_size";
 const KIND: &str = "Mimoid_compare__kind";
 const RANK: &str = "Mimoid_compare__rank";
 const CONSTANT: &str = "Mimoid_compare__constant";
@@ -43,6 +44,40 @@ const WITH_ARGUMENTS: i64 = 1 << 20;
 
 const TAG_STRING: u32 = 0x5354_5200;
 const TAG_CLOSURE: u32 = 0x434C_4F53;
+
+/// Build `caml_obj_tag` (`Obj.tag`), mapping immediate ints to `Obj.int_tag` (1000) and
+/// runtime headers to their OCaml `Obj` tag (uniform arrays return 0, not `double_array_tag`).
+pub(crate) fn obj_tag(registry: &mut CtorRegistry, sym: &str) -> mimoid::frontend_ir::FrontendFunc {
+    let tags = [
+        ("_ObjTag_BoxedInt", TAG_BOXED_I64, 255_i64),
+        ("_ObjTag_Float", TAG_BOXED_F64, 253),
+        ("_ObjTag_String", TAG_STRING, 252),
+        ("_ObjTag_Bytes", TAG_BYTEARRAY, 252),
+        ("_ObjTag_Closure", TAG_CLOSURE, 247),
+        ("_ObjTag_Thunk", TAG_THUNK, 246),
+        ("_ObjTag_Array", TAG_MUTARRAY, 0),
+        ("_ObjTag_Ref", TAG_MUTREF, 0),
+    ];
+    let mut alts: Vec<FrontendAlt> = tags
+        .into_iter()
+        .map(|(name, tag, ocaml_tag)| {
+            registry.register_fixed(name, tag, 0);
+            alt(tag, name, Vec::new(), int(ocaml_tag))
+        })
+        .collect();
+    alts.push(alt(
+        mimoid_lang_common::ir::ctor_hash(LAZY),
+        LAZY,
+        vec!["_c".to_owned(), "_t".to_owned()],
+        int(246),
+    ));
+    let body = if_else(
+        p1(PrimOp::ExactIsSmall, var("x")),
+        int(1000),
+        case_expr(var("x"), alts, Some(int(0))),
+    );
+    simple_fn(sym, true, vec!["x".to_owned()], body)
+}
 
 /// What a value is, by the tag of its header. An immediate is an `Int`, and a tag that is not
 /// in [`KINDS`] is a `Constructor`.
@@ -393,15 +428,16 @@ pub(crate) fn add_functions(mods: &mut Vec<FrontendCoreModule>) -> Result<(), St
         }
         m.funcs.retain(|f| !hidden(&f.name));
     }
-    let (mut order, mut identity) = (false, false);
+    let (mut order, mut identity, mut obj_size) = (false, false, false);
     let mut used = BTreeMap::new();
     for f in mods.iter().flat_map(|m| &m.funcs) {
         crate::lower::for_each_ref(&f.body, &mut |name| {
             order |= [COMPARE, ORDER, ORDERED].contains(&name.as_str());
             identity |= name == SAME;
+            obj_size |= name == OBJ_SIZE;
         });
     }
-    if !order && !identity {
+    if !order && !identity && !obj_size {
         return Ok(());
     }
     for f in mods.iter().flat_map(|m| &m.funcs) {
@@ -453,7 +489,7 @@ pub(crate) fn add_functions(mods: &mut Vec<FrontendCoreModule>) -> Result<(), St
         special,
         names: orders.names,
     };
-    let module = comparison_module(&ctors, &pairs, order, identity);
+    let module = comparison_module(&ctors, &pairs, order, identity, obj_size);
     mods.push(module);
     Ok(())
 }
@@ -470,6 +506,7 @@ fn comparison_module(
     pairs: &Pairs,
     order: bool,
     identity: bool,
+    obj_size: bool,
 ) -> FrontendCoreModule {
     let mut f = Fresh::with_prefix("Mimoid_compare__");
     let mut registry = CtorRegistry::new();
@@ -514,10 +551,37 @@ fn comparison_module(
             ),
         ));
     }
-    if order {
+    if order || obj_size {
         for (name, tag, _) in KINDS {
             registry.register_fixed(name, tag, 0);
         }
+    }
+    if obj_size {
+        let word_words = |len: FrontendExpr| p2(PrimOp::Div, p2(PrimOp::Add, len, int(8)), int(8));
+        let mut alts: Vec<FrontendAlt> = KINDS
+            .iter()
+            .map(|(name, tag, _)| {
+                let body = match *tag {
+                    TAG_MUTARRAY => p1(PrimOp::ArrayLen, var("x")),
+                    TAG_BYTEARRAY => word_words(p1(PrimOp::BytesLen, var("x"))),
+                    TAG_STRING => word_words(p1(PrimOp::StrLen, var("x"))),
+                    TAG_CLOSURE => int(2),
+                    _ => int(1),
+                };
+                alt(*tag, name, Vec::new(), body)
+            })
+            .collect();
+        for c in ctors {
+            if KINDS.iter().any(|(_, t, _)| *t == c.tag) {
+                continue;
+            }
+            let fields = (0..c.arity).map(|_| f.fresh("_u")).collect();
+            alts.push(alt(c.tag, &c.name, fields, int(c.arity as i64)));
+        }
+        let body = if_else(small("x"), int(0), case_expr(var("x"), alts, Some(int(0))));
+        funcs.push(simple_fn(OBJ_SIZE, true, vec!["x".into()], body));
+    }
+    if order {
         let kinds = KINDS
             .iter()
             .map(|(name, tag, kind)| alt(*tag, name, Vec::new(), int(*kind as i64)))

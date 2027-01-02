@@ -3,6 +3,7 @@ package scala.collection {
     def hasNext: Boolean
     def next(): A
     def toList: List[A] = scala.runtime.MapOps.iterToList(this, Nil)
+    def collectFirst[B](pf: A => B): Option[B] = scala.runtime.MapOps.iterCollectFirst(this, pf)
   }
 
   trait Iterable[+A] {
@@ -16,6 +17,19 @@ package scala.runtime {
     def iterToList[A](it: scala.collection.Iterator[A], acc: List[A]): List[A] =
       if it.hasNext then iterToList(it, it.next() :: acc)
       else acc.reverse
+
+    def iterCollectFirst[A, B](it: scala.collection.Iterator[A], pf: A => B): Option[B] = {
+      var found: Option[B] = None
+      while it.hasNext && found.isEmpty do {
+        val item = it.next()
+        try {
+          found = Some(pf(item))
+        } catch {
+          case _: MatchError => ()
+        }
+      }
+      found
+    }
 
     def assocGet[K, V](entries: List[(K, V)], key: K): Option[V] = entries match {
       case Nil => None
