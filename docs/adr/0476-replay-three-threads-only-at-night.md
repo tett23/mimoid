@@ -1,6 +1,6 @@
 # ADR 0476: 3 スレッドの全ての遷移の再生を、毎晩だけ動かす
 
-Status: accepted-pending {"depends":["docs/adr/0475-check-the-thread-model-against-the-runtime.md"]}
+Status: accepted {"depends":["docs/adr/0475-check-the-thread-model-against-the-runtime.md"]}
 
 ## 文脈
 
